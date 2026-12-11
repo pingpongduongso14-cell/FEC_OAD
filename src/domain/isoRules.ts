@@ -1,0 +1,837 @@
+import {
+  AirMicroInput,
+  CapaTicket,
+  ChemComfortInput,
+  ComplianceSummary,
+  EvaluationResult,
+  LabAreaConfig,
+  LabType,
+  MonitoringCategory,
+  MonitoringLog,
+  SurfaceMicroInput,
+  TempRhInput,
+  UvEfficacyInput,
+} from './types';
+
+export const LAB_AREAS: LabAreaConfig[] = [
+  // Lĩnh vực Vi sinh (HDVS 001 - LBH: 08)
+  {
+    id: 'vs-testing-1',
+    code: 'PTN-VS-01',
+    name: 'Phòng Thử nghiệm Vi sinh chính',
+    labType: 'micro',
+    categories: ['temp_rh', 'surface_micro', 'air_micro'],
+    tempRhZone: 'micro_testing',
+    surfaceZone: 'processing',
+    airZone: 'processing',
+  },
+  {
+    id: 'vs-pcr',
+    code: 'PTN-SHPT-02',
+    name: 'Phòng Sinh học phân tử (PCR / Ly trích DNA)',
+    labType: 'micro',
+    categories: ['temp_rh', 'surface_micro', 'air_micro'],
+    tempRhZone: 'micro_testing',
+    surfaceZone: 'processing',
+    airZone: 'processing',
+  },
+  {
+    id: 'vs-media-store',
+    code: 'KHO-MT-01',
+    name: 'Kho Môi trường chưa pha & Hóa chất Vi sinh',
+    labType: 'micro',
+    categories: ['temp_rh'],
+    tempRhZone: 'storage_media_chem',
+  },
+  {
+    id: 'vs-bsc-1',
+    code: 'BSC-II-01',
+    name: 'Tủ An toàn sinh học Cấp II (BSC-01)',
+    labType: 'micro',
+    categories: ['surface_micro', 'air_micro', 'uv_efficacy'],
+    surfaceZone: 'bsc',
+    airZone: 'bsc',
+  },
+  {
+    id: 'vs-other',
+    code: 'VS-PHUTRO-03',
+    name: 'Khu vực Rửa dụng cụ & Pha chế môi trường',
+    labType: 'micro',
+    categories: ['temp_rh', 'surface_micro', 'air_micro'],
+    tempRhZone: 'micro_testing',
+    surfaceZone: 'other',
+    airZone: 'other',
+  },
+  {
+    id: 'vs-uv-room1',
+    code: 'UV-CAY-01',
+    name: 'Đèn UV Phòng Cấy vô trùng (UV-01)',
+    labType: 'micro',
+    categories: ['uv_efficacy'],
+  },
+  // Lĩnh vực Hóa (ISO 17025 / GLP — HDHH 001)
+  {
+    id: 'hh-balance-hplc',
+    code: 'PTN-HH-CAN',
+    name: 'Phòng Cân phân tích & Sắc ký HPLC/GC-MS',
+    labType: 'chem',
+    categories: ['temp_rh', 'chem_comfort'],
+    tempRhZone: 'chem_balance_instrument',
+    chemPressureZone: 'positive_balance_room',
+  },
+  {
+    id: 'hh-testing-main',
+    code: 'PTN-HH-01',
+    name: 'Phòng Thử nghiệm Hóa lý & Chuẩn bị mẫu',
+    labType: 'chem',
+    categories: ['temp_rh', 'chem_comfort'],
+    tempRhZone: 'chem_testing',
+    chemPressureZone: 'negative_chem_lab',
+  },
+  {
+    id: 'hh-chem-store',
+    code: 'KHO-HH-CRM',
+    name: 'Kho Hóa chất & Chất chuẩn đối chiếu (CRM)',
+    labType: 'chem',
+    categories: ['temp_rh'],
+    tempRhZone: 'chem_storage',
+  },
+  {
+    id: 'hh-fumehood-1',
+    code: 'FH-VO-CO-01',
+    name: 'Tủ hút khí độc Hóa vô cơ / Phá mẫu axit (FH-01)',
+    labType: 'chem',
+    categories: ['chem_comfort'],
+    chemPressureZone: 'negative_chem_lab',
+  },
+];
+
+export const CATEGORY_LABELS: Record<MonitoringCategory, string> = {
+  temp_rh: 'Nhiệt độ & Độ ẩm',
+  surface_micro: 'Vi sinh bề mặt (BHVS 001/1)',
+  air_micro: 'Vi sinh không khí (BHVS 001/2)',
+  uv_efficacy: 'Hiệu năng đèn UV (BHVS 001/3)',
+  chem_comfort: 'Tiện nghi & Tủ hút Hóa (BHHH 001/1)',
+};
+
+export const LAB_TYPE_LABELS: Record<LabType, string> = {
+  micro: 'Vi sinh - SHPT',
+  chem: 'Hóa học - Phân tích',
+};
+
+export const AIR_DISINFECTION_OPTIONS = [
+  'Chiếu đèn UV khử trùng liên tục 30 phút – 1 giờ và kiểm tra lại (HDVS 002)',
+  'Xông Formol 40% (40 mL) + KMnO4 (20 g)/m³ trong 15–20 phút, thông khí và kiểm tra lại',
+  'Xịt khử trùng phòng + lau sàn theo HDVS 002 và lấy mẫu kiểm tra lại',
+];
+
+export const SURFACE_CORRECTION_OPTIONS = [
+  'Thực hiện lại toàn bộ quy trình lau chùi, khử trùng bề mặt theo HDVS 002, truy tìm nguyên nhân và kiểm tra lại',
+  'Khử trùng tăng cường bằng cồn 70% / dung dịch sát khuẩn phổ rộng và khóa bàn/tủ đến khi tái kiểm đạt',
+  'Khử nhiễm DNA bằng dung dịch tẩy rửa chuyên dụng (DNA-Away / NaClO 1%) và kiểm tra lại mẫu đối chứng',
+];
+
+export const UV_CORRECTION_OPTIONS = [
+  'Thay thế bóng đèn cực tím (UV) mới, vệ sinh máng phản xạ và thực hiện kiểm tra hiệu năng lại theo BHVS 001/3',
+  'Kiểm tra nguồn cấp / chấn lưu đèn UV, lau sạch bụi bề mặt ống thủy tinh và đo kiểm chứng lại với K. aerogenes ATCC 13048',
+];
+
+export const CHEM_CORRECTION_OPTIONS = [
+  'Tạm ngưng thao tác hóa chất bay hơi, điều chỉnh chiều cao cửa kính (sash ≤ 45 cm) và kiểm tra quạt hút / lọc khí',
+  'Kiểm tra hệ thống cấp-hút khí HVAC cân bằng chênh áp phòng, báo bảo trì hiệu chuẩn lưu lượng tủ hút',
+  'Thay lõi lọc trao đổi ion / đèn UV máy nước siêu sạch loại I, xả rửa và kiểm tra độ dẫn điện ≤ 0,1 µS/cm',
+  'Bổ sung hoặc thay bóng đèn LED đạt chuẩn độ rọi ≥ 500 lux tại bàn chuẩn độ / phân tích',
+];
+
+export function sanitizeString(value: string, maxLength: number): string {
+  return value.trim().slice(0, maxLength);
+}
+
+export function isValidFirestoreId(id: string): boolean {
+  return id.length >= 1 && id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(id);
+}
+
+/**
+ * 4.1. NHIỆT ĐỘ & ĐỘ ẨM (HDVS 001 - LBH: 08 & ISO 17025/GLP Hóa)
+ */
+export function evaluateTempRh(input: TempRhInput): EvaluationResult {
+  const violations: string[] = [];
+  const recommendedActions: string[] = [];
+  let thresholdText = '';
+  let formCode = input.labType === 'micro' ? 'BM-VS-001/0' : 'BM-HH-001/0';
+  let severity: 'high' | 'critical' = 'high';
+
+  switch (input.zoneType) {
+    case 'micro_testing': {
+      thresholdText = '18,0–27,0 °C; Độ ẩm ≤ 70,0 %RH';
+      if (input.temperatureC < 18 || input.temperatureC > 27) {
+        violations.push(`Nhiệt độ ${input.temperatureC.toFixed(1)} °C ngoài ngưỡng 18–27 °C`);
+      }
+      if (input.humidityPct > 70) {
+        violations.push(`Độ ẩm ${input.humidityPct.toFixed(1)} %RH vượt ngưỡng ≤ 70%`);
+        recommendedActions.push(
+          'RH > 70% (khu vực thử nghiệm): Tăng cường kiểm tra TPC & nấm mốc theo HDVS 001, bật máy hút ẩm bổ sung'
+        );
+      }
+      if (violations.length > 0 && recommendedActions.length === 0) {
+        recommendedActions.push(
+          'Kiểm tra và điều chỉnh điều hòa HVAC về dải 18–27 °C, theo dõi lại sau 30 phút và đánh giá ảnh hưởng phép thử'
+        );
+      }
+      break;
+    }
+    case 'storage_media_chem': {
+      thresholdText = '≤ 25,0 °C; Độ ẩm < 60,0 %RH';
+      if (input.temperatureC > 25) {
+        violations.push(`Nhiệt độ kho ${input.temperatureC.toFixed(1)} °C vượt ngưỡng ≤ 25 °C`);
+      }
+      // HDVS 001 specifies strictly < 60% RH
+      if (input.humidityPct >= 60) {
+        violations.push(`Độ ẩm kho ${input.humidityPct.toFixed(1)} %RH không đạt (< 60%)`);
+        severity = 'critical';
+        recommendedActions.push(
+          'RH ≥ 60% (kho môi trường/hóa chất): Kiểm tra độ đông vón môi trường bột & đánh giá lại hiệu năng môi trường sau pha (HDVS 001)'
+        );
+      }
+      if (violations.length > 0 && recommendedActions.length === 0) {
+        recommendedActions.push(
+          'Hạ nhiệt độ kho bảo quản xuống ≤ 25 °C, kiểm tra tình trạng đóng gói môi trường/hóa chất nhạy nhiệt'
+        );
+      }
+      break;
+    }
+    case 'chem_balance_instrument': {
+      thresholdText = '20,0–25,0 °C; Độ ẩm 35,0–60,0 %RH';
+      if (input.temperatureC < 20 || input.temperatureC > 25) {
+        violations.push(`Nhiệt độ phòng cân/thiết bị ${input.temperatureC.toFixed(1)} °C ngoài ngưỡng 20–25 °C`);
+        severity = 'critical';
+      }
+      if (input.humidityPct < 35 || input.humidityPct > 60) {
+        violations.push(`Độ ẩm phòng cân/thiết bị ${input.humidityPct.toFixed(1)} %RH ngoài ngưỡng 35–60%`);
+      }
+      if (violations.length > 0) {
+        recommendedActions.push(
+          'Tạm ngưng cân chuẩn / kiểm tra độ trôi chuẩn thiết bị HPLC/GC-MS, ổn định HVAC và thực hiện kiểm tra nội kiểm (check-standard) trước khi phân tích lại'
+        );
+      }
+      break;
+    }
+    case 'chem_storage': {
+      thresholdText = '15,0–25,0 °C; Độ ẩm < 60,0 %RH';
+      if (input.temperatureC < 15 || input.temperatureC > 25) {
+        violations.push(`Nhiệt độ kho hóa chất ${input.temperatureC.toFixed(1)} °C ngoài ngưỡng 15–25 °C`);
+      }
+      if (input.humidityPct >= 60) {
+        violations.push(`Độ ẩm kho hóa chất ${input.humidityPct.toFixed(1)} %RH không đạt (< 60%)`);
+        severity = 'critical';
+      }
+      if (violations.length > 0) {
+        recommendedActions.push(
+          'Kiểm tra niêm phong hóa chất hút ẩm, đánh giá độ ổn định chất chuẩn CRM và vận hành máy hút ẩm kho'
+        );
+      }
+      break;
+    }
+    case 'chem_testing':
+    default: {
+      thresholdText = '18,0–27,0 °C; Độ ẩm ≤ 70,0 %RH';
+      if (input.temperatureC < 18 || input.temperatureC > 27) {
+        violations.push(`Nhiệt độ ${input.temperatureC.toFixed(1)} °C ngoài ngưỡng 18–27 °C`);
+      }
+      if (input.humidityPct > 70) {
+        violations.push(`Độ ẩm ${input.humidityPct.toFixed(1)} %RH vượt ngưỡng ≤ 70%`);
+      }
+      if (violations.length > 0) {
+        recommendedActions.push(
+          'Điều chỉnh hệ thống điều hòa/hút ẩm phòng Hóa lý, đánh giá ảnh hưởng đến mẫu dễ hút ẩm và chuẩn độ'
+        );
+      }
+      break;
+    }
+  }
+
+  const status = violations.length === 0 ? 'pass' : 'fail';
+  const shiftLabel = input.shift === 'morning' ? 'Ca sáng' : 'Ca chiều';
+
+  return {
+    status,
+    formCode,
+    summaryText: `${input.temperatureC.toFixed(1)} °C · ${input.humidityPct.toFixed(1)} %RH (${shiftLabel})`,
+    thresholdText,
+    violationDetails: violations.join('; '),
+    recommendedActions,
+    severity,
+    computedMetrics: {
+      temperatureC: Number(input.temperatureC.toFixed(2)),
+      humidityPct: Number(input.humidityPct.toFixed(2)),
+      shift: input.shift,
+      zoneType: input.zoneType,
+      equipmentCode: sanitizeString(input.equipmentCode || 'TH-01', 40),
+    },
+  };
+}
+
+/**
+ * 4.2. VI SINH BỀ MẶT (HDVS 001 - LBH: 08 · Biểu mẫu BHVS 001/1 - LBH: 08)
+ */
+export function evaluateSurfaceMicro(input: SurfaceMicroInput): EvaluationResult {
+  const violations: string[] = [];
+  let thresholdText = '';
+  let severity: 'high' | 'critical' = 'high';
+
+  const totalCfu = Math.max(input.tpcCfuPerCm2, input.yeastMoldCfuPerCm2);
+
+  if (input.zoneType === 'bsc') {
+    thresholdText = 'Tủ ATSH: < 1 CFU/cm²; VSV gây bệnh/DNA: Không có';
+    if (input.tpcCfuPerCm2 >= 1) {
+      violations.push(`TPC bề mặt ${input.tpcCfuPerCm2} CFU/cm² (yêu cầu < 1 CFU/cm²)`);
+      severity = 'critical';
+    }
+    if (input.yeastMoldCfuPerCm2 >= 1) {
+      violations.push(`Nấm men-mốc ${input.yeastMoldCfuPerCm2} CFU/cm² (yêu cầu < 1 CFU/cm²)`);
+      severity = 'critical';
+    }
+  } else if (input.zoneType === 'processing') {
+    thresholdText = 'Xử lý/cân/cấy/ly trích: ≤ 5 CFU/cm²; VSV gây bệnh/DNA: Không có';
+    if (input.tpcCfuPerCm2 > 5) {
+      violations.push(`TPC bề mặt ${input.tpcCfuPerCm2} CFU/cm² vượt ngưỡng ≤ 5 CFU/cm²`);
+    }
+    if (input.yeastMoldCfuPerCm2 > 5) {
+      violations.push(`Nấm men-mốc ${input.yeastMoldCfuPerCm2} CFU/cm² vượt ngưỡng ≤ 5 CFU/cm²`);
+    }
+  } else {
+    thresholdText = 'Khu vực khác: ≤ 10 CFU/cm²; VSV gây bệnh/DNA: Không có';
+    if (input.tpcCfuPerCm2 > 10) {
+      violations.push(`TPC bề mặt ${input.tpcCfuPerCm2} CFU/cm² vượt ngưỡng ≤ 10 CFU/cm²`);
+    }
+    if (input.yeastMoldCfuPerCm2 > 10) {
+      violations.push(`Nấm men-mốc ${input.yeastMoldCfuPerCm2} CFU/cm² vượt ngưỡng ≤ 10 CFU/cm²`);
+    }
+  }
+
+  if (input.pathogenOrDnaDetected) {
+    violations.push('Phát hiện VSV gây bệnh / DNA ngoại nhiễm (yêu cầu: Không được có)');
+    severity = 'critical';
+  }
+
+  const methodLabels: Record<SurfaceMicroInput['method'], string> = {
+    contact_plate: 'Đĩa tiếp xúc (25 cm²)',
+    swab: 'Tăm bông (100 cm²)',
+    gauze: 'Gạc vải 2x2 cm (200 cm²)',
+  };
+
+  const status = violations.length === 0 ? 'pass' : 'fail';
+
+  return {
+    status,
+    formCode: 'BHVS 001/1',
+    summaryText: `TPC: ${input.tpcCfuPerCm2} · Nấm: ${input.yeastMoldCfuPerCm2} CFU/cm² · VSV/DNA: ${
+      input.pathogenOrDnaDetected ? 'Phát hiện' : 'Âm tính'
+    }`,
+    thresholdText,
+    violationDetails: violations.join('; '),
+    recommendedActions: status === 'fail' ? SURFACE_CORRECTION_OPTIONS : [],
+    severity,
+    computedMetrics: {
+      zoneType: input.zoneType,
+      method: input.method,
+      methodLabel: methodLabels[input.method],
+      samplePoints: input.samplePoints,
+      tpcCfuPerCm2: input.tpcCfuPerCm2,
+      yeastMoldCfuPerCm2: input.yeastMoldCfuPerCm2,
+      maxCfuPerCm2: totalCfu,
+      pathogenOrDnaDetected: input.pathogenOrDnaDetected,
+    },
+  };
+}
+
+/**
+ * 4.3. VI SINH KHÔNG KHÍ (HDVS 001 - LBH: 08 · Biểu mẫu BHVS 001/2 - LBH: 08)
+ */
+export function evaluateAirMicro(input: AirMicroInput): EvaluationResult {
+  const violations: string[] = [];
+  let thresholdText = '';
+  let severity: 'high' | 'critical' = 'high';
+
+  // Mẫu trắng luôn phải = 0
+  if (input.blankCfu > 0) {
+    violations.push(`Mẫu trắng (Blank) = ${input.blankCfu} CFU (yêu cầu = 0 — nghi nhiễm chéo môi trường/thao tác)`);
+    severity = 'critical';
+  }
+
+  if (input.method === 'dna_check') {
+    thresholdText = 'DNA ngoại nhiễm (0,5 mL BPW mở 30 phút): Không được có';
+    if (input.pathogenOrDnaDetected) {
+      violations.push('Phát hiện DNA ngoại nhiễm trong không khí (ống BPW 30 phút)');
+      severity = 'critical';
+    }
+  } else {
+    const isSettle = input.method === 'settle_plate';
+    const unit = isSettle
+      ? input.zoneType === 'bsc'
+        ? 'CFU/30p'
+        : 'CFU/15p'
+      : 'CFU/m³';
+
+    if (input.zoneType === 'bsc') {
+      thresholdText = isSettle
+        ? 'Mẫu trắng: 0 · Tủ ATSH: < 1 CFU/30p'
+        : 'Mẫu trắng: 0 · Tủ ATSH: < 1 CFU/m³';
+      if (input.tpcCount >= 1) {
+        violations.push(`TPC không khí tủ ATSH = ${input.tpcCount} ${unit} (yêu cầu < 1)`);
+        severity = 'critical';
+      }
+      if (input.yeastMoldCount >= 1) {
+        violations.push(`Nấm men-mốc tủ ATSH = ${input.yeastMoldCount} ${unit} (yêu cầu < 1)`);
+        severity = 'critical';
+      }
+    } else if (input.zoneType === 'processing') {
+      const limit = isSettle ? 5 : 10;
+      thresholdText = isSettle
+        ? 'Mẫu trắng: 0 · Xử lý/cấy/ly trích: ≤ 5 CFU/15p'
+        : 'Mẫu trắng: 0 · Xử lý/cấy/ly trích: ≤ 10 CFU/m³';
+      if (input.tpcCount > limit) {
+        violations.push(`TPC không khí = ${input.tpcCount} ${unit} vượt ngưỡng ≤ ${limit}`);
+      }
+      if (input.yeastMoldCount > limit) {
+        violations.push(`Nấm men-mốc = ${input.yeastMoldCount} ${unit} vượt ngưỡng ≤ ${limit}`);
+      }
+    } else {
+      const tpcLimit = isSettle ? 15 : 30;
+      const moldLimit = 5;
+      thresholdText = isSettle
+        ? 'Mẫu trắng: 0 · Khu vực khác: ≤ 15 CFU/15p (Nấm ≤ 5)'
+        : 'Mẫu trắng: 0 · Khu vực khác: ≤ 30 CFU/m³ (Nấm ≤ 5)';
+      if (input.tpcCount > tpcLimit) {
+        violations.push(`TPC không khí = ${input.tpcCount} ${unit} vượt ngưỡng ≤ ${tpcLimit}`);
+      }
+      if (input.yeastMoldCount > moldLimit) {
+        violations.push(`Nấm men-mốc không khí = ${input.yeastMoldCount} ${unit} vượt ngưỡng ≤ ${moldLimit}`);
+      }
+    }
+
+    if (input.pathogenOrDnaDetected) {
+      violations.push('Phát hiện VSV gây bệnh / DNA ngoại nhiễm trong không khí');
+      severity = 'critical';
+    }
+  }
+
+  const unitShort =
+    input.method === 'dna_check'
+      ? 'BPW 30p'
+      : input.method === 'air_sampler'
+      ? 'CFU/m³'
+      : input.zoneType === 'bsc'
+      ? 'CFU/30p'
+      : 'CFU/15p';
+
+  const status = violations.length === 0 ? 'pass' : 'fail';
+
+  return {
+    status,
+    formCode: 'BHVS 001/2',
+    summaryText:
+      input.method === 'dna_check'
+        ? `DNA ngoại nhiễm (BPW 30p): ${input.pathogenOrDnaDetected ? 'Dương tính' : 'Âm tính'}`
+        : `TPC: ${input.tpcCount} · Nấm: ${input.yeastMoldCount} ${unitShort} · Trắng: ${input.blankCfu}`,
+    thresholdText,
+    violationDetails: violations.join('; '),
+    recommendedActions: status === 'fail' ? AIR_DISINFECTION_OPTIONS : [],
+    severity,
+    computedMetrics: {
+      zoneType: input.zoneType,
+      method: input.method,
+      blankCfu: input.blankCfu,
+      tpcCount: input.tpcCount,
+      yeastMoldCount: input.yeastMoldCount,
+      pathogenOrDnaDetected: input.pathogenOrDnaDetected,
+      exposureMinutes: input.exposureMinutes,
+    },
+  };
+}
+
+/**
+ * 5. HIỆU NĂNG ĐÈN UV (HDVS 001 - LBH: 08 · Biểu mẫu BHVS 001/3 - LBH: 00)
+ * Chủng Klebsiella aerogenes ATCC 13048 (0,5 mL chứa 200–250 CFU), 4 đĩa PCA
+ * Công thức: [(A) - (B)] / A * 100%, Đạt khi >= 80%
+ */
+export function evaluateUvEfficacy(input: UvEfficacyInput): EvaluationResult {
+  const meanA = (input.controlPlate1 + input.controlPlate2) / 2;
+  const meanB = (input.uvPlate1 + input.uvPlate2) / 2;
+
+  const violations: string[] = [];
+  let reductionPct = 0;
+
+  if (meanA <= 0) {
+    violations.push('Số khuẩn lạc trung bình nhóm đối chứng (A) bằng 0 — phép thử không hợp lệ');
+  } else {
+    reductionPct = ((meanA - meanB) / meanA) * 100;
+    if (reductionPct < 0) reductionPct = 0;
+    if (reductionPct < 80) {
+      violations.push(
+        `Tỷ lệ diệt khuẩn ${reductionPct.toFixed(1)}% thấp hơn tiêu chí đạt ≥ 80% (A=${meanA.toFixed(
+          1
+        )}, B=${meanB.toFixed(1)} CFU)`
+      );
+    }
+  }
+
+  const inoculumWarning =
+    meanA > 0 && (meanA < 200 || meanA > 250)
+      ? `Lưu ý mật độ chủng đối chứng A=${meanA.toFixed(1)} CFU (khuyến cáo 200–250 CFU)`
+      : '';
+
+  const status = violations.length === 0 ? 'pass' : 'fail';
+
+  return {
+    status,
+    formCode: 'BHVS 001/3',
+    summaryText: `Diệt khuẩn: ${reductionPct.toFixed(1)}% (Đ/C A: ${meanA.toFixed(1)} · UV B: ${meanB.toFixed(
+      1
+    )} CFU)`,
+    thresholdText: 'Tỷ lệ giảm ≥ 80,0% (K. aerogenes ATCC 13048)',
+    violationDetails: [violations.join('; '), inoculumWarning].filter(Boolean).join(' · '),
+    recommendedActions: status === 'fail' ? UV_CORRECTION_OPTIONS : [],
+    severity: 'critical',
+    computedMetrics: {
+      lampCode: sanitizeString(input.lampCode || 'UV-01', 40),
+      strainLot: sanitizeString(input.strainLot || 'ATCC 13048', 60),
+      controlPlate1: input.controlPlate1,
+      controlPlate2: input.controlPlate2,
+      uvPlate1: input.uvPlate1,
+      uvPlate2: input.uvPlate2,
+      meanControlA: Number(meanA.toFixed(1)),
+      meanUvB: Number(meanB.toFixed(1)),
+      reductionPct: Number(reductionPct.toFixed(1)),
+      lampHoursUsed: input.lampHoursUsed,
+    },
+  };
+}
+
+/**
+ * TIỆN NGHI & AN TOÀN PHÒNG HÓA (ISO 17025 §6.3 / GLP · Biểu mẫu BHHH 001/1 - LBH: 02)
+ */
+export function evaluateChemComfort(input: ChemComfortInput): EvaluationResult {
+  const violations: string[] = [];
+  let severity: 'high' | 'critical' = 'high';
+
+  // Face velocity: 0.40 - 0.60 m/s
+  if (input.fumeHoodVelocityMs < 0.4 || input.fumeHoodVelocityMs > 0.6) {
+    violations.push(
+      `Tốc độ gió tủ hút ${input.fumeHoodVelocityMs.toFixed(2)} m/s ngoài ngưỡng 0,40–0,60 m/s`
+    );
+    severity = 'critical';
+  }
+
+  // Differential Pressure
+  let pressureThreshold = '';
+  if (input.pressureZone === 'negative_chem_lab') {
+    pressureThreshold = 'Áp âm -15 đến -5 Pa';
+    if (input.differentialPressurePa > -5 || input.differentialPressurePa < -15) {
+      violations.push(
+        `Chênh áp phòng Hóa ${input.differentialPressurePa.toFixed(1)} Pa ngoài ngưỡng -15 đến -5 Pa`
+      );
+    }
+  } else {
+    pressureThreshold = 'Áp dương +5 đến +15 Pa';
+    if (input.differentialPressurePa < 5 || input.differentialPressurePa > 15) {
+      violations.push(
+        `Chênh áp phòng Cân/Sắc ký ${input.differentialPressurePa.toFixed(1)} Pa ngoài ngưỡng +5 đến +15 Pa`
+      );
+    }
+  }
+
+  // Illuminance >= 500 lux
+  if (input.illuminanceLux < 500) {
+    violations.push(`Độ rọi bàn thử nghiệm ${input.illuminanceLux} lux thấp hơn ngưỡng ≥ 500 lux`);
+  }
+
+  // Type I ultrapure water conductivity <= 0.1 µS/cm
+  if (input.waterConductivityUsCm > 0.1) {
+    violations.push(
+      `Độ dẫn điện nước siêu sạch ${input.waterConductivityUsCm.toFixed(3)} µS/cm vượt ngưỡng ≤ 0,100 µS/cm`
+    );
+    severity = 'critical';
+  }
+
+  const status = violations.length === 0 ? 'pass' : 'fail';
+
+  return {
+    status,
+    formCode: 'BHHH 001/1',
+    summaryText: `Gió: ${input.fumeHoodVelocityMs.toFixed(2)} m/s · Áp: ${
+      input.differentialPressurePa > 0 ? '+' : ''
+    }${input.differentialPressurePa.toFixed(1)} Pa · ${input.illuminanceLux} lux · H2O: ${input.waterConductivityUsCm.toFixed(
+      3
+    )} µS/cm`,
+    thresholdText: `Gió 0,40–0,60 m/s · ${pressureThreshold} · ≥ 500 lux · H2O ≤ 0,1 µS/cm`,
+    violationDetails: violations.join('; '),
+    recommendedActions: status === 'fail' ? CHEM_CORRECTION_OPTIONS : [],
+    severity,
+    computedMetrics: {
+      pressureZone: input.pressureZone,
+      fumeHoodVelocityMs: Number(input.fumeHoodVelocityMs.toFixed(2)),
+      differentialPressurePa: Number(input.differentialPressurePa.toFixed(1)),
+      illuminanceLux: input.illuminanceLux,
+      waterConductivityUsCm: Number(input.waterConductivityUsCm.toFixed(3)),
+      sashHeightCm: input.sashHeightCm,
+    },
+  };
+}
+
+export function buildCapaFromLog(
+  log: MonitoringLog,
+  evaluation: EvaluationResult,
+  capaId: string,
+  nowDate = new Date()
+): CapaTicket {
+  const dueOffsetHours = evaluation.severity === 'critical' ? 24 : 72;
+  const dueDateObj = new Date(nowDate.getTime() + dueOffsetHours * 3600 * 1000);
+  const dueDate = dueDateObj.toISOString().slice(0, 10);
+
+  return {
+    id: capaId,
+    ownerId: log.ownerId,
+    logId: log.id,
+    labType: log.labType,
+    category: log.category,
+    formCode: log.formCode,
+    areaName: log.areaName,
+    severity: evaluation.severity,
+    status: 'open',
+    deviationSummary: sanitizeString(
+      evaluation.violationDetails || `Vượt ngưỡng tại ${log.areaName}: ${log.summaryText}`,
+      400
+    ),
+    recommendedAction: sanitizeString(
+      evaluation.recommendedActions[0] ||
+        'Kiểm tra nguyên nhân, thực hiện biện pháp khắc phục theo SOP và đo kiểm chứng lại',
+      500
+    ),
+    selectedAction: '',
+    rootCause: '',
+    retestResult: '',
+    assignee: log.recordedBy || 'Trưởng Labo',
+    verifiedBy: '',
+    dueDate,
+    closedAt: '',
+    createdAtIso: nowDate.toISOString(),
+  };
+}
+
+export function computeComplianceSummary(
+  logs: MonitoringLog[],
+  capas: CapaTicket[]
+): ComplianceSummary {
+  const totalRecords = logs.length;
+  const passRecords = logs.filter((l) => l.status === 'pass').length;
+  const failRecords = totalRecords - passRecords;
+  const complianceRate = totalRecords === 0 ? 100 : Number(((passRecords / totalRecords) * 100).toFixed(1));
+
+  const microLogs = logs.filter((l) => l.labType === 'micro');
+  const microPass = microLogs.filter((l) => l.status === 'pass').length;
+  const microPassRate =
+    microLogs.length === 0 ? 100 : Number(((microPass / microLogs.length) * 100).toFixed(1));
+
+  const chemLogs = logs.filter((l) => l.labType === 'chem');
+  const chemPass = chemLogs.filter((l) => l.status === 'pass').length;
+  const chemPassRate =
+    chemLogs.length === 0 ? 100 : Number(((chemPass / chemLogs.length) * 100).toFixed(1));
+
+  const openCapas = capas.filter((c) => c.status !== 'closed').length;
+  const criticalOpenCapas = capas.filter(
+    (c) => c.status !== 'closed' && c.severity === 'critical'
+  ).length;
+  const closedCapas = capas.filter((c) => c.status === 'closed').length;
+
+  const categories: MonitoringCategory[] = [
+    'temp_rh',
+    'surface_micro',
+    'air_micro',
+    'uv_efficacy',
+    'chem_comfort',
+  ];
+
+  const byCategory = {} as ComplianceSummary['byCategory'];
+  for (const cat of categories) {
+    const catLogs = logs.filter((l) => l.category === cat);
+    const pass = catLogs.filter((l) => l.status === 'pass').length;
+    const fail = catLogs.length - pass;
+    byCategory[cat] = {
+      total: catLogs.length,
+      pass,
+      fail,
+      rate: catLogs.length === 0 ? 100 : Number(((pass / catLogs.length) * 100).toFixed(1)),
+    };
+  }
+
+  return {
+    totalRecords,
+    passRecords,
+    failRecords,
+    complianceRate,
+    microTotal: microLogs.length,
+    microPassRate,
+    chemTotal: chemLogs.length,
+    chemPassRate,
+    openCapas,
+    criticalOpenCapas,
+    closedCapas,
+    byCategory,
+  };
+}
+
+function escapeCsvCell(val: string | number | boolean): string {
+  const s = String(val ?? '');
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function generateCsvExport(logs: MonitoringLog[]): string {
+  const headers = [
+    'Mã bản ghi',
+    'Thời điểm đo',
+    'Lĩnh vực',
+    'Mã biểu mẫu',
+    'Hạng mục kiểm soát',
+    'Khu vực / Thiết bị',
+    'Kết quả thực đo',
+    'Ngưỡng chấp nhận ISO/GLP',
+    'Đánh giá',
+    'Chi tiết vượt ngưỡng',
+    'Mã phiếu CAPA',
+    'Người thực hiện',
+    'Ghi chú',
+  ];
+
+  const rows = logs.map((log) => [
+    log.id,
+    log.recordedAt,
+    LAB_TYPE_LABELS[log.labType],
+    log.formCode,
+    CATEGORY_LABELS[log.category],
+    log.areaName,
+    log.summaryText,
+    log.thresholdText,
+    log.status === 'pass' ? 'ĐẠT' : 'KHÔNG ĐẠT',
+    log.violationDetails,
+    log.capaId || '',
+    log.recordedBy,
+    log.notes,
+  ]);
+
+  // UTF-8 BOM for proper Vietnamese rendering in Microsoft Excel
+  return (
+    '\uFEFF' +
+    [headers, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n')
+  );
+}
+
+export function generateHtmlReport(
+  logs: MonitoringLog[],
+  capas: CapaTicket[],
+  summary: ComplianceSummary,
+  meta: { title: string; periodLabel: string; labScopeLabel: string; preparedBy: string }
+): string {
+  const escapeHtml = (str: string) =>
+    str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const logRows = logs
+    .map(
+      (l, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td>${escapeHtml(l.recordedAt.replace('T', ' ').slice(0, 16))}</td>
+        <td>${escapeHtml(l.formCode)}</td>
+        <td>${escapeHtml(l.areaName)}</td>
+        <td>${escapeHtml(l.summaryText)}</td>
+        <td>${escapeHtml(l.thresholdText)}</td>
+        <td style="font-weight:600;color:${l.status === 'pass' ? '#047857' : '#be123c'}">${
+          l.status === 'pass' ? 'ĐẠT' : 'KHÔNG ĐẠT'
+        }</td>
+        <td>${escapeHtml(l.recordedBy)}</td>
+      </tr>`
+    )
+    .join('');
+
+  const capaRows = capas
+    .map(
+      (c, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td>${escapeHtml(c.id)}</td>
+        <td>${escapeHtml(c.areaName)} (${escapeHtml(c.formCode)})</td>
+        <td>${escapeHtml(c.deviationSummary)}</td>
+        <td>${escapeHtml(c.selectedAction || c.recommendedAction)}</td>
+        <td>${escapeHtml(c.retestResult || 'Đang thực hiện')}</td>
+        <td>${escapeHtml(c.status === 'closed' ? 'Đã đóng (Đạt)' : 'Đang xử lý')}</td>
+      </tr>`
+    )
+    .join('');
+
+  return `<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtml(meta.title)}</title>
+<style>
+  body { font-family: 'IBM Plex Sans', Arial, sans-serif; color: #0f172a; margin: 32px; line-height: 1.5; }
+  h1, h2 { margin: 0 0 8px; }
+  .header { display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 20px; }
+  .meta { font-size: 13px; color: #475569; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 24px; }
+  .kpi { border: 1px solid #cbd5e1; padding: 12px; }
+  .kpi-label { font-size: 11px; color: #64748b; text-transform: uppercase; }
+  .kpi-val { font-size: 22px; font-weight: 700; margin-top: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 24px; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+  th { background: #f1f5f9; font-weight: 600; }
+  .sigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 36px; text-align: center; font-size: 13px; }
+  .sig-space { height: 72px; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>${escapeHtml(meta.title)}</h1>
+      <div class="meta">Phạm vi: ${escapeHtml(meta.labScopeLabel)} · Kỳ báo cáo: ${escapeHtml(meta.periodLabel)}</div>
+    </div>
+    <div class="meta" style="text-align:right">
+      <div><strong>ISO/IEC 17025:2017 (§6.3) &amp; OECD GLP</strong></div>
+      <div>Mã TL tham chiếu: HDVS 001 - LBH: 08 · HDHH 001</div>
+    </div>
+  </div>
+  <div class="kpi-grid">
+    <div class="kpi"><div class="kpi-label">Tổng số lượt đo</div><div class="kpi-val">${summary.totalRecords}</div></div>
+    <div class="kpi"><div class="kpi-label">Tỷ lệ tuân thủ</div><div class="kpi-val">${summary.complianceRate}%</div></div>
+    <div class="kpi"><div class="kpi-label">Số lượt vượt ngưỡng</div><div class="kpi-val">${summary.failRecords}</div></div>
+    <div class="kpi"><div class="kpi-label">CAPA đang mở</div><div class="kpi-val">${summary.openCapas}</div></div>
+  </div>
+  <h2>1. Nhật ký Kiểm soát Điều kiện Tiện nghi</h2>
+  <table>
+    <thead>
+      <tr><th>STT</th><th>Thời điểm</th><th>Biểu mẫu</th><th>Khu vực</th><th>Kết quả thực đo</th><th>Ngưỡng ISO/GLP</th><th>Đánh giá</th><th>Người đo</th></tr>
+    </thead>
+    <tbody>${logRows || '<tr><td colspan="8">Không có dữ liệu trong kỳ</td></tr>'}</tbody>
+  </table>
+  <h2>2. Theo dõi Cảnh báo &amp; Hành động Khắc phục (CAPA)</h2>
+  <table>
+    <thead>
+      <tr><th>STT</th><th>Mã CAPA</th><th>Khu vực</th><th>Nội dung vượt ngưỡng</th><th>Biện pháp khắc phục</th><th>Kết quả tái kiểm</th><th>Trạng thái</th></tr>
+    </thead>
+    <tbody>${capaRows || '<tr><td colspan="7">Không có sự cố vượt ngưỡng trong kỳ</td></tr>'}</tbody>
+  </table>
+  <div class="sigs">
+    <div><strong>Người lập báo cáo</strong><div class="sig-space"></div><div>${escapeHtml(meta.preparedBy)}</div></div>
+    <div><strong>Trưởng Labo Vi sinh / Hóa</strong><div class="sig-space"></div><div>(Ký và ghi rõ họ tên)</div></div>
+    <div><strong>Quản lý Chất lượng (QA)</strong><div class="sig-space"></div><div>(Ký phê duyệt ISO 17025)</div></div>
+  </div>
+</body>
+</html>`;
+}

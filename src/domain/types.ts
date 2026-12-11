@@ -1,0 +1,185 @@
+export type LabType = 'micro' | 'chem';
+
+export type MonitoringCategory =
+  | 'temp_rh'
+  | 'surface_micro'
+  | 'air_micro'
+  | 'uv_efficacy'
+  | 'chem_comfort';
+
+export type ComplianceStatus = 'pass' | 'fail';
+
+export type CapaStatus = 'open' | 'in_progress' | 'retesting' | 'closed';
+
+export type CapaSeverity = 'high' | 'critical';
+
+export type TempRhZoneType =
+  | 'micro_testing'
+  | 'storage_media_chem'
+  | 'chem_balance_instrument'
+  | 'chem_testing'
+  | 'chem_storage';
+
+export type SurfaceZoneType = 'bsc' | 'processing' | 'other';
+export type SurfaceMethod = 'contact_plate' | 'swab' | 'gauze';
+
+export type AirZoneType = 'bsc' | 'processing' | 'other';
+export type AirMethod = 'settle_plate' | 'air_sampler' | 'dna_check';
+
+export type ChemPressureZone = 'negative_chem_lab' | 'positive_balance_room';
+
+export interface LabAreaConfig {
+  id: string;
+  name: string;
+  labType: LabType;
+  categories: MonitoringCategory[];
+  tempRhZone?: TempRhZoneType;
+  surfaceZone?: SurfaceZoneType;
+  airZone?: AirZoneType;
+  chemPressureZone?: ChemPressureZone;
+  code: string;
+}
+
+export interface TempRhInput {
+  areaId: string;
+  areaName: string;
+  labType: LabType;
+  zoneType: TempRhZoneType;
+  temperatureC: number;
+  humidityPct: number;
+  shift: 'morning' | 'afternoon';
+  equipmentCode: string;
+}
+
+export interface SurfaceMicroInput {
+  areaId: string;
+  areaName: string;
+  zoneType: SurfaceZoneType;
+  method: SurfaceMethod;
+  samplePoints: number;
+  tpcCfuPerCm2: number;
+  yeastMoldCfuPerCm2: number;
+  pathogenOrDnaDetected: boolean;
+  disinfectionRef: string;
+}
+
+export interface AirMicroInput {
+  areaId: string;
+  areaName: string;
+  zoneType: AirZoneType;
+  method: AirMethod;
+  blankCfu: number;
+  tpcCount: number;
+  yeastMoldCount: number;
+  pathogenOrDnaDetected: boolean;
+  exposureMinutes: number;
+}
+
+export interface UvEfficacyInput {
+  areaId: string;
+  areaName: string;
+  lampCode: string;
+  strainLot: string;
+  controlPlate1: number;
+  controlPlate2: number;
+  uvPlate1: number;
+  uvPlate2: number;
+  exposureMinutes: number;
+  lampHoursUsed: number;
+}
+
+export interface ChemComfortInput {
+  areaId: string;
+  areaName: string;
+  pressureZone: ChemPressureZone;
+  fumeHoodVelocityMs: number;
+  differentialPressurePa: number;
+  illuminanceLux: number;
+  waterConductivityUsCm: number;
+  sashHeightCm: number;
+}
+
+export interface EvaluationResult {
+  status: ComplianceStatus;
+  formCode: string;
+  summaryText: string;
+  thresholdText: string;
+  violationDetails: string;
+  recommendedActions: string[];
+  severity: CapaSeverity;
+  computedMetrics: Record<string, number | string | boolean>;
+}
+
+export interface MonitoringLog {
+  id: string;
+  ownerId: string;
+  labType: LabType;
+  category: MonitoringCategory;
+  formCode: string;
+  areaId: string;
+  areaName: string;
+  recordedAt: string;
+  recordedBy: string;
+  status: ComplianceStatus;
+  summaryText: string;
+  thresholdText: string;
+  violationDetails: string;
+  notes: string;
+  metrics: Record<string, number | string | boolean>;
+  capaId: string;
+}
+
+export interface CapaTicket {
+  id: string;
+  ownerId: string;
+  logId: string;
+  labType: LabType;
+  category: MonitoringCategory;
+  formCode: string;
+  areaName: string;
+  severity: CapaSeverity;
+  status: CapaStatus;
+  deviationSummary: string;
+  recommendedAction: string;
+  selectedAction: string;
+  rootCause: string;
+  retestResult: string;
+  assignee: string;
+  verifiedBy: string;
+  dueDate: string;
+  closedAt: string;
+  createdAtIso: string;
+}
+
+export interface SavedReport {
+  id: string;
+  ownerId: string;
+  title: string;
+  periodLabel: string;
+  labScope: 'all' | LabType;
+  totalRecords: number;
+  passRecords: number;
+  failRecords: number;
+  openCapas: number;
+  complianceRate: number;
+  preparedBy: string;
+  createdAtIso: string;
+}
+
+export interface ComplianceSummary {
+  totalRecords: number;
+  passRecords: number;
+  failRecords: number;
+  complianceRate: number;
+  microTotal: number;
+  microPassRate: number;
+  chemTotal: number;
+  chemPassRate: number;
+  openCapas: number;
+  criticalOpenCapas: number;
+  closedCapas: number;
+  byCategory: Record<
+    MonitoringCategory,
+    { total: number; pass: number; fail: number; rate: number }
+  >;
+}

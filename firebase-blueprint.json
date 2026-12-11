@@ -1,0 +1,334 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Laboratory user profile without public PII exposure.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["analyst", "lab_manager"]
+        },
+        "labScope": {
+          "type": "string",
+          "enum": ["all", "micro", "chem"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "labScope", "createdAt", "updatedAt"]
+    },
+    "MonitoringLog": {
+      "title": "MonitoringLog",
+      "description": "Environmental comfort monitoring record for Microbiology (HDVS 001) and Chemistry (ISO 17025/GLP).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "labType": {
+          "type": "string",
+          "enum": ["micro", "chem"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["temp_rh", "surface_micro", "air_micro", "uv_efficacy", "chem_comfort"]
+        },
+        "formCode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "areaId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "areaName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "recordedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "recordedBy": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pass", "fail"]
+        },
+        "summaryText": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "thresholdText": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "violationDetails": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "metrics": {
+          "type": "object"
+        },
+        "capaId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "labType",
+        "category",
+        "formCode",
+        "areaId",
+        "areaName",
+        "recordedAt",
+        "recordedBy",
+        "status",
+        "summaryText",
+        "thresholdText",
+        "violationDetails",
+        "notes",
+        "metrics",
+        "capaId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CapaTicket": {
+      "title": "CapaTicket",
+      "description": "Exceedance alert and corrective/preventive action (CAPA) ticket per ISO 17025 §7.10 & §8.7.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "logId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "labType": {
+          "type": "string",
+          "enum": ["micro", "chem"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["temp_rh", "surface_micro", "air_micro", "uv_efficacy", "chem_comfort"]
+        },
+        "formCode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "areaName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["high", "critical"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "in_progress", "retesting", "closed"]
+        },
+        "deviationSummary": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "recommendedAction": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "selectedAction": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "rootCause": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "retestResult": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "assignee": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "verifiedBy": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "dueDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "closedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "logId",
+        "labType",
+        "category",
+        "formCode",
+        "areaName",
+        "severity",
+        "status",
+        "deviationSummary",
+        "recommendedAction",
+        "selectedAction",
+        "rootCause",
+        "retestResult",
+        "assignee",
+        "verifiedBy",
+        "dueDate",
+        "closedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedReport": {
+      "title": "SavedReport",
+      "description": "Archived periodic ISO 17025/GLP environmental compliance report snapshot.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "periodLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "labScope": {
+          "type": "string",
+          "enum": ["all", "micro", "chem"]
+        },
+        "totalRecords": {
+          "type": "number"
+        },
+        "passRecords": {
+          "type": "number"
+        },
+        "failRecords": {
+          "type": "number"
+        },
+        "openCapas": {
+          "type": "number"
+        },
+        "complianceRate": {
+          "type": "number"
+        },
+        "preparedBy": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "periodLabel",
+        "labScope",
+        "totalRecords",
+        "passRecords",
+        "failRecords",
+        "openCapas",
+        "complianceRate",
+        "preparedBy",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private laboratory analyst profile keyed by Firebase Auth UID."
+    },
+    "/monitoring_logs/{logId}": {
+      "schema": { "$ref": "#/entities/MonitoringLog" },
+      "description": "ISO 17025/GLP environmental control readings owned by the recording user."
+    },
+    "/capa_tickets/{capaId}": {
+      "schema": { "$ref": "#/entities/CapaTicket" },
+      "description": "Non-conformance exceedance alerts and corrective action workflow tickets."
+    },
+    "/saved_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/SavedReport" },
+      "description": "Archived ISO 17025/GLP compliance report summaries."
+    }
+  }
+}

@@ -1,0 +1,1119 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import {
+  CATEGORY_LABELS,
+  evaluateAirMicro,
+  evaluateChemComfort,
+  evaluateSurfaceMicro,
+  evaluateTempRh,
+  evaluateUvEfficacy,
+  LAB_AREAS,
+  LAB_TYPE_LABELS,
+} from '../domain/isoRules';
+import {
+  AirMethod,
+  EvaluationResult,
+  LabType,
+  MonitoringCategory,
+  MonitoringLog,
+  SurfaceMethod,
+} from '../domain/types';
+
+interface MonitoringEntryViewProps {
+  logs: MonitoringLog[];
+  initialCategory?: MonitoringCategory;
+  initialAreaId?: string;
+  defaultAnalystName: string;
+  onRecordLog: (
+    draft: Omit<MonitoringLog, 'id' | 'ownerId' | 'capaId'>,
+    evaluation: EvaluationResult
+  ) => Promise<{ log: MonitoringLog; capa: { id: string } | null }>;
+  onDeleteLog: (logId: string) => Promise<void>;
+  onOpenCapa: (capaId: string) => void;
+}
+
+function getLocalDatetimeNow(): string {
+  const d = new Date();
+  const offset = d.getTimezoneOffset() * 60000;
+  return new Date(d.getTime() - offset).toISOString().slice(0, 16);
+}
+
+export function MonitoringEntryView({
+  logs,
+  initialCategory = 'temp_rh',
+  initialAreaId,
+  defaultAnalystName,
+  onRecordLog,
+  onDeleteLog,
+  onOpenCapa,
+}: MonitoringEntryViewProps) {
+  const [category, setCategory] = useState<MonitoringCategory>(initialCategory);
+  const [recordedAt, setRecordedAt] = useState<string>(getLocalDatetimeNow);
+  const [recordedBy, setRecordedBy] = useState<string>(defaultAnalystName || 'KTV. Nguyễn Minh Anh');
+  const [notes, setNotes] = useState<string>('');
+  const [formError, setFormError] = useState<string>('');
+  const [submitBanner, setSubmitBanner] = useState<{
+    type: 'pass' | 'fail';
+    text: string;
+    capaId?: string;
+  } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Available areas for current protocol
+  const eligibleAreas = useMemo(
+    () => LAB_AREAS.filter((a) => a.categories.includes(category)),
+    [category]
+  );
+
+  const [areaId, setAreaId] = useState<string>(() => {
+    if (initialAreaId && eligibleAreas.some((a) => a.id === initialAreaId)) {
+      return initialAreaId;
+    }
+    return eligibleAreas[0]?.id || LAB_AREAS[0].id;
+  });
+
+  useEffect(() => {
+    setCategory(initialCategory);
+  }, [initialCategory]);
+
+  useEffect(() => {
+    if (initialAreaId && eligibleAreas.some((a) => a.id === initialAreaId)) {
+      setAreaId(initialAreaId);
+    } else if (!eligibleAreas.some((a) => a.id === areaId)) {
+      setAreaId(eligibleAreas[0]?.id || LAB_AREAS[0].id);
+    }
+  }, [category, eligibleAreas, initialAreaId, areaId]);
+
+  const activeArea = useMemo(
+    () => eligibleAreas.find((a) => a.id === areaId) || eligibleAreas[0],
+    [eligibleAreas, areaId]
+  );
+
+  // Protocol 4.1: Temp & RH state
+  const [tempStr, setTempStr] = useState<string>('22.5');
+  const [rhStr, setRhStr] = useState<string>('56.0');
+  const [shift, setShift] = useState<'morning' | 'afternoon'>('morning');
+  const [equipmentCode, setEquipmentCode] = useState<string>('TH-LAB-01');
+
+  // Protocol 4.2: Surface Micro state
+  const [surfaceMethod, setSurfaceMethod] = useState<SurfaceMethod>('contact_plate');
+  const [samplePointsStr, setSamplePointsStr] = useState<string>('3');
+  const [surfaceTpcStr, setSurfaceTpcStr] = useState<string>('0');
+  const [surfaceMoldStr, setSurfaceMoldStr] = useState<string>('0');
+  const [surfacePathogen, setSurfacePathogen] = useState<boolean>(false);
+
+  // Protocol 4.3: Air Micro state
+  const [airMethod, setAirMethod] = useState<AirMethod>('settle_plate');
+  const [blankCfuStr, setBlankCfuStr] = useState<string>('0');
+  const [airTpcStr, setAirTpcStr] = useState<string>('2');
+  const [airMoldStr, setAirMoldStr] = useState<string>('0');
+  const [airPathogen, setAirPathogen] = useState<boolean>(false);
+  const [airExposureStr, setAirExposureStr] = useState<string>('15');
+
+  // Protocol 5: UV Efficacy state (BHVS 001/3)
+  const [uvLampCode, setUvLampCode] = useState<string>('UV-CAY-01');
+  const [uvStrainLot, setUvStrainLot] = useState<string>('K. aerogenes ATCC 13048');
+  const [uvA1Str, setUvA1Str] = useState<string>('220');
+  const [uvA2Str, setUvA2Str] = useState<string>('230');
+  const [uvB1Str, setUvB1Str] = useState<string>('12');
+  const [uvB2Str, setUvB2Str] = useState<string>('14');
+  const [uvHoursStr, setUvHoursStr] = useState<string>('1450');
+
+  // Chemistry Comfort & Fume Hood state (BHHH 001/1)
+  const [chemVelocityStr, setChemVelocityStr] = useState<string>('0.50');
+  const [chemPressureStr, setChemPressureStr] = useState<string>('-8.5');
+  const [chemLuxStr, setChemLuxStr] = useState<string>('580');
+  const [chemWaterStr, setChemWaterStr] = useState<string>('0.055');
+  const [chemSashStr, setChemSashStr] = useState<string>('40');
+
+  // Sync default pressure when switching between negative chem lab & positive balance room
+  useEffect(() => {
+    if (category === 'chem_comfort' && activeArea?.chemPressureZone) {
+      setChemPressureStr(activeArea.chemPressureZone === 'positive_balance_room' ? '8.5' : '-8.5');
+    }
+  }, [category, activeArea]);
+
+  // Live evaluation preview
+  const liveEval = useMemo<EvaluationResult | null>(() => {
+    if (!activeArea) return null;
+    if (category === 'temp_rh') {
+      const t = Number(tempStr);
+      const r = Number(rhStr);
+      if (tempStr.trim() === '' || rhStr.trim() === '' || Number.isNaN(t) || Number.isNaN(r)) {
+        return null;
+      }
+      return evaluateTempRh({
+        areaId: activeArea.id,
+        areaName: activeArea.name,
+        labType: activeArea.labType,
+        zoneType: activeArea.tempRhZone || 'micro_testing',
+        temperatureC: t,
+        humidityPct: r,
+        shift,
+        equipmentCode,
+      });
+    }
+    if (category === 'surface_micro') {
+      const tpc = Number(surfaceTpcStr);
+      const mold = Number(surfaceMoldStr);
+      const pts = Number(samplePointsStr);
+      if (
+        surfaceTpcStr.trim() === '' ||
+        surfaceMoldStr.trim() === '' ||
+        Number.isNaN(tpc) ||
+        Number.isNaN(mold) ||
+        tpc < 0 ||
+        mold < 0
+      ) {
+        return null;
+      }
+      return evaluateSurfaceMicro({
+        areaId: activeArea.id,
+        areaName: activeArea.name,
+        zoneType: activeArea.surfaceZone || 'processing',
+        method: surfaceMethod,
+        samplePoints: Number.isNaN(pts) ? 3 : pts,
+        tpcCfuPerCm2: tpc,
+        yeastMoldCfuPerCm2: mold,
+        pathogenOrDnaDetected: surfacePathogen,
+        disinfectionRef: 'HDVS 002',
+      });
+    }
+    if (category === 'air_micro') {
+      const blank = Number(blankCfuStr);
+      const tpc = Number(airTpcStr);
+      const mold = Number(airMoldStr);
+      const exp = Number(airExposureStr);
+      if (
+        blankCfuStr.trim() === '' ||
+        airTpcStr.trim() === '' ||
+        airMoldStr.trim() === '' ||
+        Number.isNaN(blank) ||
+        Number.isNaN(tpc) ||
+        Number.isNaN(mold) ||
+        blank < 0 ||
+        tpc < 0 ||
+        mold < 0
+      ) {
+        return null;
+      }
+      return evaluateAirMicro({
+        areaId: activeArea.id,
+        areaName: activeArea.name,
+        zoneType: activeArea.airZone || 'processing',
+        method: airMethod,
+        blankCfu: blank,
+        tpcCount: tpc,
+        yeastMoldCount: mold,
+        pathogenOrDnaDetected: airPathogen,
+        exposureMinutes: Number.isNaN(exp) ? 15 : exp,
+      });
+    }
+    if (category === 'uv_efficacy') {
+      const a1 = Number(uvA1Str);
+      const a2 = Number(uvA2Str);
+      const b1 = Number(uvB1Str);
+      const b2 = Number(uvB2Str);
+      const hrs = Number(uvHoursStr);
+      if (
+        uvA1Str.trim() === '' ||
+        uvA2Str.trim() === '' ||
+        uvB1Str.trim() === '' ||
+        uvB2Str.trim() === '' ||
+        [a1, a2, b1, b2].some((v) => Number.isNaN(v) || v < 0)
+      ) {
+        return null;
+      }
+      return evaluateUvEfficacy({
+        areaId: activeArea.id,
+        areaName: activeArea.name,
+        lampCode: uvLampCode,
+        strainLot: uvStrainLot,
+        controlPlate1: a1,
+        controlPlate2: a2,
+        uvPlate1: b1,
+        uvPlate2: b2,
+        exposureMinutes: 2,
+        lampHoursUsed: Number.isNaN(hrs) ? 0 : hrs,
+      });
+    }
+    const vel = Number(chemVelocityStr);
+    const pres = Number(chemPressureStr);
+    const lux = Number(chemLuxStr);
+    const water = Number(chemWaterStr);
+    const sash = Number(chemSashStr);
+    if (
+      [chemVelocityStr, chemPressureStr, chemLuxStr, chemWaterStr].some((s) => s.trim() === '') ||
+      [vel, pres, lux, water].some((v) => Number.isNaN(v))
+    ) {
+      return null;
+    }
+    return evaluateChemComfort({
+      areaId: activeArea.id,
+      areaName: activeArea.name,
+      pressureZone: activeArea.chemPressureZone || 'negative_chem_lab',
+      fumeHoodVelocityMs: vel,
+      differentialPressurePa: pres,
+      illuminanceLux: lux,
+      waterConductivityUsCm: water,
+      sashHeightCm: Number.isNaN(sash) ? 40 : sash,
+    });
+  }, [
+    activeArea,
+    category,
+    tempStr,
+    rhStr,
+    shift,
+    equipmentCode,
+    surfaceMethod,
+    samplePointsStr,
+    surfaceTpcStr,
+    surfaceMoldStr,
+    surfacePathogen,
+    airMethod,
+    blankCfuStr,
+    airTpcStr,
+    airMoldStr,
+    airPathogen,
+    airExposureStr,
+    uvLampCode,
+    uvStrainLot,
+    uvA1Str,
+    uvA2Str,
+    uvB1Str,
+    uvB2Str,
+    uvHoursStr,
+    chemVelocityStr,
+    chemPressureStr,
+    chemLuxStr,
+    chemWaterStr,
+    chemSashStr,
+  ]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+    setSubmitBanner(null);
+
+    if (!recordedBy.trim()) {
+      setFormError('Vui lòng nhập họ tên cán bộ thực hiện đo kiểm.');
+      return;
+    }
+    if (!recordedAt.trim()) {
+      setFormError('Vui lòng chọn thời điểm ghi nhận.');
+      return;
+    }
+    if (!activeArea || !liveEval) {
+      setFormError('Vui lòng nhập đầy đủ và hợp lệ các thông số đo trước khi lưu.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const { log, capa } = await onRecordLog(
+        {
+          labType: activeArea.labType,
+          category,
+          formCode: liveEval.formCode,
+          areaId: activeArea.id,
+          areaName: activeArea.name,
+          recordedAt,
+          recordedBy: recordedBy.trim(),
+          status: liveEval.status,
+          summaryText: liveEval.summaryText,
+          thresholdText: liveEval.thresholdText,
+          violationDetails: liveEval.violationDetails,
+          notes: notes.trim(),
+          metrics: liveEval.computedMetrics,
+        },
+        liveEval
+      );
+
+      setNotes('');
+      if (capa) {
+        setSubmitBanner({
+          type: 'fail',
+          text: `Đã ghi nhận bản ghi ${log.id} (KHÔNG ĐẠT) và tự động tạo phiếu cảnh báo khắc phục ${capa.id}.`,
+          capaId: capa.id,
+        });
+      } else {
+        setSubmitBanner({
+          type: 'pass',
+          text: `Đã lưu hồ sơ ${log.formCode} (${log.id}) — Kết quả ĐẠT chuẩn ISO 17025/GLP.`,
+        });
+      }
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Không thể lưu bản ghi.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Logbook filtering
+  const [filterLab, setFilterLab] = useState<'all' | LabType>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'pass' | 'fail'>('all');
+  const [searchTerm, setSearchTerm] = useState<string>('');
+
+  const filteredLogs = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return logs.filter((l) => {
+      if (filterLab !== 'all' && l.labType !== filterLab) return false;
+      if (filterStatus !== 'all' && l.status !== filterStatus) return false;
+      if (
+        q &&
+        !l.areaName.toLowerCase().includes(q) &&
+        !l.formCode.toLowerCase().includes(q) &&
+        !l.summaryText.toLowerCase().includes(q) &&
+        !l.recordedBy.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [logs, filterLab, filterStatus, searchTerm]);
+
+  const protocolTabs: { id: MonitoringCategory; label: string; code: string }[] = [
+    { id: 'temp_rh', label: '4.1 Nhiệt độ & Độ ẩm', code: 'BM-VS/HH' },
+    { id: 'surface_micro', label: '4.2 Vi sinh bề mặt', code: 'BHVS 001/1' },
+    { id: 'air_micro', label: '4.3 Vi sinh không khí', code: 'BHVS 001/2' },
+    { id: 'uv_efficacy', label: '5. Hiệu năng đèn UV', code: 'BHVS 001/3' },
+    { id: 'chem_comfort', label: 'Hóa học & Tủ hút', code: 'BHHH 001/1' },
+  ];
+
+  return (
+    <div className="space-y-8">
+      {/* Protocol Selector */}
+      <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-slate-100 rounded-lg border border-slate-200/80">
+        {protocolTabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => {
+              setCategory(tab.id);
+              setFormError('');
+              setSubmitBanner(null);
+            }}
+            className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              category === tab.id
+                ? 'bg-white text-teal-800 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Structured Measurement Form + Live ISO Threshold Evaluation */}
+      <form
+        onSubmit={handleSubmit}
+        noValidate
+        className="bg-white border border-slate-200 rounded-lg p-6 space-y-6"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-slate-200">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Phiếu ghi nhận: {CATEGORY_LABELS[category]}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Hệ thống tự động đối chiếu ngưỡng ISO 17025 / GLP và kích hoạt quy trình CAPA khi vượt ngưỡng.
+            </p>
+          </div>
+          {liveEval && (
+            <div className="text-xs font-mono text-slate-600 whitespace-nowrap">
+              Biểu mẫu: <span className="font-semibold text-slate-900">{liveEval.formCode}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Common Header Fields */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label htmlFor="mon-area" className="block text-xs font-medium text-slate-700 mb-1.5">
+              Khu vực / Thiết bị kiểm soát
+            </label>
+            <select
+              id="mon-area"
+              value={areaId}
+              onChange={(e) => setAreaId(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+            >
+              {eligibleAreas.map((a) => (
+                <option key={a.id} value={a.id}>
+                  [{LAB_TYPE_LABELS[a.labType]}] {a.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="mon-time" className="block text-xs font-medium text-slate-700 mb-1.5">
+              Thời điểm đo kiểm
+            </label>
+            <input
+              id="mon-time"
+              type="datetime-local"
+              value={recordedAt}
+              onChange={(e) => setRecordedAt(e.target.value)}
+              className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="mon-analyst" className="block text-xs font-medium text-slate-700 mb-1.5">
+              Cán bộ thực hiện
+            </label>
+            <input
+              id="mon-analyst"
+              type="text"
+              value={recordedBy}
+              onChange={(e) => setRecordedBy(e.target.value)}
+              placeholder="Ví dụ: KTV. Nguyễn Minh Anh"
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+            />
+          </div>
+        </div>
+
+        {/* Protocol-specific Numeric Inputs */}
+        {category === 'temp_rh' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <label htmlFor="in-temp" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Nhiệt độ thực đo (°C)
+              </label>
+              <input
+                id="in-temp"
+                type="number"
+                step="0.1"
+                value={tempStr}
+                onChange={(e) => setTempStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+              />
+            </div>
+            <div>
+              <label htmlFor="in-rh" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Độ ẩm tương đối (%RH)
+              </label>
+              <input
+                id="in-rh"
+                type="number"
+                step="0.1"
+                value={rhStr}
+                onChange={(e) => setRhStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+              />
+            </div>
+            <div>
+              <label htmlFor="in-shift" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Ca theo dõi hàng ngày
+              </label>
+              <select
+                id="in-shift"
+                value={shift}
+                onChange={(e) => setShift(e.target.value as 'morning' | 'afternoon')}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+              >
+                <option value="morning">Ca sáng (08:00)</option>
+                <option value="afternoon">Ca chiều (14:00)</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="in-equip" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Mã nhiệt ẩm kế (đã hiệu chuẩn)
+              </label>
+              <input
+                id="in-equip"
+                type="text"
+                value={equipmentCode}
+                onChange={(e) => setEquipmentCode(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+              />
+            </div>
+          </div>
+        )}
+
+        {category === 'surface_micro' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div className="lg:col-span-2">
+              <label htmlFor="in-surf-method" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Kỹ thuật lấy mẫu (HDVS 001 §4.2)
+              </label>
+              <select
+                id="in-surf-method"
+                value={surfaceMethod}
+                onChange={(e) => setSurfaceMethod(e.target.value as SurfaceMethod)}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+              >
+                <option value="contact_plate">Đĩa tiếp xúc (25 cm², ấn 10–15s)</option>
+                <option value="swab">Tăm bông (100 cm², 10 mL dịch)</option>
+                <option value="gauze">Gạc vải 2x2 cm (200 cm², 25 mL canh thang)</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="in-surf-pts" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Số điểm mẫu (2–5)
+              </label>
+              <input
+                id="in-surf-pts"
+                type="number"
+                min="1"
+                max="10"
+                value={samplePointsStr}
+                onChange={(e) => setSamplePointsStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label htmlFor="in-surf-tpc" className="block text-xs font-medium text-slate-700 mb-1.5">
+                TPC (CFU/cm²)
+              </label>
+              <input
+                id="in-surf-tpc"
+                type="number"
+                step="0.1"
+                min="0"
+                value={surfaceTpcStr}
+                onChange={(e) => setSurfaceTpcStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label htmlFor="in-surf-mold" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Nấm men-mốc (CFU/cm²)
+              </label>
+              <input
+                id="in-surf-mold"
+                type="number"
+                step="0.1"
+                min="0"
+                value={surfaceMoldStr}
+                onChange={(e) => setSurfaceMoldStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+              />
+            </div>
+            <div className="sm:col-span-2 lg:col-span-5">
+              <label className="inline-flex items-center gap-2.5 text-sm text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={surfacePathogen}
+                  onChange={(e) => setSurfacePathogen(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-rose-700 focus:ring-rose-600"
+                />
+                Phát hiện VSV gây bệnh hoặc DNA ngoại nhiễm (Tiêu chuẩn HDVS 001: Không được có)
+              </label>
+            </div>
+          </div>
+        )}
+
+        {category === 'air_micro' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div className="lg:col-span-2">
+              <label htmlFor="in-air-method" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Kỹ thuật lấy mẫu không khí (HDVS 001 §4.3)
+              </label>
+              <select
+                id="in-air-method"
+                value={airMethod}
+                onChange={(e) => setAirMethod(e.target.value as AirMethod)}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
+              >
+                <option value="settle_plate">Lắng bụi (đĩa mở nắp PCA / YGC / DG18)</option>
+                <option value="air_sampler">Hút bụi máy lấy mẫu không khí (CFU/m³)</option>
+                <option value="dna_check">DNA ngoại nhiễm (ống 0,5 mL BPW mở 30 phút)</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="in-air-blank" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Mẫu trắng Blank (CFU)
+              </label>
+              <input
+                id="in-air-blank"
+                type="number"
+                min="0"
+                value={blankCfuStr}
+                onChange={(e) => setBlankCfuStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label htmlFor="in-air-tpc" className="block text-xs font-medium text-slate-700 mb-1.5">
+                TPC ({airMethod === 'air_sampler' ? 'CFU/m³' : 'CFU/đĩa'})
+              </label>
+              <input
+                id="in-air-tpc"
+                type="number"
+                min="0"
+                value={airTpcStr}
+                onChange={(e) => setAirTpcStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label htmlFor="in-air-mold" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Nấm men-mốc ({airMethod === 'air_sampler' ? 'CFU/m³' : 'CFU/đĩa'})
+              </label>
+              <input
+                id="in-air-mold"
+                type="number"
+                min="0"
+                value={airMoldStr}
+                onChange={(e) => setAirMoldStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+              />
+            </div>
+            <div className="sm:col-span-2 lg:col-span-3 flex items-center">
+              <label className="inline-flex items-center gap-2.5 text-sm text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={airPathogen}
+                  onChange={(e) => setAirPathogen(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-rose-700 focus:ring-rose-600"
+                />
+                Phát hiện VSV gây bệnh / DNA ngoại nhiễm trong không khí
+              </label>
+            </div>
+            <div className="lg:col-span-2">
+              <label htmlFor="in-air-exp" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Thời gian phơi đĩa / lấy mẫu (phút)
+              </label>
+              <input
+                id="in-air-exp"
+                type="number"
+                min="5"
+                max="60"
+                value={airExposureStr}
+                onChange={(e) => setAirExposureStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+              />
+            </div>
+          </div>
+        )}
+
+        {category === 'uv_efficacy' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label htmlFor="in-uv-code" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Mã bóng đèn UV
+                </label>
+                <input
+                  id="in-uv-code"
+                  type="text"
+                  value={uvLampCode}
+                  onChange={(e) => setUvLampCode(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label htmlFor="in-uv-strain" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Chủng thử nghiệm (0,5 mL · 200–250 CFU)
+                </label>
+                <input
+                  id="in-uv-strain"
+                  type="text"
+                  value={uvStrainLot}
+                  onChange={(e) => setUvStrainLot(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label htmlFor="in-uv-hours" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Số giờ đã sử dụng bóng (giờ)
+                </label>
+                <input
+                  id="in-uv-hours"
+                  type="number"
+                  min="0"
+                  value={uvHoursStr}
+                  onChange={(e) => setUvHoursStr(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <label htmlFor="in-uv-a1" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Đĩa đối chứng A1 (CFU)
+                </label>
+                <input
+                  id="in-uv-a1"
+                  type="number"
+                  min="0"
+                  value={uvA1Str}
+                  onChange={(e) => setUvA1Str(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label htmlFor="in-uv-a2" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Đĩa đối chứng A2 (CFU)
+                </label>
+                <input
+                  id="in-uv-a2"
+                  type="number"
+                  min="0"
+                  value={uvA2Str}
+                  onChange={(e) => setUvA2Str(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label htmlFor="in-uv-b1" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Đĩa chiếu UV B1 (CFU)
+                </label>
+                <input
+                  id="in-uv-b1"
+                  type="number"
+                  min="0"
+                  value={uvB1Str}
+                  onChange={(e) => setUvB1Str(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label htmlFor="in-uv-b2" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Đĩa chiếu UV B2 (CFU)
+                </label>
+                <input
+                  id="in-uv-b2"
+                  type="number"
+                  min="0"
+                  value={uvB2Str}
+                  onChange={(e) => setUvB2Str(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {category === 'chem_comfort' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div>
+              <label htmlFor="in-chem-vel" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Tốc độ gió tủ hút (m/s)
+              </label>
+              <input
+                id="in-chem-vel"
+                type="number"
+                step="0.01"
+                value={chemVelocityStr}
+                onChange={(e) => setChemVelocityStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label htmlFor="in-chem-pres" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Chênh áp phòng (Pa)
+              </label>
+              <input
+                id="in-chem-pres"
+                type="number"
+                step="0.5"
+                value={chemPressureStr}
+                onChange={(e) => setChemPressureStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label htmlFor="in-chem-lux" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Độ rọi ánh sáng (lux)
+              </label>
+              <input
+                id="in-chem-lux"
+                type="number"
+                min="0"
+                value={chemLuxStr}
+                onChange={(e) => setChemLuxStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label htmlFor="in-chem-h2o" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Độ dẫn nước loại I (µS/cm)
+              </label>
+              <input
+                id="in-chem-h2o"
+                type="number"
+                step="0.005"
+                min="0"
+                value={chemWaterStr}
+                onChange={(e) => setChemWaterStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label htmlFor="in-chem-sash" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Chiều cao cửa tủ (cm)
+              </label>
+              <input
+                id="in-chem-sash"
+                type="number"
+                min="0"
+                max="100"
+                value={chemSashStr}
+                onChange={(e) => setChemSashStr(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Notes */}
+        <div>
+          <label htmlFor="mon-notes" className="block text-xs font-medium text-slate-700 mb-1.5">
+            Ghi chú điều kiện thực tế / Số lô môi trường / Thiết bị đo
+          </label>
+          <input
+            id="mon-notes"
+            type="text"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Ví dụ: Sau khử trùng HDVS 002, máy hút ẩm hoạt động bình thường..."
+            className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+          />
+        </div>
+
+        {/* Real-time ISO 17025 / GLP Evaluation Preview */}
+        {liveEval && (
+          <div
+            data-testid="live-evaluation-preview"
+            className={`p-4 rounded-md border ${
+              liveEval.status === 'pass'
+                ? 'bg-emerald-50/70 border-emerald-200'
+                : 'bg-rose-50/80 border-rose-200'
+            }`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {liveEval.status === 'pass' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" aria-hidden="true" />
+                )}
+                <span
+                  className={`text-sm font-semibold ${
+                    liveEval.status === 'pass' ? 'text-emerald-900' : 'text-rose-900'
+                  }`}
+                >
+                  Đánh giá tức thì: {liveEval.status === 'pass' ? 'ĐẠT CHUẨN ISO/GLP' : 'KHÔNG ĐẠT — TỰ ĐỘNG KÍCH HOẠT CAPA'}
+                </span>
+              </div>
+              <span className="text-xs font-mono text-slate-600 tabular-nums">
+                Ngưỡng: {liveEval.thresholdText}
+              </span>
+            </div>
+            <div className="mt-2 text-xs font-mono text-slate-800 tabular-nums">
+              Kết quả: {liveEval.summaryText}
+            </div>
+            {liveEval.violationDetails && (
+              <div className="mt-1.5 text-xs text-rose-800">
+                Chi tiết: {liveEval.violationDetails}
+              </div>
+            )}
+            {liveEval.status === 'fail' && liveEval.recommendedActions.length > 0 && (
+              <div className="mt-2 pt-2 border-t border-rose-200/80 text-xs text-rose-900">
+                <span className="font-semibold">Khuyến nghị khắc phục theo SOP: </span>
+                {liveEval.recommendedActions[0]}
+              </div>
+            )}
+          </div>
+        )}
+
+        {formError && (
+          <div role="alert" className="text-sm text-rose-700 font-medium">
+            {formError}
+          </div>
+        )}
+
+        {submitBanner && (
+          <div
+            role="status"
+            className={`p-3.5 rounded-md border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm ${
+              submitBanner.type === 'pass'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            <span>{submitBanner.text}</span>
+            {submitBanner.capaId && (
+              <button
+                type="button"
+                onClick={() => onOpenCapa(submitBanner.capaId!)}
+                className="text-xs font-semibold text-rose-800 underline hover:text-rose-950 whitespace-nowrap shrink-0"
+              >
+                Mở phiếu {submitBanner.capaId}
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center justify-end gap-3 pt-2">
+          <button
+            type="submit"
+            disabled={submitting}
+            className="px-5 py-2.5 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap"
+          >
+            {submitting
+              ? 'Đang lưu hồ sơ...'
+              : liveEval?.status === 'fail'
+              ? 'Lưu hồ sơ & Tạo cảnh báo CAPA'
+              : 'Lưu hồ sơ kiểm soát'}
+          </button>
+        </div>
+      </form>
+
+      {/* Complete Searchable Monitoring Logbook */}
+      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Sổ theo dõi &amp; Nhật ký Kiểm soát Điều kiện Tiện nghi
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Hiển thị {filteredLogs.length} / {logs.length} bản ghi lưu trữ theo ISO/IEC 17025
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+              <input
+                type="search"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Tìm khu vực, biểu mẫu, người đo..."
+                aria-label="Tìm kiếm nhật ký kiểm soát"
+                className="pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md w-56 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+              {(
+                [
+                  ['all', 'Tất cả PTN'],
+                  ['micro', 'Vi sinh'],
+                  ['chem', 'Hóa học'],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setFilterLab(val)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    filterLab === val ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+              {(
+                [
+                  ['all', 'Mọi kết quả'],
+                  ['pass', 'Đạt'],
+                  ['fail', 'Không đạt'],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setFilterStatus(val)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    filterStatus === val ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse" data-testid="monitoring-logbook-table">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                <th className="py-3 px-4 whitespace-nowrap">Thời điểm</th>
+                <th className="py-3 px-4 whitespace-nowrap">Biểu mẫu</th>
+                <th className="py-3 px-4">Khu vực / Thiết bị</th>
+                <th className="py-3 px-4">Kết quả đo</th>
+                <th className="py-3 px-4">Ngưỡng chấp nhận</th>
+                <th className="py-3 px-4 whitespace-nowrap">Đánh giá</th>
+                <th className="py-3 px-4 whitespace-nowrap">Người đo</th>
+                <th className="py-3 px-4 whitespace-nowrap text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-sm">
+              {filteredLogs.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-10 text-center text-sm text-slate-500">
+                    Không tìm thấy bản ghi nào khớp với bộ lọc hiện tại.
+                  </td>
+                </tr>
+              ) : (
+                filteredLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-3 px-4 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                      {log.recordedAt.replace('T', ' ').slice(0, 16)}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="text-xs font-mono font-medium text-slate-800">{log.formCode}</div>
+                      <div className="text-[11px] text-slate-500">{LAB_TYPE_LABELS[log.labType]}</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="font-medium text-slate-900">{log.areaName}</div>
+                      {log.notes && <div className="text-xs text-slate-500 mt-0.5">{log.notes}</div>}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-xs text-slate-800 tabular-nums">
+                      {log.summaryText}
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-600">{log.thresholdText}</td>
+                    <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold">
+                      {log.status === 'pass' ? (
+                        <span className="text-emerald-700">● Đạt</span>
+                      ) : (
+                        <span className="text-rose-700">✖ Không đạt</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
+                      {log.recordedBy}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2">
+                        {log.capaId && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenCapa(log.capaId)}
+                            className="text-xs font-mono font-medium text-rose-700 hover:underline"
+                          >
+                            CAPA
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onDeleteLog(log.id)}
+                          aria-label={`Xóa bản ghi ${log.id}`}
+                          className="p-1 text-slate-400 hover:text-rose-700 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,323 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive global helpers (Pure / No DB reads)
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    // Relational admin check (evaluated AFTER static schema validation)
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'pingpongduongso14@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Blueprints (Pillar 2: Pure static checks, zero DB reads)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'labScope', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'labScope', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isNonEmptyString(data.displayName, 120)
+        && data.role in ['analyst', 'lab_manager']
+        && data.labScope in ['all', 'micro', 'chem']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMonitoringLog(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'labType', 'category', 'formCode', 'areaId', 'areaName',
+          'recordedAt', 'recordedBy', 'status', 'summaryText', 'thresholdText',
+          'violationDetails', 'notes', 'metrics', 'capaId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'labType', 'category', 'formCode', 'areaId', 'areaName',
+          'recordedAt', 'recordedBy', 'status', 'summaryText', 'thresholdText',
+          'violationDetails', 'notes', 'metrics', 'capaId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.labType in ['micro', 'chem']
+        && data.category in ['temp_rh', 'surface_micro', 'air_micro', 'uv_efficacy', 'chem_comfort']
+        && isNonEmptyString(data.formCode, 40)
+        && isValidId(data.areaId)
+        && data.areaId.size() <= 64
+        && isNonEmptyString(data.areaName, 120)
+        && isNonEmptyString(data.recordedAt, 40)
+        && isNonEmptyString(data.recordedBy, 100)
+        && data.status in ['pass', 'fail']
+        && isNonEmptyString(data.summaryText, 300)
+        && isNonEmptyString(data.thresholdText, 200)
+        && isValidString(data.violationDetails, 500)
+        && isValidString(data.notes, 500)
+        && data.metrics is map
+        && data.metrics.size() <= 20
+        && isValidString(data.capaId, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCapaTicket(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'logId', 'labType', 'category', 'formCode', 'areaName',
+          'severity', 'status', 'deviationSummary', 'recommendedAction', 'selectedAction',
+          'rootCause', 'retestResult', 'assignee', 'verifiedBy', 'dueDate', 'closedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'logId', 'labType', 'category', 'formCode', 'areaName',
+          'severity', 'status', 'deviationSummary', 'recommendedAction', 'selectedAction',
+          'rootCause', 'retestResult', 'assignee', 'verifiedBy', 'dueDate', 'closedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidId(data.logId)
+        && data.labType in ['micro', 'chem']
+        && data.category in ['temp_rh', 'surface_micro', 'air_micro', 'uv_efficacy', 'chem_comfort']
+        && isNonEmptyString(data.formCode, 40)
+        && isNonEmptyString(data.areaName, 120)
+        && data.severity in ['high', 'critical']
+        && data.status in ['open', 'in_progress', 'retesting', 'closed']
+        && isNonEmptyString(data.deviationSummary, 400)
+        && isNonEmptyString(data.recommendedAction, 500)
+        && isValidString(data.selectedAction, 500)
+        && isValidString(data.rootCause, 500)
+        && isValidString(data.retestResult, 300)
+        && isValidString(data.assignee, 100)
+        && isValidString(data.verifiedBy, 100)
+        && isValidString(data.dueDate, 40)
+        && isValidString(data.closedAt, 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedReport(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'periodLabel', 'labScope',
+          'totalRecords', 'passRecords', 'failRecords', 'openCapas',
+          'complianceRate', 'preparedBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'periodLabel', 'labScope',
+          'totalRecords', 'passRecords', 'failRecords', 'openCapas',
+          'complianceRate', 'preparedBy', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isNonEmptyString(data.title, 160)
+        && isNonEmptyString(data.periodLabel, 80)
+        && data.labScope in ['all', 'micro', 'chem']
+        && data.totalRecords is number && data.totalRecords >= 0 && data.totalRecords <= 100000
+        && data.passRecords is number && data.passRecords >= 0 && data.passRecords <= 100000
+        && data.failRecords is number && data.failRecords >= 0 && data.failRecords <= 100000
+        && data.openCapas is number && data.openCapas >= 0 && data.openCapas <= 100000
+        && data.complianceRate is number && data.complianceRate >= 0 && data.complianceRate <= 100
+        && isNonEmptyString(data.preparedBy, 100)
+        && data.createdAt is timestamp;
+    }
+
+    // Admin registry (read-only by owner/admin, never client-writable)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // Users collection (Pillar 6: Private profile, no PII stored, owner-only read)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && isOwner(userId)
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'analyst' || isAdmin());
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'labScope', 'updatedAt'])
+          ) ||
+          isAdmin()
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Monitoring Logs collection (HDVS 001 & Chemistry ISO 17025/GLP)
+    match /monitoring_logs/{logId} {
+      allow get: if isSignedIn()
+        && isValidId(logId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidMonitoringLog(incoming())
+        && incoming().id == logId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidMonitoringLog(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'capaId', 'updatedAt'])
+          ) ||
+          isAdmin()
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(logId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // CAPA Exceedance & Corrective Action Tickets collection
+    match /capa_tickets/{capaId} {
+      allow get: if isSignedIn()
+        && isValidId(capaId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(capaId)
+        && isValidCapaTicket(incoming())
+        && incoming().id == capaId
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            exists(/databases/$(database)/documents/monitoring_logs/$(incoming().logId))
+            && get(/databases/$(database)/documents/monitoring_logs/$(incoming().logId)).data.ownerId == request.auth.uid
+          ) ||
+          (
+            existsAfter(/databases/$(database)/documents/monitoring_logs/$(incoming().logId))
+            && getAfter(/databases/$(database)/documents/monitoring_logs/$(incoming().logId)).data.ownerId == request.auth.uid
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(capaId)
+        && isValidCapaTicket(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().logId == existing().logId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().ownerId == request.auth.uid
+            && existing().status != 'closed'
+            && (
+              // Action 1: Investigate or Move to Retesting
+              (
+                incoming().status in ['open', 'in_progress', 'retesting']
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'selectedAction', 'rootCause', 'retestResult',
+                  'assignee', 'verifiedBy', 'dueDate', 'updatedAt'
+                ])
+              ) ||
+              // Action 2: Close CAPA with Verified Corrective Action & Retest Result
+              (
+                incoming().status == 'closed'
+                && incoming().selectedAction.size() >= 1
+                && incoming().retestResult.size() >= 1
+                && incoming().closedAt.size() >= 1
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'selectedAction', 'rootCause', 'retestResult',
+                  'assignee', 'verifiedBy', 'dueDate', 'closedAt', 'updatedAt'
+                ])
+              )
+            )
+          ) ||
+          isAdmin()
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(capaId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Saved Automated Compliance Reports collection
+    match /saved_reports/{reportId} {
+      allow get: if isSignedIn()
+        && isValidId(reportId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && isValidSavedReport(incoming())
+        && incoming().id == reportId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(reportId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+  }
+}

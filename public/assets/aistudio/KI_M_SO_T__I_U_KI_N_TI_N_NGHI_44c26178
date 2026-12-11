@@ -1,0 +1,66 @@
+,,,,,,,,,,,
+,Phòng: Vi sinh,,,,Mã TL: HDVS 001 - LBH: 08,,,,Ngày ban hành: 18.03.2024,,
+,LƯU ĐỒ TÓM TẮT HƯỚNG DẪN KIỂM SOÁT ĐIỀU KIỆN TIỆN NGHI,,,,,,,,,,
+,,,,,,,,,,,
+,MỤC ĐÍCH,,,,,,TRÁCH NHIỆM,,,,
+,"Kiểm soát các điều kiện môi trường PTN Vi sinh - SHPT (nhiệt độ, độ ẩm, vi sinh bề mặt, không khí, hiệu năng đèn UV) nhằm giám sát và đảm bảo độ tin cậy trong phân tích.",,,,,,"Trưởng Labo có trách nhiệm giám sát, kiểm tra việc thực hiện của nhân viên trong Labo theo sự phân công, chỉ định của Trưởng phòng.",,,,
+,,,,,,,,,,,
+,4.1. NHIỆT ĐỘ & ĐỘ ẨM,,,4.2. VI SINH BỀ MẶT,,,4.3. VI SINH KHÔNG KHÍ,,,5. HIỆU NĂNG ĐÈN UV,
+,▼,,,▼,,,▼,,,▼,
+,"BƯỚC 1: TẦN SUẤT & PHẠM VI
+• Theo dõi hàng ngày.
+• Áp dụng: Khu vực thử nghiệm & Kho bảo quản hóa chất/môi trường.",,,"BƯỚC 1: THỜI ĐIỂM & TẦN SUẤT
+• Sau khử trùng, lau chùi (HDVS 002).
+• TPC/Nấm men-mốc: 1 tuần/lần.
+• VSV gây bệnh / DNA: 1 tháng/lần (hoặc khi có yêu cầu).",,,"BƯỚC 1: THỜI ĐIỂM & TẦN SUẤT
+• Sau vận hành đèn UV (HDVS 002).
+• TPC/Nấm men-mốc: 1 tuần/lần.
+• VSV gây bệnh / DNA: 1 tháng/lần (hoặc khi có yêu cầu).",,,"BƯỚC 1: TẦN SUẤT & CHUẨN BỊ
+• Định kỳ: 1 tháng/lần.
+• Chủng Klebsiella aerogenes ATCC 13048 (0,5 mL chứa 200–250 CFU).
+• 4 đĩa thạch PCA (~20 mL/đĩa).",
+,▼,,,▼,,,▼,,,▼,
+,"BƯỚC 2: KIỂM TRA CHỈ SỐ
+• Ghi nhận nhiệt độ (°C) và độ ẩm (% RH) tại các khu vực thử nghiệm và khu vực bảo quản.",,,"BƯỚC 2: LẤY MẪU (2–5 điểm/bàn, tủ)
+• Đĩa tiếp xúc (25 cm², ấn 10–15s).
+• Tăm bông (100 cm², 10 mL dịch).
+• Gạc vải 2x2 cm (200 cm², 25 mL canh thang).",,,"BƯỚC 2: KỸ THUẬT LẤY MẪU
+• Lắng bụi: đặt đĩa mở nắp (PCA, YGC/DG18/DRBC) + mẫu trắng.
+• Hút bụi: máy hút không khí (CFU/m³).
+• DNA ngoại nhiễm: ống 0,5 mL BPW mở 30 phút.",,,"BƯỚC 2: THỰC HIỆN THỬ NGHIỆM
+• Trải 0,5 mL dịch chủng lên 4 đĩa PCA, mở nắp.
+• 02 đĩa đặt dưới đèn UV; 02 đĩa ở ánh sáng thường trong 2 phút.
+• Đậy nắp, ủ ở 35°C trong 24–48 giờ.",
+,▼,,,▼,,,▼,,,▼,
+,"BƯỚC 3: NGƯỠNG CHẤP NHẬN
+• Khu vực thử nghiệm: 18–27°C; Độ ẩm ≤ 70%.
+• Kho hóa chất/MT chưa pha: ≤ 25°C; Độ ẩm < 60%.",,,"BƯỚC 3: MỨC CHẤP NHẬN (CFU/cm²)
+• Tủ an toàn sinh học: < 1
+• Xử lý/cân/cấy/ly trích: ≤ 5
+• Khu vực khác: ≤ 10
+• VSV gây bệnh / DNA: Không được có.",,,"BƯỚC 3: MỨC CHẤP NHẬN (Lắng | Hút)
+• Mẫu trắng: 0 | 0
+• Tủ ATSH: < 1 CFU/30p | < 1 CFU/m³
+• Xử lý/cấy/ly trích: ≤ 5 CFU/15p | ≤ 10
+• Khu vực khác: ≤ 15 CFU/15p | ≤ 30 (Nấm ≤ 5).",,,"BƯỚC 3: ĐÁNH GIÁ HIỆU NĂNG
+• Đếm số khuẩn lạc trên 2 nhóm đĩa.
+• Tính tỷ lệ diệt khuẩn (%) = [(A) - (B)] / A.
+• Tiêu chí đạt: Tỷ lệ giảm ≥ 80%.",
+,▼,,,▼,,,▼,,,▼,
+,ĐÁNH GIÁ KẾT QUẢ,,,ĐÁNH GIÁ KẾT QUẢ,,,ĐÁNH GIÁ KẾT QUẢ,,,ĐÁNH GIÁ KẾT QUẢ,
+,↙,↘,,↙,↘,,↙,↘,,↙,↘
+,ĐẠT,KHÔNG ĐẠT,,ĐẠT,KHÔNG ĐẠT,,ĐẠT,KHÔNG ĐẠT,,ĐẠT,KHÔNG ĐẠT
+,Duy trì theo dõi hàng ngày và ghi nhận vào biểu mẫu kiểm soát môi trường.,"• RH > 70% (thử nghiệm): tăng cường kiểm tra TPC & nấm mốc.
+• RH > 60% (kho MT): kiểm tra độ đông vón & hiệu năng MT sau pha.",,"Lưu hồ sơ:
+Phiếu kiểm tra vi sinh bề mặt
+BHVS 001/1.","Thực hiện lại quá trình lau chùi, khử trùng (HDVS 002) để tìm nguyên nhân và kiểm tra lại.",,"Lưu hồ sơ:
+Phiếu kiểm tra vi sinh không khí
+BHVS 001/2.","Khử trùng lại bằng 1 trong 3 cách:
+• Chiếu UV 30p–1h.
+• Xông Formol 40% (40mL) + KMnO4 (20g)/m³ (15–20p).
+• Xịt phòng + lau sàn (HDVS 002) & kiểm tra lại.",,"Lưu hồ sơ:
+Phiếu kiểm soát hiệu năng đèn cực tím
+BHVS 001/3.","Tỷ lệ diệt khuẩn < 80%:
+Tiến hành thay thế bóng đèn UV mới và kiểm tra lại."
+,▼,,,▼,,,▼,,,▼,
+,Hồ sơ: Sổ theo dõi Nhiệt độ - Độ ẩm,,,Biểu mẫu: BHVS 001/1 - LBH: 08,,,Biểu mẫu: BHVS 001/2 - LBH: 08,,,Biểu mẫu: BHVS 001/3 - LBH: 00,

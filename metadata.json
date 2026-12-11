@@ -1,0 +1,8 @@
+{
+  "name": "FEC",
+  "description": "Ứng dụng kiểm soát điều kiện tiện nghi phòng thử nghiệm Vi sinh và Hóa theo ISO/IEC 17025 & GLP (HDVS 001 - LBH: 08) với cảnh báo vượt ngưỡng, quy trình khắc phục CAPA và báo cáo tuân thủ tự động.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
