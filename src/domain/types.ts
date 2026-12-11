@@ -1,5 +1,7 @@
 export type LabType = 'micro' | 'chem';
 
+export type LaboCode = 'VSCĐ' | 'SHPT' | 'HCCĐ' | 'PTTP';
+
 export type MonitoringCategory =
   | 'temp_rh'
   | 'surface_micro'
@@ -32,6 +34,7 @@ export interface LabAreaConfig {
   id: string;
   name: string;
   labType: LabType;
+  laboCode?: LaboCode;
   categories: MonitoringCategory[];
   tempRhZone?: TempRhZoneType;
   surfaceZone?: SurfaceZoneType;
@@ -183,3 +186,53 @@ export interface ComplianceSummary {
     { total: number; pass: number; fail: number; rate: number }
   >;
 }
+
+export type EquipmentCalibrationStatus = 'valid' | 'due_soon' | 'expired';
+
+export type EquipmentKind =
+  | 'thermo_hygrometer'
+  | 'uv_lamp'
+  | 'bsc_cabinet'
+  | 'fume_hood'
+  | 'air_sampler'
+  | 'anemometer'
+  | 'conductivity_meter';
+
+export interface LabEquipmentItem {
+  id: string;
+  code: string;
+  name: string;
+  labType: LabType;
+  equipmentKind: EquipmentKind;
+  areaId: string;
+  areaName: string;
+  calibrationCert: string;
+  calibrationDueDate: string; // YYYY-MM-DD
+  notes: string;
+}
+
+export type PersonnelRole = 'analyst' | 'lab_manager' | 'qa_manager';
+
+export interface LabPersonnelItem {
+  id: string;
+  code: string;
+  fullName: string;
+  role: PersonnelRole;
+  labScope: 'all' | LabType;
+  qualification: string;
+  active: boolean;
+}
+
+export interface CatalogStandardItem {
+  id: string;
+  labType: LabType;
+  category: MonitoringCategory;
+  formCode: string;
+  sopRef: string;
+  parameterName: string;
+  zoneScope: string;
+  acceptanceCriteria: string;
+  frequency: string;
+  exceedanceAction: string;
+}
+

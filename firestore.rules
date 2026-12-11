@@ -152,6 +152,24 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidCatalogItem(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'itemType', 'code', 'label', 'payload', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'itemType', 'code', 'label', 'payload', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.itemType in ['area', 'equipment', 'personnel']
+        && isNonEmptyString(data.code, 40)
+        && isNonEmptyString(data.label, 120)
+        && data.payload is map
+        && data.payload.size() <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Admin registry (read-only by owner/admin, never client-writable)
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
@@ -317,6 +335,44 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser()
         && isValidId(reportId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Master Data Catalog collection (Areas, Equipment & Calibration, Personnel)
+    match /catalog_items/{itemId} {
+      allow get: if isSignedIn()
+        && isValidId(itemId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(itemId)
+        && isValidCatalogItem(incoming())
+        && incoming().id == itemId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(itemId)
+        && isValidCatalogItem(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().itemType == existing().itemType
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'label', 'payload', 'updatedAt'])
+          ) ||
+          isAdmin()
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(itemId)
         && (existing().ownerId == request.auth.uid || isAdmin());
     }
   }

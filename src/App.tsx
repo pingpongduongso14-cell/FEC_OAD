@@ -5,6 +5,7 @@ import {
   Cloud,
   Database,
   FileBarChart2,
+  FolderKanban,
   LayoutDashboard,
   LogIn,
   LogOut,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { CapaWorkspaceView } from './components/CapaWorkspaceView';
 import { DashboardView } from './components/DashboardView';
+import { DataCatalogView } from './components/DataCatalogView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MonitoringEntryView } from './components/MonitoringEntryView';
 import { ReportsView } from './components/ReportsView';
@@ -23,13 +25,14 @@ import { SopFlowchartView } from './components/SopFlowchartView';
 import { MonitoringCategory } from './domain/types';
 import { LabStoreProvider, useLabStore } from './lib/labStore';
 
-type ActiveTab = 'dashboard' | 'monitoring' | 'capa' | 'reports' | 'sop';
+type ActiveTab = 'dashboard' | 'monitoring' | 'capa' | 'reports' | 'catalog' | 'sop';
 
 const TAB_TITLES: Record<ActiveTab, string> = {
   dashboard: 'Dashboard',
   monitoring: 'Ghi nhận Kiểm soát & Sổ theo dõi',
   capa: 'Cảnh báo & Khắc phục Vượt ngưỡng (CAPA)',
   reports: 'Báo cáo Tuân thủ Tự động ISO 17025/GLP',
+  catalog: 'Danh mục Dữ liệu chuẩn (Master Data)',
   sop: 'Lưu đồ Quy trình HDVS 001 & Chuẩn GLP',
 };
 
@@ -42,12 +45,21 @@ function LabComfortShell() {
     logs,
     capas,
     reports,
+    areas,
+    equipment,
+    personnel,
     signInWithGoogle,
     signOutUser,
     recordMonitoringLog,
     updateCapaTicket,
     saveComplianceReport,
     deleteLog,
+    upsertArea,
+    deleteArea,
+    upsertEquipment,
+    deleteEquipment,
+    upsertPersonnel,
+    deletePersonnel,
     seedCloudDemoData,
     resetLocalDemoData,
     clearSyncNotice,
@@ -86,6 +98,7 @@ function LabComfortShell() {
     { id: 'monitoring', label: 'Ghi nhận kiểm soát', icon: ClipboardList },
     { id: 'capa', label: 'Cảnh báo & CAPA', icon: ShieldAlert, counter: openCapaCount },
     { id: 'reports', label: 'Báo cáo tự động', icon: FileBarChart2 },
+    { id: 'catalog', label: 'Danh mục dữ liệu', icon: FolderKanban },
     { id: 'sop', label: 'Quy trình', icon: BookOpen },
   ];
 
@@ -340,12 +353,16 @@ function LabComfortShell() {
                 <DashboardView
                   logs={logs}
                   capas={capas}
+                  areas={areas}
                   onNavigate={handleNavigate}
                 />
               )}
               {activeTab === 'monitoring' && (
                 <MonitoringEntryView
                   logs={logs}
+                  areas={areas}
+                  equipment={equipment}
+                  personnel={personnel}
                   initialCategory={monCategory}
                   initialAreaId={monAreaId}
                   defaultAnalystName={defaultAnalyst}
@@ -368,6 +385,22 @@ function LabComfortShell() {
                   savedReports={reports}
                   defaultPreparedBy={defaultAnalyst}
                   onSaveReport={saveComplianceReport}
+                />
+              )}
+              {activeTab === 'catalog' && (
+                <DataCatalogView
+                  areas={areas}
+                  equipment={equipment}
+                  personnel={personnel}
+                  onUpsertArea={upsertArea}
+                  onDeleteArea={deleteArea}
+                  onUpsertEquipment={upsertEquipment}
+                  onDeleteEquipment={deleteEquipment}
+                  onUpsertPersonnel={upsertPersonnel}
+                  onDeletePersonnel={deletePersonnel}
+                  onQuickMonitorArea={(cat, areaId) =>
+                    handleNavigate('monitoring', { category: cat, areaId })
+                  }
                 />
               )}
               {activeTab === 'sop' && (

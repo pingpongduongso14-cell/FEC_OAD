@@ -18,6 +18,9 @@ import {
 import {
   AirMethod,
   EvaluationResult,
+  LabAreaConfig,
+  LabEquipmentItem,
+  LabPersonnelItem,
   LabType,
   MonitoringCategory,
   MonitoringLog,
@@ -26,6 +29,9 @@ import {
 
 interface MonitoringEntryViewProps {
   logs: MonitoringLog[];
+  areas?: LabAreaConfig[];
+  equipment?: LabEquipmentItem[];
+  personnel?: LabPersonnelItem[];
   initialCategory?: MonitoringCategory;
   initialAreaId?: string;
   defaultAnalystName: string;
@@ -45,6 +51,9 @@ function getLocalDatetimeNow(): string {
 
 export function MonitoringEntryView({
   logs,
+  areas = LAB_AREAS,
+  equipment = [],
+  personnel = [],
   initialCategory = 'temp_rh',
   initialAreaId,
   defaultAnalystName,
@@ -64,17 +73,17 @@ export function MonitoringEntryView({
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Available areas for current protocol
+  // Available areas for current protocol (live from Danh mục dữ liệu)
   const eligibleAreas = useMemo(
-    () => LAB_AREAS.filter((a) => a.categories.includes(category)),
-    [category]
+    () => areas.filter((a) => a.categories.includes(category)),
+    [areas, category]
   );
 
   const [areaId, setAreaId] = useState<string>(() => {
     if (initialAreaId && eligibleAreas.some((a) => a.id === initialAreaId)) {
       return initialAreaId;
     }
-    return eligibleAreas[0]?.id || LAB_AREAS[0].id;
+    return eligibleAreas[0]?.id || areas[0]?.id || LAB_AREAS[0].id;
   });
 
   useEffect(() => {
@@ -85,9 +94,9 @@ export function MonitoringEntryView({
     if (initialAreaId && eligibleAreas.some((a) => a.id === initialAreaId)) {
       setAreaId(initialAreaId);
     } else if (!eligibleAreas.some((a) => a.id === areaId)) {
-      setAreaId(eligibleAreas[0]?.id || LAB_AREAS[0].id);
+      setAreaId(eligibleAreas[0]?.id || areas[0]?.id || LAB_AREAS[0].id);
     }
-  }, [category, eligibleAreas, initialAreaId, areaId]);
+  }, [category, eligibleAreas, initialAreaId, areaId, areas]);
 
   const activeArea = useMemo(
     () => eligibleAreas.find((a) => a.id === areaId) || eligibleAreas[0],
@@ -471,11 +480,19 @@ export function MonitoringEntryView({
             <input
               id="mon-analyst"
               type="text"
+              list="catalog-personnel-list"
               value={recordedBy}
               onChange={(e) => setRecordedBy(e.target.value)}
               placeholder="Ví dụ: KTV. Nguyễn Minh Anh"
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
             />
+            <datalist id="catalog-personnel-list">
+              {personnel
+                .filter((p) => p.active)
+                .map((p) => (
+                  <option key={p.id} value={p.fullName} />
+                ))}
+            </datalist>
           </div>
         </div>
 
@@ -529,10 +546,20 @@ export function MonitoringEntryView({
               <input
                 id="in-equip"
                 type="text"
+                list="catalog-thermo-list"
                 value={equipmentCode}
                 onChange={(e) => setEquipmentCode(e.target.value)}
                 className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
               />
+              <datalist id="catalog-thermo-list">
+                {equipment
+                  .filter((e) => e.equipmentKind === 'thermo_hygrometer')
+                  .map((e) => (
+                    <option key={e.id} value={e.code}>
+                      {e.name}
+                    </option>
+                  ))}
+              </datalist>
             </div>
           </div>
         )}

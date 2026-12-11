@@ -1,7 +1,7 @@
-# Security Specification — LabComfort ISO 17025/GLP
+# Security Specification — FEC (Facilities and Environmental Conditions · ISO 17025/GLP)
 
 ## 1. Data Invariants
-1. Every document in `monitoring_logs`, `capa_tickets`, and `saved_reports` MUST have `ownerId == request.auth.uid` on create and `ownerId` is immutable on update.
+1. Every document in `monitoring_logs`, `capa_tickets`, `saved_reports`, and `catalog_items` MUST have `ownerId == request.auth.uid` on create and `ownerId` is immutable on update.
 2. All authenticated write operations require a verified email (`request.auth.token.email_verified == true`).
 3. Every `capa_tickets/{capaId}` document MUST reference a valid `logId` that exists in `monitoring_logs/{logId}` (verified via `exists()` or `existsAfter()` during atomic batch creation) and belongs to the same owner.
 4. Once a `capa_tickets` document reaches terminal status `'closed'`, non-admin users CANNOT modify it further (Terminal State Locking).

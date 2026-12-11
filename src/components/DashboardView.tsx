@@ -14,18 +14,19 @@ import {
   LAB_AREAS,
   LAB_TYPE_LABELS,
 } from '../domain/isoRules';
-import { CapaTicket, MonitoringCategory, MonitoringLog } from '../domain/types';
+import { CapaTicket, LabAreaConfig, MonitoringCategory, MonitoringLog } from '../domain/types';
 
 interface DashboardViewProps {
   logs: MonitoringLog[];
   capas: CapaTicket[];
+  areas?: LabAreaConfig[];
   onNavigate: (
-    tab: 'dashboard' | 'monitoring' | 'capa' | 'reports' | 'sop',
+    tab: 'dashboard' | 'monitoring' | 'capa' | 'reports' | 'catalog' | 'sop',
     options?: { category?: MonitoringCategory; areaId?: string; capaId?: string }
   ) => void;
 }
 
-export function DashboardView({ logs, capas, onNavigate }: DashboardViewProps) {
+export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: DashboardViewProps) {
   const [chartLabFilter, setChartLabFilter] = useState<'all' | 'micro' | 'chem'>('all');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
@@ -67,8 +68,8 @@ export function DashboardView({ logs, capas, onNavigate }: DashboardViewProps) {
     return map;
   }, [logs]);
 
-  const microAreas = LAB_AREAS.filter((a) => a.labType === 'micro');
-  const chemAreas = LAB_AREAS.filter((a) => a.labType === 'chem');
+  const microAreas = areas.filter((a) => a.labType === 'micro');
+  const chemAreas = areas.filter((a) => a.labType === 'chem');
 
   // SVG Chart dimensions
   const svgW = 680;

@@ -24,8 +24,13 @@ import {
 } from './firebase';
 import {
   buildCapaFromLog,
+  LAB_AREAS,
   sanitizeString,
 } from '../domain/isoRules';
+import {
+  DEFAULT_EQUIPMENT_CATALOG,
+  DEFAULT_PERSONNEL_CATALOG,
+} from '../domain/catalogData';
 import {
   SEED_CAPA_TICKETS,
   SEED_MONITORING_LOGS,
@@ -34,26 +39,50 @@ import {
 import {
   CapaTicket,
   EvaluationResult,
+  LabAreaConfig,
+  LabEquipmentItem,
+  LabPersonnelItem,
   MonitoringLog,
   SavedReport,
 } from '../domain/types';
 
-const LOCAL_STORAGE_KEY = 'labcomfort_iso17025_v1';
+const LOCAL_STORAGE_KEY = 'fec_iso17025_v2';
+const LEGACY_STORAGE_KEY = 'labcomfort_iso17025_v1';
 
 interface LocalStateSnapshot {
   logs: MonitoringLog[];
   capas: CapaTicket[];
   reports: SavedReport[];
+  areas: LabAreaConfig[];
+  equipment: LabEquipmentItem[];
+  personnel: LabPersonnelItem[];
+}
+
+function normalizeAreas(rawAreas: LabAreaConfig[]): LabAreaConfig[] {
+  const defaultById = new Map(LAB_AREAS.map((a) => [a.id, a]));
+  return rawAreas.map((area) => {
+    if (area.laboCode) return area;
+    const fallback = defaultById.get(area.id);
+    return {
+      ...area,
+      laboCode: fallback?.laboCode || (area.labType === 'micro' ? 'VSCĐ' : 'HCCĐ'),
+    };
+  });
 }
 
 function loadLocalState(): LocalStateSnapshot {
   try {
-    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(LOCAL_STORAGE_KEY) ||
+      window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) {
       return {
         logs: SEED_MONITORING_LOGS,
         capas: SEED_CAPA_TICKETS,
         reports: SEED_SAVED_REPORTS,
+        areas: LAB_AREAS,
+        equipment: DEFAULT_EQUIPMENT_CATALOG,
+        personnel: DEFAULT_PERSONNEL_CATALOG,
       };
     }
     const parsed = JSON.parse(raw) as Partial<LocalStateSnapshot>;
@@ -61,12 +90,27 @@ function loadLocalState(): LocalStateSnapshot {
       logs: Array.isArray(parsed.logs) ? parsed.logs : SEED_MONITORING_LOGS,
       capas: Array.isArray(parsed.capas) ? parsed.capas : SEED_CAPA_TICKETS,
       reports: Array.isArray(parsed.reports) ? parsed.reports : SEED_SAVED_REPORTS,
+      areas:
+        Array.isArray(parsed.areas) && parsed.areas.length > 0
+          ? normalizeAreas(parsed.areas)
+          : LAB_AREAS,
+      equipment:
+        Array.isArray(parsed.equipment) && parsed.equipment.length > 0
+          ? parsed.equipment
+          : DEFAULT_EQUIPMENT_CATALOG,
+      personnel:
+        Array.isArray(parsed.personnel) && parsed.personnel.length > 0
+          ? parsed.personnel
+          : DEFAULT_PERSONNEL_CATALOG,
     };
   } catch {
     return {
       logs: SEED_MONITORING_LOGS,
       capas: SEED_CAPA_TICKETS,
       reports: SEED_SAVED_REPORTS,
+      areas: LAB_AREAS,
+      equipment: DEFAULT_EQUIPMENT_CATALOG,
+      personnel: DEFAULT_PERSONNEL_CATALOG,
     };
   }
 }
@@ -104,6 +148,9 @@ interface LabStoreContextValue {
   logs: MonitoringLog[];
   capas: CapaTicket[];
   reports: SavedReport[];
+  areas: LabAreaConfig[];
+  equipment: LabEquipmentItem[];
+  personnel: LabPersonnelItem[];
   signInWithGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
   recordMonitoringLog: (
@@ -130,6 +177,12 @@ interface LabStoreContextValue {
     draft: Omit<SavedReport, 'id' | 'ownerId' | 'createdAtIso'>
   ) => Promise<SavedReport>;
   deleteLog: (logId: string) => Promise<void>;
+  upsertArea: (area: LabAreaConfig) => Promise<void>;
+  deleteArea: (areaId: string) => Promise<void>;
+  upsertEquipment: (item: LabEquipmentItem) => Promise<void>;
+  deleteEquipment: (itemId: string) => Promise<void>;
+  upsertPersonnel: (person: LabPersonnelItem) => Promise<void>;
+  deletePersonnel: (personId: string) => Promise<void>;
   seedCloudDemoData: () => Promise<void>;
   resetLocalDemoData: () => void;
   clearSyncNotice: () => void;
@@ -147,6 +200,9 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
   const [logs, setLogs] = useState<MonitoringLog[]>(initialLocal.logs);
   const [capas, setCapas] = useState<CapaTicket[]>(initialLocal.capas);
   const [reports, setReports] = useState<SavedReport[]>(initialLocal.reports);
+  const [areas, setAreas] = useState<LabAreaConfig[]>(initialLocal.areas);
+  const [equipment, setEquipment] = useState<LabEquipmentItem[]>(initialLocal.equipment);
+  const [personnel, setPersonnel] = useState<LabPersonnelItem[]>(initialLocal.personnel);
 
   const isCloudMode = Boolean(authReady && user);
 
@@ -180,6 +236,9 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         setLogs(local.logs);
         setCapas(local.capas);
         setReports(local.reports);
+        setAreas(local.areas);
+        setEquipment(local.equipment);
+        setPersonnel(local.personnel);
       }
     });
     return unsub;
@@ -205,6 +264,11 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       collection(db, 'saved_reports'),
       where('ownerId', '==', uid),
       limit(50)
+    );
+    const catalogQuery = query(
+      collection(db, 'catalog_items'),
+      where('ownerId', '==', uid),
+      limit(120)
     );
 
     const unsubLogs = onSnapshot(
@@ -306,19 +370,87 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       }
     );
 
+    const unsubCatalog = onSnapshot(
+      catalogQuery,
+      (snap) => {
+        const customAreas: LabAreaConfig[] = [];
+        const customEquipment: LabEquipmentItem[] = [];
+        const customPersonnel: LabPersonnelItem[] = [];
+
+        snap.docs.forEach((d) => {
+          const data = d.data();
+          const payload = (data.payload || {}) as Record<string, unknown>;
+          if (data.itemType === 'area') {
+            customAreas.push({
+              id: d.id,
+              code: String(data.code || ''),
+              name: String(data.label || ''),
+              labType: payload.labType === 'chem' ? 'chem' : 'micro',
+              laboCode: payload.laboCode as LabAreaConfig['laboCode'],
+              categories: Array.isArray(payload.categories)
+                ? (payload.categories as LabAreaConfig['categories'])
+                : ['temp_rh'],
+              tempRhZone: payload.tempRhZone as LabAreaConfig['tempRhZone'],
+              surfaceZone: payload.surfaceZone as LabAreaConfig['surfaceZone'],
+              airZone: payload.airZone as LabAreaConfig['airZone'],
+              chemPressureZone: payload.chemPressureZone as LabAreaConfig['chemPressureZone'],
+            });
+          } else if (data.itemType === 'equipment') {
+            customEquipment.push({
+              id: d.id,
+              code: String(data.code || ''),
+              name: String(data.label || ''),
+              labType: payload.labType === 'chem' ? 'chem' : 'micro',
+              equipmentKind: (payload.equipmentKind as LabEquipmentItem['equipmentKind']) || 'thermo_hygrometer',
+              areaId: String(payload.areaId || ''),
+              areaName: String(payload.areaName || ''),
+              calibrationCert: String(payload.calibrationCert || ''),
+              calibrationDueDate: String(payload.calibrationDueDate || ''),
+              notes: String(payload.notes || ''),
+            });
+          } else if (data.itemType === 'personnel') {
+            customPersonnel.push({
+              id: d.id,
+              code: String(data.code || ''),
+              fullName: String(data.label || ''),
+              role: (payload.role as LabPersonnelItem['role']) || 'analyst',
+              labScope: (payload.labScope as LabPersonnelItem['labScope']) || 'all',
+              qualification: String(payload.qualification || ''),
+              active: payload.active !== false,
+            });
+          }
+        });
+
+        const mergeById = <T extends { id: string }>(defaults: T[], custom: T[]): T[] => {
+          const map = new Map<string, T>();
+          defaults.forEach((item) => map.set(item.id, item));
+          custom.forEach((item) => map.set(item.id, item));
+          return Array.from(map.values());
+        };
+
+        setAreas(mergeById(LAB_AREAS, customAreas));
+        setEquipment(mergeById(DEFAULT_EQUIPMENT_CATALOG, customEquipment));
+        setPersonnel(mergeById(DEFAULT_PERSONNEL_CATALOG, customPersonnel));
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'catalog_items');
+      }
+    );
+
     return () => {
       unsubLogs();
       unsubCapas();
       unsubReports();
+      unsubCatalog();
     };
   }, [authReady, user]);
 
   // Persist local demo state whenever unauthenticated data changes
   useEffect(() => {
     if (!isCloudMode) {
-      saveLocalState({ logs, capas, reports });
+      saveLocalState({ logs, capas, reports, areas, equipment, personnel });
     }
-  }, [isCloudMode, logs, capas, reports]);
+  }, [isCloudMode, logs, capas, reports, areas, equipment, personnel]);
 
   const signInWithGoogle = async () => {
     try {
@@ -577,11 +709,139 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const upsertCatalogDoc = async (
+    id: string,
+    itemType: 'area' | 'equipment' | 'personnel',
+    code: string,
+    label: string,
+    payload: Record<string, unknown>
+  ): Promise<void> => {
+    if (!isCloudMode || !user) return;
+    const ref = doc(db, 'catalog_items', id);
+    try {
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          code: sanitizeString(code, 40),
+          label: sanitizeString(label, 120),
+          payload,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          id,
+          ownerId: user.uid,
+          itemType,
+          code: sanitizeString(code, 40),
+          label: sanitizeString(label, 120),
+          payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `catalog_items/${id}`);
+    }
+  };
+
+  const deleteCatalogDoc = async (id: string): Promise<void> => {
+    if (!isCloudMode || !user) return;
+    try {
+      await deleteDoc(doc(db, 'catalog_items', id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `catalog_items/${id}`);
+    }
+  };
+
+  const upsertArea = async (area: LabAreaConfig): Promise<void> => {
+    const payload: Record<string, unknown> = {
+      labType: area.labType,
+      categories: area.categories,
+    };
+    if (area.laboCode) payload.laboCode = area.laboCode;
+    if (area.tempRhZone) payload.tempRhZone = area.tempRhZone;
+    if (area.surfaceZone) payload.surfaceZone = area.surfaceZone;
+    if (area.airZone) payload.airZone = area.airZone;
+    if (area.chemPressureZone) payload.chemPressureZone = area.chemPressureZone;
+
+    if (isCloudMode && user) {
+      await upsertCatalogDoc(area.id, 'area', area.code, area.name, payload);
+    } else {
+      setAreas((prev) => {
+        const exists = prev.some((a) => a.id === area.id);
+        return exists ? prev.map((a) => (a.id === area.id ? area : a)) : [area, ...prev];
+      });
+    }
+  };
+
+  const deleteArea = async (areaId: string): Promise<void> => {
+    if (isCloudMode && user) {
+      await deleteCatalogDoc(areaId);
+    }
+    setAreas((prev) => prev.filter((a) => a.id !== areaId));
+  };
+
+  const upsertEquipment = async (item: LabEquipmentItem): Promise<void> => {
+    const payload: Record<string, unknown> = {
+      labType: item.labType,
+      equipmentKind: item.equipmentKind,
+      areaId: item.areaId,
+      areaName: item.areaName,
+      calibrationCert: item.calibrationCert,
+      calibrationDueDate: item.calibrationDueDate,
+      notes: item.notes,
+    };
+
+    if (isCloudMode && user) {
+      await upsertCatalogDoc(item.id, 'equipment', item.code, item.name, payload);
+    } else {
+      setEquipment((prev) => {
+        const exists = prev.some((e) => e.id === item.id);
+        return exists ? prev.map((e) => (e.id === item.id ? item : e)) : [item, ...prev];
+      });
+    }
+  };
+
+  const deleteEquipment = async (itemId: string): Promise<void> => {
+    if (isCloudMode && user) {
+      await deleteCatalogDoc(itemId);
+    }
+    setEquipment((prev) => prev.filter((e) => e.id !== itemId));
+  };
+
+  const upsertPersonnel = async (person: LabPersonnelItem): Promise<void> => {
+    const payload: Record<string, unknown> = {
+      role: person.role,
+      labScope: person.labScope,
+      qualification: person.qualification,
+      active: person.active,
+    };
+
+    if (isCloudMode && user) {
+      await upsertCatalogDoc(person.id, 'personnel', person.code, person.fullName, payload);
+    } else {
+      setPersonnel((prev) => {
+        const exists = prev.some((p) => p.id === person.id);
+        return exists ? prev.map((p) => (p.id === person.id ? person : p)) : [person, ...prev];
+      });
+    }
+  };
+
+  const deletePersonnel = async (personId: string): Promise<void> => {
+    if (isCloudMode && user) {
+      await deleteCatalogDoc(personId);
+    }
+    setPersonnel((prev) => prev.filter((p) => p.id !== personId));
+  };
+
   const resetLocalDemoData = () => {
     setLogs(SEED_MONITORING_LOGS);
     setCapas(SEED_CAPA_TICKETS);
     setReports(SEED_SAVED_REPORTS);
-    setSyncNotice('Đã khôi phục bộ dữ liệu mẫu chuẩn ISO 17025/GLP.');
+    setAreas(LAB_AREAS);
+    setEquipment(DEFAULT_EQUIPMENT_CATALOG);
+    setPersonnel(DEFAULT_PERSONNEL_CATALOG);
+    setSyncNotice('Đã khôi phục bộ dữ liệu mẫu chuẩn ISO 17025/GLP và danh mục gốc.');
   };
 
   return (
@@ -595,12 +855,21 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         logs,
         capas,
         reports,
+        areas,
+        equipment,
+        personnel,
         signInWithGoogle,
         signOutUser,
         recordMonitoringLog,
         updateCapaTicket,
         saveComplianceReport,
         deleteLog,
+        upsertArea,
+        deleteArea,
+        upsertEquipment,
+        deleteEquipment,
+        upsertPersonnel,
+        deletePersonnel,
         seedCloudDemoData,
         resetLocalDemoData,
         clearSyncNotice: () => setSyncNotice(null),

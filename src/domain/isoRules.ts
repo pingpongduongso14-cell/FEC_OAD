@@ -14,12 +14,13 @@ import {
 } from './types';
 
 export const LAB_AREAS: LabAreaConfig[] = [
-  // Lĩnh vực Vi sinh (HDVS 001 - LBH: 08)
+  // Lĩnh vực Sinh học (VSCĐ & SHPT — HDVS 001 - LBH: 08)
   {
     id: 'vs-testing-1',
     code: 'PTN-VS-01',
     name: 'Phòng Thử nghiệm Vi sinh chính',
     labType: 'micro',
+    laboCode: 'VSCĐ',
     categories: ['temp_rh', 'surface_micro', 'air_micro'],
     tempRhZone: 'micro_testing',
     surfaceZone: 'processing',
@@ -30,6 +31,7 @@ export const LAB_AREAS: LabAreaConfig[] = [
     code: 'PTN-SHPT-02',
     name: 'Phòng Sinh học phân tử (PCR / Ly trích DNA)',
     labType: 'micro',
+    laboCode: 'SHPT',
     categories: ['temp_rh', 'surface_micro', 'air_micro'],
     tempRhZone: 'micro_testing',
     surfaceZone: 'processing',
@@ -40,6 +42,7 @@ export const LAB_AREAS: LabAreaConfig[] = [
     code: 'KHO-MT-01',
     name: 'Kho Môi trường chưa pha & Hóa chất Vi sinh',
     labType: 'micro',
+    laboCode: 'VSCĐ',
     categories: ['temp_rh'],
     tempRhZone: 'storage_media_chem',
   },
@@ -48,6 +51,7 @@ export const LAB_AREAS: LabAreaConfig[] = [
     code: 'BSC-II-01',
     name: 'Tủ An toàn sinh học Cấp II (BSC-01)',
     labType: 'micro',
+    laboCode: 'VSCĐ',
     categories: ['surface_micro', 'air_micro', 'uv_efficacy'],
     surfaceZone: 'bsc',
     airZone: 'bsc',
@@ -57,6 +61,7 @@ export const LAB_AREAS: LabAreaConfig[] = [
     code: 'VS-PHUTRO-03',
     name: 'Khu vực Rửa dụng cụ & Pha chế môi trường',
     labType: 'micro',
+    laboCode: 'VSCĐ',
     categories: ['temp_rh', 'surface_micro', 'air_micro'],
     tempRhZone: 'micro_testing',
     surfaceZone: 'other',
@@ -67,14 +72,16 @@ export const LAB_AREAS: LabAreaConfig[] = [
     code: 'UV-CAY-01',
     name: 'Đèn UV Phòng Cấy vô trùng (UV-01)',
     labType: 'micro',
+    laboCode: 'VSCĐ',
     categories: ['uv_efficacy'],
   },
-  // Lĩnh vực Hóa (ISO 17025 / GLP — HDHH 001)
+  // Lĩnh vực Hóa học (HCCĐ & PTTP — ISO 17025 / GLP — HDHH 001)
   {
     id: 'hh-balance-hplc',
     code: 'PTN-HH-CAN',
     name: 'Phòng Cân phân tích & Sắc ký HPLC/GC-MS',
     labType: 'chem',
+    laboCode: 'PTTP',
     categories: ['temp_rh', 'chem_comfort'],
     tempRhZone: 'chem_balance_instrument',
     chemPressureZone: 'positive_balance_room',
@@ -84,6 +91,7 @@ export const LAB_AREAS: LabAreaConfig[] = [
     code: 'PTN-HH-01',
     name: 'Phòng Thử nghiệm Hóa lý & Chuẩn bị mẫu',
     labType: 'chem',
+    laboCode: 'HCCĐ',
     categories: ['temp_rh', 'chem_comfort'],
     tempRhZone: 'chem_testing',
     chemPressureZone: 'negative_chem_lab',
@@ -93,6 +101,7 @@ export const LAB_AREAS: LabAreaConfig[] = [
     code: 'KHO-HH-CRM',
     name: 'Kho Hóa chất & Chất chuẩn đối chiếu (CRM)',
     labType: 'chem',
+    laboCode: 'HCCĐ',
     categories: ['temp_rh'],
     tempRhZone: 'chem_storage',
   },
@@ -101,6 +110,7 @@ export const LAB_AREAS: LabAreaConfig[] = [
     code: 'FH-VO-CO-01',
     name: 'Tủ hút khí độc Hóa vô cơ / Phá mẫu axit (FH-01)',
     labType: 'chem',
+    laboCode: 'HCCĐ',
     categories: ['chem_comfort'],
     chemPressureZone: 'negative_chem_lab',
   },
