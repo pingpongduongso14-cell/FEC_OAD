@@ -5,36 +5,69 @@ import {
   Cloud,
   Database,
   FileBarChart2,
+  FileSpreadsheet,
   FolderKanban,
+  HardDriveDownload,
   LayoutDashboard,
+  Lock,
   LogIn,
   LogOut,
   Menu,
   Plus,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   X,
 } from 'lucide-react';
+import { AccessControlView } from './components/AccessControlView';
+import { BackupPublishView } from './components/BackupPublishView';
 import { CapaWorkspaceView } from './components/CapaWorkspaceView';
 import { DashboardView } from './components/DashboardView';
 import { DataCatalogView } from './components/DataCatalogView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { GoogleSheetsView } from './components/GoogleSheetsView';
 import { MonitoringEntryView } from './components/MonitoringEntryView';
 import { ReportsView } from './components/ReportsView';
 import { SopFlowchartView } from './components/SopFlowchartView';
-import { MonitoringCategory } from './domain/types';
+import { AppTab, MonitoringCategory } from './domain/types';
 import { LabStoreProvider, useLabStore } from './lib/labStore';
 
-type ActiveTab = 'dashboard' | 'monitoring' | 'capa' | 'reports' | 'catalog' | 'sop';
+const VALID_TABS: AppTab[] = [
+  'dashboard',
+  'monitoring',
+  'capa',
+  'reports',
+  'catalog',
+  'sop',
+  'backup',
+  'sheets',
+  'access',
+];
 
-const TAB_TITLES: Record<ActiveTab, string> = {
+const TAB_TITLES: Record<AppTab, string> = {
   dashboard: 'Dashboard',
   monitoring: 'Ghi nhận Kiểm soát & Sổ theo dõi',
   capa: 'Cảnh báo & Khắc phục Vượt ngưỡng (CAPA)',
   reports: 'Báo cáo Tuân thủ Tự động ISO 17025/GLP',
   catalog: 'Danh mục Dữ liệu chuẩn (Master Data)',
   sop: 'Lưu đồ Quy trình HDVS 001 & Chuẩn GLP',
+  backup: 'Sao lưu & Xuất bản Ứng dụng',
+  sheets: 'Đồng bộ Google Sheets',
+  access: 'Phân quyền Đăng nhập & Vai trò (RBAC)',
 };
+
+function readInitialTabFromUrl(): AppTab {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab') as AppTab | null;
+    if (tab && VALID_TABS.includes(tab)) {
+      return tab;
+    }
+  } catch {
+    // Ignore URL parsing issues in restricted frames
+  }
+  return 'dashboard';
+}
 
 function LabComfortShell() {
   const {
@@ -42,12 +75,20 @@ function LabComfortShell() {
     isCloudMode,
     loadingData,
     syncNotice,
+    sheetsAccessToken,
     logs,
     capas,
     reports,
     areas,
     equipment,
     personnel,
+    accessPolicies,
+    publishRecords,
+    sheetsConfig,
+    activeRoleOverride,
+    effectivePermissions,
+    isAccountLocked,
+    setActiveRoleOverride,
     signInWithGoogle,
     signOutUser,
     recordMonitoringLog,
@@ -60,12 +101,19 @@ function LabComfortShell() {
     deleteEquipment,
     upsertPersonnel,
     deletePersonnel,
+    upsertAccessPolicy,
+    deleteAccessPolicy,
+    addPublishRecord,
+    deletePublishRecord,
+    updateSheetsConfig,
+    restoreFromBackupBundle,
     seedCloudDemoData,
     resetLocalDemoData,
     clearSyncNotice,
+    showNotice,
   } = useLabStore();
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<AppTab>(() => readInitialTabFromUrl());
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [monCategory, setMonCategory] = useState<MonitoringCategory>('temp_rh');
   const [monAreaId, setMonAreaId] = useState<string | undefined>(undefined);
@@ -77,7 +125,7 @@ function LabComfortShell() {
   );
 
   const handleNavigate = (
-    tab: ActiveTab,
+    tab: AppTab,
     options?: { category?: MonitoringCategory; areaId?: string; capaId?: string }
   ) => {
     if (options?.category) setMonCategory(options.category);
@@ -85,30 +133,76 @@ function LabComfortShell() {
     if (options?.capaId) setSelectedCapaId(options.capaId);
     setActiveTab(tab);
     setMobileMenuOpen(false);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', tab);
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // Ignore history API restrictions
+    }
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
   const navItems: {
-    id: ActiveTab;
+    id: AppTab;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
     counter?: number;
+    section?: 'ops' | 'system';
   }[] = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'monitoring', label: 'Ghi nhận kiểm soát', icon: ClipboardList },
-    { id: 'capa', label: 'Cảnh báo & CAPA', icon: ShieldAlert, counter: openCapaCount },
-    { id: 'reports', label: 'Báo cáo tự động', icon: FileBarChart2 },
-    { id: 'catalog', label: 'Danh mục dữ liệu', icon: FolderKanban },
-    { id: 'sop', label: 'Quy trình', icon: BookOpen },
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, section: 'ops' },
+    { id: 'monitoring', label: 'Ghi nhận kiểm soát', icon: ClipboardList, section: 'ops' },
+    { id: 'capa', label: 'Cảnh báo & CAPA', icon: ShieldAlert, counter: openCapaCount, section: 'ops' },
+    { id: 'reports', label: 'Báo cáo tự động', icon: FileBarChart2, section: 'ops' },
+    { id: 'catalog', label: 'Danh mục dữ liệu', icon: FolderKanban, section: 'ops' },
+    { id: 'sop', label: 'Quy trình', icon: BookOpen, section: 'ops' },
+    { id: 'backup', label: 'Sao lưu & Xuất bản', icon: HardDriveDownload, section: 'system' },
+    { id: 'sheets', label: 'Google Sheets', icon: FileSpreadsheet, section: 'system' },
+    { id: 'access', label: 'Phân quyền đăng nhập', icon: ShieldCheck, section: 'system' },
   ];
 
+  const opsNavItems = navItems.filter((i) => i.section === 'ops');
+  const systemNavItems = navItems.filter((i) => i.section === 'system');
+
   const defaultAnalyst = user?.displayName || 'KTV. Nguyễn Minh Anh';
+
+  const renderNavButton = (item: (typeof navItems)[number], compactMobile = false) => {
+    const Icon = item.icon;
+    const isActive = activeTab === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => handleNavigate(item.id)}
+        className={`w-full flex items-center justify-between gap-2.5 px-3 ${
+          compactMobile ? 'py-2.5' : 'py-2'
+        } rounded-md text-sm font-medium transition-colors whitespace-nowrap ${
+          isActive
+            ? 'bg-teal-50 text-teal-800'
+            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+        }`}
+      >
+        <span className="flex items-center gap-2.5 truncate">
+          <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-teal-700' : 'text-slate-400'}`} />
+          <span className="truncate">{item.label}</span>
+        </span>
+        {typeof item.counter === 'number' && item.counter > 0 && (
+          <span
+            data-testid="nav-capa-count"
+            className="font-mono text-xs font-semibold text-rose-700 tabular-nums"
+          >
+            {item.counter}
+          </span>
+        )}
+      </button>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
       {/* Desktop Left Sidebar */}
       <aside className="no-print hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-20">
-        <div className="h-14 px-5 flex items-center border-b border-slate-200">
+        <div className="h-14 px-5 flex items-center border-b border-slate-200 shrink-0">
           <a
             href="#top"
             onClick={(e) => {
@@ -121,41 +215,20 @@ function LabComfortShell() {
           </a>
         </div>
 
-        <nav aria-label="Điều hướng chính" className="flex-1 px-3 py-4 space-y-1">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavigate(item.id)}
-                className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${
-                  isActive
-                    ? 'bg-teal-50 text-teal-800'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <span className="flex items-center gap-2.5 truncate">
-                  <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-teal-700' : 'text-slate-400'}`} />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {typeof item.counter === 'number' && item.counter > 0 && (
-                  <span
-                    data-testid="nav-capa-count"
-                    className="font-mono text-xs font-semibold text-rose-700 tabular-nums"
-                  >
-                    {item.counter}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        <nav aria-label="Điều hướng chính" className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
+          <div className="space-y-0.5">{opsNavItems.map((item) => renderNavButton(item))}</div>
+
+          <div className="pt-3 border-t border-slate-200 space-y-0.5">
+            <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Hệ thống & Liên kết
+            </div>
+            {systemNavItems.map((item) => renderNavButton(item))}
+          </div>
         </nav>
 
         {/* Cloud / Local Persistence Footer */}
-        <div className="p-4 border-t border-slate-200 space-y-3 text-xs">
-          <div className="space-y-1">
+        <div className="p-3.5 border-t border-slate-200 space-y-2.5 text-xs shrink-0">
+          <div className="space-y-0.5">
             <div className="flex items-center gap-1.5 font-medium text-slate-800">
               {isCloudMode ? (
                 <>
@@ -169,10 +242,8 @@ function LabComfortShell() {
                 </>
               )}
             </div>
-            <p className="text-[11px] text-slate-500">
-              {isCloudMode
-                ? 'Đang đồng bộ thời gian thực với Firebase Firestore.'
-                : 'Đăng nhập Google để đồng bộ hồ sơ ISO 17025 lên Cloud.'}
+            <p className="text-[11px] text-slate-500 truncate">
+              {effectivePermissions.roleLabel}
             </p>
           </div>
 
@@ -200,7 +271,7 @@ function LabComfortShell() {
             <div className="flex flex-col gap-1.5">
               <button
                 type="button"
-                onClick={signInWithGoogle}
+                onClick={() => void signInWithGoogle()}
                 className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:border-teal-700 rounded-md transition-colors"
               >
                 <LogIn className="w-3.5 h-3.5 text-teal-700" />
@@ -209,7 +280,7 @@ function LabComfortShell() {
               <button
                 type="button"
                 onClick={resetLocalDemoData}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium text-slate-500 hover:text-slate-800 transition-colors"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1 text-[11px] font-medium text-slate-500 hover:text-slate-800 transition-colors"
               >
                 <RotateCcw className="w-3 h-3" />
                 Khôi phục dữ liệu mẫu
@@ -228,11 +299,9 @@ function LabComfortShell() {
             aria-hidden="true"
           />
           <div className="relative w-72 max-w-[85vw] bg-white h-full flex flex-col justify-between shadow-xl z-50">
-            <div>
-              <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200">
-                <span className="font-display text-base font-bold text-slate-900">
-                  FEC
-                </span>
+            <div className="flex-1 flex flex-col min-h-0">
+              <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200 shrink-0">
+                <span className="font-display text-base font-bold text-slate-900">FEC</span>
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
@@ -242,37 +311,20 @@ function LabComfortShell() {
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              <nav aria-label="Điều hướng di động" className="p-3 space-y-1">
-                {navItems.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => handleNavigate(item.id)}
-                      className={`w-full flex items-center justify-between px-3 py-3 rounded-md text-sm font-medium ${
-                        isActive
-                          ? 'bg-teal-50 text-teal-800'
-                          : 'text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Icon className="w-4 h-4" />
-                        {item.label}
-                      </span>
-                      {typeof item.counter === 'number' && item.counter > 0 && (
-                        <span className="font-mono text-xs font-semibold text-rose-700">
-                          {item.counter}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+              <nav aria-label="Điều hướng di động" className="flex-1 overflow-y-auto p-3 space-y-4">
+                <div className="space-y-0.5">
+                  {opsNavItems.map((item) => renderNavButton(item, true))}
+                </div>
+                <div className="pt-3 border-t border-slate-200 space-y-0.5">
+                  <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Hệ thống & Liên kết
+                  </div>
+                  {systemNavItems.map((item) => renderNavButton(item, true))}
+                </div>
               </nav>
             </div>
 
-            <div className="p-4 border-t border-slate-200">
+            <div className="p-4 border-t border-slate-200 shrink-0">
               {isCloudMode ? (
                 <button
                   type="button"
@@ -285,7 +337,7 @@ function LabComfortShell() {
               ) : (
                 <button
                   type="button"
-                  onClick={signInWithGoogle}
+                  onClick={() => void signInWithGoogle()}
                   className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-teal-700 rounded-md"
                 >
                   <LogIn className="w-3.5 h-3.5" />
@@ -315,11 +367,27 @@ function LabComfortShell() {
             </h1>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {activeRoleOverride && (
+              <button
+                type="button"
+                onClick={() => handleNavigate('access')}
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md whitespace-nowrap"
+              >
+                <Lock className="w-3 h-3" />
+                {effectivePermissions.roleLabel}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleNavigate('monitoring', { category: 'temp_rh' })}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+              disabled={!effectivePermissions.canRecordLogs}
+              title={
+                effectivePermissions.canRecordLogs
+                  ? 'Mở biểu mẫu ghi nhận đo mới'
+                  : 'Vai trò hiện tại ở chế độ chỉ xem'
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               Ghi nhận đo mới
@@ -328,6 +396,26 @@ function LabComfortShell() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
+          {(isAccountLocked || !effectivePermissions.canRecordLogs) && (
+            <div className="no-print mb-5 px-4 py-2.5 bg-amber-50 border border-amber-200 text-amber-900 text-xs rounded-md flex items-center justify-between gap-3">
+              <span className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                {isAccountLocked
+                  ? 'Tài khoản này đang bị tạm khóa trong Phân quyền đăng nhập — ứng dụng chuyển sang chế độ chỉ xem.'
+                  : `Đang áp dụng vai trò ${effectivePermissions.roleLabel} (chế độ chỉ xem cho đánh giá ISO 17025).`}
+              </span>
+              {activeRoleOverride && (
+                <button
+                  type="button"
+                  onClick={() => setActiveRoleOverride(null)}
+                  className="font-semibold text-amber-900 underline whitespace-nowrap shrink-0"
+                >
+                  Trở về quyền gốc
+                </button>
+              )}
+            </div>
+          )}
+
           {syncNotice && (
             <div className="no-print mb-5 px-4 py-3 bg-slate-900 text-white text-xs rounded-md flex items-center justify-between gap-4">
               <span>{syncNotice}</span>
@@ -406,6 +494,60 @@ function LabComfortShell() {
               {activeTab === 'sop' && (
                 <SopFlowchartView
                   onQuickLog={(cat) => handleNavigate('monitoring', { category: cat })}
+                />
+              )}
+              {activeTab === 'backup' && (
+                <BackupPublishView
+                  logs={logs}
+                  capas={capas}
+                  reports={reports}
+                  areas={areas}
+                  equipment={equipment}
+                  personnel={personnel}
+                  accessPolicies={accessPolicies}
+                  publishRecords={publishRecords}
+                  defaultPublisher={defaultAnalyst}
+                  permissions={effectivePermissions}
+                  onAddPublishRecord={addPublishRecord}
+                  onDeletePublishRecord={deletePublishRecord}
+                  onRestoreBackup={restoreFromBackupBundle}
+                  onResetDemoData={resetLocalDemoData}
+                  onNavigate={handleNavigate}
+                  onNotify={showNotice}
+                />
+              )}
+              {activeTab === 'sheets' && (
+                <GoogleSheetsView
+                  userEmail={user?.email || null}
+                  sheetsAccessToken={sheetsAccessToken}
+                  sheetsConfig={sheetsConfig}
+                  logs={logs}
+                  capas={capas}
+                  areas={areas}
+                  equipment={equipment}
+                  personnel={personnel}
+                  permissions={effectivePermissions}
+                  onSignInGoogle={signInWithGoogle}
+                  onUpdateSheetsConfig={updateSheetsConfig}
+                  onNavigate={handleNavigate}
+                  onNotify={showNotice}
+                />
+              )}
+              {activeTab === 'access' && (
+                <AccessControlView
+                  currentUserEmail={user?.email || null}
+                  currentUserName={user?.displayName || null}
+                  isCloudMode={isCloudMode}
+                  accessPolicies={accessPolicies}
+                  personnel={personnel}
+                  activeRoleOverride={activeRoleOverride}
+                  effectivePermissions={effectivePermissions}
+                  onSetRoleOverride={setActiveRoleOverride}
+                  onUpsertPolicy={upsertAccessPolicy}
+                  onDeletePolicy={deleteAccessPolicy}
+                  onSignInGoogle={signInWithGoogle}
+                  onNavigate={handleNavigate}
+                  onNotify={showNotice}
                 />
               )}
             </>

@@ -1,0 +1,737 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowUpRight,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  FileJson,
+  FileSpreadsheet,
+  Globe,
+  HardDriveDownload,
+  RotateCcw,
+  Send,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import {
+  generateAreasCsv,
+  generateEquipmentCsv,
+  generatePersonnelCsv,
+} from '../domain/catalogData';
+import {
+  buildAppDeepLink,
+  buildBackupBundle,
+  PUBLISH_CHANNEL_LABELS,
+  validateAndParseBackupJson,
+} from '../domain/governanceData';
+import { generateCsvExport } from '../domain/isoRules';
+import {
+  AccessPolicy,
+  AppTab,
+  CapaTicket,
+  EffectivePermissions,
+  FecBackupBundle,
+  LabAreaConfig,
+  LabEquipmentItem,
+  LabPersonnelItem,
+  LabType,
+  MonitoringLog,
+  PublishRecord,
+  SavedReport,
+} from '../domain/types';
+
+interface BackupPublishViewProps {
+  logs: MonitoringLog[];
+  capas: CapaTicket[];
+  reports: SavedReport[];
+  areas: LabAreaConfig[];
+  equipment: LabEquipmentItem[];
+  personnel: LabPersonnelItem[];
+  accessPolicies: AccessPolicy[];
+  publishRecords: PublishRecord[];
+  defaultPublisher: string;
+  permissions: EffectivePermissions;
+  onAddPublishRecord: (
+    draft: Omit<PublishRecord, 'id' | 'publishedAtIso'>
+  ) => Promise<PublishRecord>;
+  onDeletePublishRecord: (id: string) => Promise<void>;
+  onRestoreBackup: (bundle: FecBackupBundle) => void;
+  onResetDemoData: () => void;
+  onNavigate: (tab: AppTab) => void;
+  onNotify: (msg: string) => void;
+}
+
+function triggerBlobDownload(content: string, filename: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+const APP_MODULE_LINKS: { tab: AppTab; name: string; desc: string }[] = [
+  {
+    tab: 'dashboard',
+    name: 'Dashboard Tổng quan',
+    desc: 'Chỉ số tuân thủ ISO 17025/GLP và trạng thái 4 Labo',
+  },
+  {
+    tab: 'monitoring',
+    name: 'Ghi nhận Kiểm soát',
+    desc: '5 biểu mẫu Nhiệt ẩm, Vi sinh bề mặt, Không khí, UV & Hóa',
+  },
+  {
+    tab: 'capa',
+    name: 'Cảnh báo & CAPA',
+    desc: 'Theo dõi vượt ngưỡng, hành động khắc phục & tái kiểm',
+  },
+  {
+    tab: 'reports',
+    name: 'Báo cáo Tự động',
+    desc: 'Biên bản tổng hợp định kỳ & xuất CSV tiếng Việt',
+  },
+  {
+    tab: 'catalog',
+    name: 'Danh mục Dữ liệu',
+    desc: 'Khu vực (VSCĐ, SHPT, HCCĐ, PTTP), Thiết bị & Nhân sự',
+  },
+  {
+    tab: 'sheets',
+    name: 'Liên kết Google Sheets',
+    desc: 'Đồng bộ trực tiếp 5 trang tính với Google Workspace',
+  },
+  {
+    tab: 'access',
+    name: 'Phân quyền Đăng nhập',
+    desc: 'Quản trị email truy cập, vai trò và phạm vi Labo',
+  },
+];
+
+export function BackupPublishView({
+  logs,
+  capas,
+  reports,
+  areas,
+  equipment,
+  personnel,
+  accessPolicies,
+  publishRecords,
+  defaultPublisher,
+  permissions,
+  onAddPublishRecord,
+  onDeletePublishRecord,
+  onRestoreBackup,
+  onResetDemoData,
+  onNavigate,
+  onNotify,
+}: BackupPublishViewProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<FecBackupBundle | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+
+  const [pubVersion, setPubVersion] = useState('v1.1.0');
+  const [pubTitle, setPubTitle] = useState('');
+  const [pubChannel, setPubChannel] =
+    useState<PublishRecord['targetChannel']>('internal_web');
+  const [pubScope, setPubScope] = useState<'all' | LabType>('all');
+  const [pubNotes, setPubNotes] = useState('');
+  const [pubError, setPubError] = useState<string | null>(null);
+  const [savingPublish, setSavingPublish] = useState(false);
+
+  const originUrl = useMemo(() => {
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      return window.location.origin;
+    }
+    return 'https://fec.lab.local';
+  }, []);
+
+  const handleCopyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      onNotify(`Liên kết ứng dụng: ${text}`);
+    }
+  };
+
+  const handleExportFullJson = () => {
+    const bundle = buildBackupBundle({
+      exportedBy: defaultPublisher,
+      logs,
+      capas,
+      reports,
+      areas,
+      equipment,
+      personnel,
+      accessPolicies,
+      publishRecords,
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    triggerBlobDownload(
+      JSON.stringify(bundle, null, 2),
+      `fec-backup-${stamp}.json`,
+      'application/json;charset=utf-8'
+    );
+    onNotify(`Đã xuất tệp sao lưu toàn phần fec-backup-${stamp}.json.`);
+  };
+
+  const handleExportCsvSet = (kind: 'logs' | 'areas' | 'equipment' | 'personnel') => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    if (kind === 'logs') {
+      triggerBlobDownload(
+        generateCsvExport(logs),
+        `fec-quan-trac-${stamp}.csv`,
+        'text/csv;charset=utf-8'
+      );
+    } else if (kind === 'areas') {
+      triggerBlobDownload(
+        generateAreasCsv(areas),
+        `fec-khu-vuc-${stamp}.csv`,
+        'text/csv;charset=utf-8'
+      );
+    } else if (kind === 'equipment') {
+      triggerBlobDownload(
+        generateEquipmentCsv(equipment),
+        `fec-thiet-bi-${stamp}.csv`,
+        'text/csv;charset=utf-8'
+      );
+    } else {
+      triggerBlobDownload(
+        generatePersonnelCsv(personnel),
+        `fec-nhan-su-${stamp}.csv`,
+        'text/csv;charset=utf-8'
+      );
+    }
+    onNotify('Đã tải xuống tệp CSV chuẩn UTF-8 BOM tương thích Excel.');
+  };
+
+  const handleBackupFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setRestoreError(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const result = validateAndParseBackupJson(text);
+      if (!result.ok) {
+        setRestoreError(result.error);
+        setPendingRestore(null);
+      } else {
+        setPendingRestore(result.bundle);
+      }
+    } catch {
+      setRestoreError('Không thể đọc tệp được chọn.');
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmRestore = () => {
+    if (!pendingRestore) return;
+    onRestoreBackup(pendingRestore);
+    setPendingRestore(null);
+  };
+
+  const handleCreatePublish = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPubError(null);
+    if (!permissions.canBackupPublish) {
+      setPubError('Vai trò hiện tại không có quyền tạo bản xuất bản mới.');
+      return;
+    }
+    const cleanVer = pubVersion.trim();
+    const cleanTitle = pubTitle.trim();
+    if (!cleanVer || !cleanTitle) {
+      setPubError('Vui lòng nhập đầy đủ số phiên bản và tiêu đề bản xuất bản.');
+      return;
+    }
+
+    setSavingPublish(true);
+    try {
+      await onAddPublishRecord({
+        version: cleanVer,
+        title: cleanTitle,
+        targetChannel: pubChannel,
+        scope: pubScope,
+        publishedBy: defaultPublisher,
+        shareUrl: buildAppDeepLink(originUrl, pubChannel === 'iso_audit_pack' ? 'reports' : 'dashboard'),
+        notes: pubNotes.trim(),
+        snapshotCounts: {
+          logs: logs.length,
+          capas: capas.length,
+          areas: areas.length,
+          equipment: equipment.length,
+          personnel: personnel.length,
+        },
+      });
+      setPubTitle('');
+      setPubNotes('');
+      onNotify(`Đã lưu bản xuất bản ${cleanVer} và tạo liên kết chia sẻ.`);
+    } finally {
+      setSavingPublish(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Live Snapshot Strip Linked to FEC App Modules */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <button
+          type="button"
+          onClick={() => onNavigate('monitoring')}
+          className="text-left bg-white border border-slate-200 hover:border-teal-600 rounded-lg p-4 transition-colors"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>Bản ghi quan trắc</span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-teal-700" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            {logs.length}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">Liên kết Sổ theo dõi ISO 17025</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('capa')}
+          className="text-left bg-white border border-slate-200 hover:border-teal-600 rounded-lg p-4 transition-colors"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>Phiếu CAPA</span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-teal-700" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            {capas.length}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {capas.filter((c) => c.status !== 'closed').length} phiếu đang mở
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('catalog')}
+          className="text-left bg-white border border-slate-200 hover:border-teal-600 rounded-lg p-4 transition-colors"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>Danh mục chuẩn</span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-teal-700" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            {areas.length + equipment.length + personnel.length}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {areas.length} khu vực · {equipment.length} thiết bị · {personnel.length} nhân sự
+          </div>
+        </button>
+
+        <div className="bg-white border border-slate-200 rounded-lg p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>Bản xuất bản đã lưu</span>
+            <Globe className="w-3.5 h-3.5 text-teal-700" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            {publishRecords.length}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {accessPolicies.filter((p) => p.active).length} tài khoản được phân quyền
+          </div>
+        </div>
+      </section>
+
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        {/* Left Column: Backup & Restore */}
+        <section className="xl:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-5">
+          <div className="border-b border-slate-100 pb-3">
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <HardDriveDownload className="w-4 h-4 text-teal-700" />
+              Sao lưu & Khôi phục dữ liệu FEC
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Xuất toàn bộ hồ sơ quan trắc, CAPA, danh mục chuẩn và phân quyền ra tệp JSON chuẩn{' '}
+              <span className="font-mono text-slate-700">fec.v2</span> hoặc tải nhanh các bảng CSV.
+            </p>
+          </div>
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={handleExportFullJson}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors"
+            >
+              <FileJson className="w-4 h-4" />
+              Tải bản sao lưu toàn phần (.JSON)
+            </button>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleExportCsvSet('logs')}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 text-teal-700" />
+                Quan trắc (.CSV)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExportCsvSet('areas')}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 text-teal-700" />
+                Khu vực (.CSV)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExportCsvSet('equipment')}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 text-teal-700" />
+                Thiết bị (.CSV)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExportCsvSet('personnel')}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 text-teal-700" />
+                Nhân sự (.CSV)
+              </button>
+            </div>
+          </div>
+
+          {/* Restore JSON Upload */}
+          <div className="pt-4 border-t border-slate-100 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-800">Khôi phục từ tệp sao lưu</h3>
+              <button
+                type="button"
+                onClick={() => onNavigate('sheets')}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Hoặc đồng bộ Google Sheets
+              </button>
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={handleBackupFileSelected}
+              className="hidden"
+              id="fec-restore-file"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                htmlFor="fec-restore-file"
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border transition-colors ${
+                  permissions.canBackupPublish
+                    ? 'cursor-pointer bg-white border-slate-300 text-slate-800 hover:border-teal-700'
+                    : 'cursor-not-allowed bg-slate-100 border-slate-200 text-slate-400'
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Chọn tệp JSON sao lưu
+              </label>
+
+              <button
+                type="button"
+                onClick={onResetDemoData}
+                disabled={!permissions.canBackupPublish}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-md disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Khôi phục dữ liệu gốc
+              </button>
+            </div>
+
+            {restoreError && (
+              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-3 py-2">
+                {restoreError}
+              </p>
+            )}
+
+            {pendingRestore && (
+              <div className="bg-amber-50 border border-amber-200 rounded-md p-3.5 space-y-2.5">
+                <div className="text-xs font-semibold text-amber-900">
+                  Xác nhận khôi phục bản sao lưu ({pendingRestore.exportedAtIso.slice(0, 10)})
+                </div>
+                <p className="text-[11px] text-amber-800 leading-relaxed">
+                  Thao tác này sẽ thay thế dữ liệu làm việc hiện tại bằng{' '}
+                  <strong>{pendingRestore.counts.logs}</strong> bản ghi quan trắc,{' '}
+                  <strong>{pendingRestore.counts.capas}</strong> phiếu CAPA,{' '}
+                  <strong>{pendingRestore.counts.areas}</strong> khu vực,{' '}
+                  <strong>{pendingRestore.counts.equipment}</strong> thiết bị và{' '}
+                  <strong>{pendingRestore.counts.accessPolicies}</strong> tài khoản phân quyền.
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleConfirmRestore}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md"
+                  >
+                    Xác nhận khôi phục
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingRestore(null)}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Right Column: Publish & Live Deep-Links into FEC */}
+        <section className="xl:col-span-7 bg-white border border-slate-200 rounded-lg p-5 space-y-5">
+          <div className="border-b border-slate-100 pb-3">
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <Send className="w-4 h-4 text-teal-700" />
+              Xuất bản phiên bản & Liên kết trực tiếp đến ứng dụng
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Tạo mốc phát hành để chia sẻ nội bộ hoặc đánh giá ISO 17025; sao chép nhanh đường dẫn
+              trực tiếp tới từng phân hệ của FEC.
+            </p>
+          </div>
+
+          {/* Create Publish Release Form */}
+          <form onSubmit={handleCreatePublish} className="space-y-3 bg-slate-50 border border-slate-200 rounded-md p-4">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <div className="sm:col-span-2">
+                <label htmlFor="pub-version" className="block text-xs font-medium text-slate-700 mb-1">
+                  Phiên bản
+                </label>
+                <input
+                  id="pub-version"
+                  type="text"
+                  value={pubVersion}
+                  onChange={(e) => setPubVersion(e.target.value)}
+                  placeholder="v1.1.0"
+                  className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-md font-mono focus:outline-none focus:border-teal-700"
+                />
+              </div>
+              <div className="sm:col-span-5">
+                <label htmlFor="pub-channel" className="block text-xs font-medium text-slate-700 mb-1">
+                  Kênh xuất bản
+                </label>
+                <select
+                  id="pub-channel"
+                  value={pubChannel}
+                  onChange={(e) =>
+                    setPubChannel(e.target.value as PublishRecord['targetChannel'])
+                  }
+                  className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-700"
+                >
+                  <option value="internal_web">Cổng nội bộ phòng thử nghiệm</option>
+                  <option value="iso_audit_pack">Hồ sơ đánh giá ISO 17025 / GLP</option>
+                  <option value="github_release">Phát hành chia sẻ GitHub</option>
+                </select>
+              </div>
+              <div className="sm:col-span-5">
+                <label htmlFor="pub-scope" className="block text-xs font-medium text-slate-700 mb-1">
+                  Phạm vi dữ liệu
+                </label>
+                <select
+                  id="pub-scope"
+                  value={pubScope}
+                  onChange={(e) => setPubScope(e.target.value as 'all' | LabType)}
+                  className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-700"
+                >
+                  <option value="all">Toàn phòng (Sinh học & Hóa)</option>
+                  <option value="micro">Khối Sinh học (VSCĐ & SHPT)</option>
+                  <option value="chem">Khối Hóa học (HCCĐ & PTTP)</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="pub-title" className="block text-xs font-medium text-slate-700 mb-1">
+                Tiêu đề bản xuất bản
+              </label>
+              <input
+                id="pub-title"
+                type="text"
+                value={pubTitle}
+                onChange={(e) => setPubTitle(e.target.value)}
+                placeholder="Ví dụ: Phát hành hồ sơ điều kiện tiện nghi Quý 4/2026"
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-700"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="pub-notes" className="block text-xs font-medium text-slate-700 mb-1">
+                Ghi chú phát hành
+              </label>
+              <input
+                id="pub-notes"
+                type="text"
+                value={pubNotes}
+                onChange={(e) => setPubNotes(e.target.value)}
+                placeholder="Tóm tắt nội dung chuẩn hóa hoặc kỳ đánh giá áp dụng..."
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-700"
+              />
+            </div>
+
+            {pubError && <p className="text-xs text-rose-700">{pubError}</p>}
+
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <span className="text-[11px] text-slate-500">
+                Người xuất bản: <strong className="text-slate-700">{defaultPublisher}</strong>
+              </span>
+              <button
+                type="submit"
+                disabled={savingPublish || !permissions.canBackupPublish}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50 transition-colors"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {savingPublish ? 'Đang lưu...' : 'Tạo bản xuất bản mới'}
+              </button>
+            </div>
+          </form>
+
+          {/* Release History */}
+          <div className="space-y-2.5">
+            <h3 className="text-xs font-semibold text-slate-800">Lịch sử mốc xuất bản</h3>
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-md">
+              {publishRecords.map((rec) => {
+                const fullUrl = rec.shareUrl.startsWith('http')
+                  ? rec.shareUrl
+                  : `${originUrl}/${rec.shareUrl.replace(/^\/+/, '')}`;
+                return (
+                  <div
+                    key={rec.id}
+                    className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-xs font-bold text-teal-800 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded">
+                          {rec.version}
+                        </span>
+                        <span className="text-xs font-semibold text-slate-900 truncate">
+                          {rec.title}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {PUBLISH_CHANNEL_LABELS[rec.targetChannel]} · {rec.publishedBy} ·{' '}
+                        <span className="font-mono">{rec.publishedAtIso.slice(0, 10)}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-600 font-mono">
+                        {rec.snapshotCounts.logs} quan trắc · {rec.snapshotCounts.capas} CAPA ·{' '}
+                        {rec.snapshotCounts.areas} khu vực · {rec.snapshotCounts.equipment} thiết bị
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(rec.id, fullUrl)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:border-teal-600 rounded-md"
+                      >
+                        {copiedKey === rec.id ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-teal-700" />
+                            Đã sao chép
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            Sao chép link
+                          </>
+                        )}
+                      </button>
+                      {permissions.canBackupPublish && (
+                        <button
+                          type="button"
+                          onClick={() => onDeletePublishRecord(rec.id)}
+                          aria-label={`Xóa bản xuất bản ${rec.version}`}
+                          className="p-1.5 text-slate-400 hover:text-rose-700 rounded-md"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Live Deep-Links Directory Connected to FEC App */}
+      <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Liên kết trực tiếp các phân hệ trong ứng dụng FEC
+            </h2>
+            <p className="text-xs text-slate-500">
+              Chia sẻ liên kết mở thẳng từng màn hình nghiệp vụ cho thành viên nhóm hoặc đánh giá viên.
+            </p>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 text-slate-500">
+                <th className="py-2 pr-3 font-medium">Phân hệ FEC</th>
+                <th className="py-2 px-3 font-medium">Mô tả nội dung liên kết</th>
+                <th className="py-2 px-3 font-medium">Đường dẫn truy cập nhanh</th>
+                <th className="py-2 pl-3 font-medium text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {APP_MODULE_LINKS.map((item) => {
+                const deepUrl = buildAppDeepLink(originUrl, item.tab);
+                return (
+                  <tr key={item.tab} className="hover:bg-slate-50">
+                    <td className="py-2.5 pr-3 font-semibold text-slate-900 whitespace-nowrap">
+                      {item.name}
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-600">{item.desc}</td>
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 max-w-[260px] truncate">
+                      {deepUrl}
+                    </td>
+                    <td className="py-2.5 pl-3 text-right whitespace-nowrap space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(`mod-${item.tab}`, deepUrl)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:border-teal-600 rounded"
+                      >
+                        {copiedKey === `mod-${item.tab}` ? (
+                          <Check className="w-3 h-3 text-teal-700" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        Sao chép
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(item.tab)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded"
+                      >
+                        Mở
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

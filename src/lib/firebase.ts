@@ -8,7 +8,26 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+
+export const GOOGLE_SHEETS_SCOPES = [
+  'https://www.googleapis.com/auth/spreadsheets',
+] as const;
+
+GOOGLE_SHEETS_SCOPES.forEach((scope) => {
+  googleProvider.addScope(scope);
+});
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// In-memory only OAuth access token cache (never persisted in localStorage/sessionStorage)
+let cachedSheetsAccessToken: string | null = null;
+
+export function setSheetsAccessToken(token: string | null): void {
+  cachedSheetsAccessToken = token;
+}
+
+export function getSheetsAccessToken(): string | null {
+  return cachedSheetsAccessToken;
+}
 
 export enum OperationType {
   CREATE = 'create',

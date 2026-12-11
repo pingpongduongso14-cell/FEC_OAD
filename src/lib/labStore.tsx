@@ -1,5 +1,11 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  User,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -18,9 +24,11 @@ import {
 import {
   auth,
   db,
+  getSheetsAccessToken,
   googleProvider,
   handleFirestoreError,
   OperationType,
+  setSheetsAccessToken,
 } from './firebase';
 import {
   buildCapaFromLog,
@@ -32,18 +40,32 @@ import {
   DEFAULT_PERSONNEL_CATALOG,
 } from '../domain/catalogData';
 import {
+  ALL_LABO_CODES,
+  DEFAULT_ACCESS_POLICIES,
+  DEFAULT_PUBLISH_RECORDS,
+  resolveEffectivePermissions,
+  resolvePolicyForEmail,
+} from '../domain/governanceData';
+import {
   SEED_CAPA_TICKETS,
   SEED_MONITORING_LOGS,
   SEED_SAVED_REPORTS,
 } from '../domain/seedData';
 import {
+  AccessPolicy,
+  AccessRole,
   CapaTicket,
+  EffectivePermissions,
   EvaluationResult,
+  FecBackupBundle,
   LabAreaConfig,
   LabEquipmentItem,
+  LaboCode,
   LabPersonnelItem,
   MonitoringLog,
+  PublishRecord,
   SavedReport,
+  SheetsLinkConfig,
 } from '../domain/types';
 
 const LOCAL_STORAGE_KEY = 'fec_iso17025_v2';
@@ -56,6 +78,9 @@ interface LocalStateSnapshot {
   areas: LabAreaConfig[];
   equipment: LabEquipmentItem[];
   personnel: LabPersonnelItem[];
+  accessPolicies: AccessPolicy[];
+  publishRecords: PublishRecord[];
+  sheetsConfig: SheetsLinkConfig | null;
 }
 
 function normalizeAreas(rawAreas: LabAreaConfig[]): LabAreaConfig[] {
@@ -83,6 +108,9 @@ function loadLocalState(): LocalStateSnapshot {
         areas: LAB_AREAS,
         equipment: DEFAULT_EQUIPMENT_CATALOG,
         personnel: DEFAULT_PERSONNEL_CATALOG,
+        accessPolicies: DEFAULT_ACCESS_POLICIES,
+        publishRecords: DEFAULT_PUBLISH_RECORDS,
+        sheetsConfig: null,
       };
     }
     const parsed = JSON.parse(raw) as Partial<LocalStateSnapshot>;
@@ -102,6 +130,18 @@ function loadLocalState(): LocalStateSnapshot {
         Array.isArray(parsed.personnel) && parsed.personnel.length > 0
           ? parsed.personnel
           : DEFAULT_PERSONNEL_CATALOG,
+      accessPolicies:
+        Array.isArray(parsed.accessPolicies) && parsed.accessPolicies.length > 0
+          ? parsed.accessPolicies
+          : DEFAULT_ACCESS_POLICIES,
+      publishRecords:
+        Array.isArray(parsed.publishRecords) && parsed.publishRecords.length > 0
+          ? parsed.publishRecords
+          : DEFAULT_PUBLISH_RECORDS,
+      sheetsConfig:
+        parsed.sheetsConfig && typeof parsed.sheetsConfig === 'object'
+          ? parsed.sheetsConfig
+          : null,
     };
   } catch {
     return {
@@ -111,6 +151,9 @@ function loadLocalState(): LocalStateSnapshot {
       areas: LAB_AREAS,
       equipment: DEFAULT_EQUIPMENT_CATALOG,
       personnel: DEFAULT_PERSONNEL_CATALOG,
+      accessPolicies: DEFAULT_ACCESS_POLICIES,
+      publishRecords: DEFAULT_PUBLISH_RECORDS,
+      sheetsConfig: null,
     };
   }
 }
@@ -145,13 +188,21 @@ interface LabStoreContextValue {
   isCloudMode: boolean;
   loadingData: boolean;
   syncNotice: string | null;
+  sheetsAccessToken: string | null;
   logs: MonitoringLog[];
   capas: CapaTicket[];
   reports: SavedReport[];
   areas: LabAreaConfig[];
   equipment: LabEquipmentItem[];
   personnel: LabPersonnelItem[];
-  signInWithGoogle: () => Promise<void>;
+  accessPolicies: AccessPolicy[];
+  publishRecords: PublishRecord[];
+  sheetsConfig: SheetsLinkConfig | null;
+  activeRoleOverride: AccessRole | null;
+  effectivePermissions: EffectivePermissions;
+  isAccountLocked: boolean;
+  setActiveRoleOverride: (role: AccessRole | null) => void;
+  signInWithGoogle: () => Promise<{ user: User; accessToken: string | null } | null>;
   signOutUser: () => Promise<void>;
   recordMonitoringLog: (
     draft: Omit<MonitoringLog, 'id' | 'ownerId' | 'capaId'>,
@@ -183,9 +234,16 @@ interface LabStoreContextValue {
   deleteEquipment: (itemId: string) => Promise<void>;
   upsertPersonnel: (person: LabPersonnelItem) => Promise<void>;
   deletePersonnel: (personId: string) => Promise<void>;
+  upsertAccessPolicy: (policy: AccessPolicy) => Promise<void>;
+  deleteAccessPolicy: (policyId: string) => Promise<void>;
+  addPublishRecord: (record: Omit<PublishRecord, 'id' | 'publishedAtIso'>) => Promise<PublishRecord>;
+  deletePublishRecord: (recordId: string) => Promise<void>;
+  updateSheetsConfig: (config: SheetsLinkConfig | null) => Promise<void>;
+  restoreFromBackupBundle: (bundle: FecBackupBundle) => void;
   seedCloudDemoData: () => Promise<void>;
   resetLocalDemoData: () => void;
   clearSyncNotice: () => void;
+  showNotice: (message: string) => void;
 }
 
 const LabStoreContext = createContext<LabStoreContextValue | null>(null);
@@ -195,6 +253,10 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [sheetsAccessToken, setSheetsTokenState] = useState<string | null>(
+    () => getSheetsAccessToken()
+  );
+  const [activeRoleOverride, setActiveRoleOverride] = useState<AccessRole | null>(null);
 
   const initialLocal = loadLocalState();
   const [logs, setLogs] = useState<MonitoringLog[]>(initialLocal.logs);
@@ -203,8 +265,34 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
   const [areas, setAreas] = useState<LabAreaConfig[]>(initialLocal.areas);
   const [equipment, setEquipment] = useState<LabEquipmentItem[]>(initialLocal.equipment);
   const [personnel, setPersonnel] = useState<LabPersonnelItem[]>(initialLocal.personnel);
+  const [accessPolicies, setAccessPolicies] = useState<AccessPolicy[]>(
+    initialLocal.accessPolicies
+  );
+  const [publishRecords, setPublishRecords] = useState<PublishRecord[]>(
+    initialLocal.publishRecords
+  );
+  const [sheetsConfig, setSheetsConfig] = useState<SheetsLinkConfig | null>(
+    initialLocal.sheetsConfig
+  );
 
   const isCloudMode = Boolean(authReady && user);
+
+  const { effectivePermissions, isAccountLocked } = useMemo(() => {
+    const resolved = resolvePolicyForEmail(user?.email, accessPolicies);
+    if (activeRoleOverride) {
+      return {
+        effectivePermissions: resolveEffectivePermissions(
+          activeRoleOverride,
+          resolved.permissions.allowedLabos
+        ),
+        isAccountLocked: false,
+      };
+    }
+    return {
+      effectivePermissions: resolved.permissions,
+      isAccountLocked: resolved.isLocked,
+    };
+  }, [user?.email, accessPolicies, activeRoleOverride]);
 
   // Subscribe to Firebase Auth state
   useEffect(() => {
@@ -232,6 +320,8 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           console.error('User profile initialization skipped:', err);
         }
       } else {
+        setSheetsAccessToken(null);
+        setSheetsTokenState(null);
         const local = loadLocalState();
         setLogs(local.logs);
         setCapas(local.capas);
@@ -239,6 +329,9 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         setAreas(local.areas);
         setEquipment(local.equipment);
         setPersonnel(local.personnel);
+        setAccessPolicies(local.accessPolicies);
+        setPublishRecords(local.publishRecords);
+        setSheetsConfig(local.sheetsConfig);
       }
     });
     return unsub;
@@ -268,7 +361,12 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     const catalogQuery = query(
       collection(db, 'catalog_items'),
       where('ownerId', '==', uid),
-      limit(120)
+      limit(150)
+    );
+    const accessQuery = query(
+      collection(db, 'access_policies'),
+      where('ownerId', '==', uid),
+      limit(80)
     );
 
     const unsubLogs = onSnapshot(
@@ -376,6 +474,8 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         const customAreas: LabAreaConfig[] = [];
         const customEquipment: LabEquipmentItem[] = [];
         const customPersonnel: LabPersonnelItem[] = [];
+        const customPublishes: PublishRecord[] = [];
+        let loadedSheetsConfig: SheetsLinkConfig | null = null;
 
         snap.docs.forEach((d) => {
           const data = d.data();
@@ -418,6 +518,40 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
               qualification: String(payload.qualification || ''),
               active: payload.active !== false,
             });
+          } else if (data.itemType === 'publish_record') {
+            customPublishes.push({
+              id: d.id,
+              version: String(data.code || 'v1.0.0'),
+              title: String(data.label || ''),
+              targetChannel:
+                (payload.targetChannel as PublishRecord['targetChannel']) || 'internal_web',
+              scope: (payload.scope as PublishRecord['scope']) || 'all',
+              publishedBy: String(payload.publishedBy || ''),
+              publishedAtIso: String(
+                payload.publishedAtIso || timestampToIso(data.createdAt, new Date().toISOString())
+              ),
+              shareUrl: String(payload.shareUrl || '?tab=dashboard'),
+              notes: String(payload.notes || ''),
+              snapshotCounts: {
+                logs: Number(payload.logsCount || 0),
+                capas: Number(payload.capasCount || 0),
+                areas: Number(payload.areasCount || 0),
+                equipment: Number(payload.equipmentCount || 0),
+                personnel: Number(payload.personnelCount || 0),
+              },
+            });
+          } else if (data.itemType === 'sheets_link') {
+            loadedSheetsConfig = {
+              spreadsheetId: String(payload.spreadsheetId || ''),
+              spreadsheetTitle: String(data.label || ''),
+              spreadsheetUrl: String(payload.spreadsheetUrl || ''),
+              selectedSheetName: String(payload.selectedSheetName || ''),
+              availableSheets: Array.isArray(payload.availableSheets)
+                ? payload.availableSheets.map(String)
+                : [],
+              lastSyncedAtIso: String(payload.lastSyncedAtIso || ''),
+              lastSyncSummary: String(payload.lastSyncSummary || ''),
+            };
           }
         });
 
@@ -428,12 +562,52 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           return Array.from(map.values());
         };
 
-        setAreas(mergeById(LAB_AREAS, customAreas));
+        setAreas(normalizeAreas(mergeById(LAB_AREAS, customAreas)));
         setEquipment(mergeById(DEFAULT_EQUIPMENT_CATALOG, customEquipment));
         setPersonnel(mergeById(DEFAULT_PERSONNEL_CATALOG, customPersonnel));
+        setPublishRecords(
+          mergeById(DEFAULT_PUBLISH_RECORDS, customPublishes).sort((a, b) =>
+            b.publishedAtIso.localeCompare(a.publishedAtIso)
+          )
+        );
+        if (loadedSheetsConfig) {
+          setSheetsConfig(loadedSheetsConfig);
+        }
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'catalog_items');
+      }
+    );
+
+    const unsubAccess = onSnapshot(
+      accessQuery,
+      (snap) => {
+        const customPolicies: AccessPolicy[] = snap.docs.map((d) => {
+          const data = d.data();
+          const rawLabos = Array.isArray(data.allowedLabos)
+            ? (data.allowedLabos.filter((x): x is LaboCode =>
+                ALL_LABO_CODES.includes(x as LaboCode)
+              ) as LaboCode[])
+            : ALL_LABO_CODES;
+          return {
+            id: d.id,
+            email: String(data.email || ''),
+            displayName: String(data.displayName || ''),
+            personnelCode: String(data.personnelCode || ''),
+            role: (data.role as AccessRole) || 'analyst',
+            allowedLabos: rawLabos.length > 0 ? rawLabos : ALL_LABO_CODES,
+            active: data.active !== false,
+            notes: String(data.notes || ''),
+            updatedAtIso: timestampToIso(data.updatedAt, new Date().toISOString()),
+          };
+        });
+        const map = new Map<string, AccessPolicy>();
+        DEFAULT_ACCESS_POLICIES.forEach((p) => map.set(p.id, p));
+        customPolicies.forEach((p) => map.set(p.id, p));
+        setAccessPolicies(Array.from(map.values()));
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'access_policies');
       }
     );
 
@@ -442,28 +616,62 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       unsubCapas();
       unsubReports();
       unsubCatalog();
+      unsubAccess();
     };
   }, [authReady, user]);
 
   // Persist local demo state whenever unauthenticated data changes
   useEffect(() => {
     if (!isCloudMode) {
-      saveLocalState({ logs, capas, reports, areas, equipment, personnel });
+      saveLocalState({
+        logs,
+        capas,
+        reports,
+        areas,
+        equipment,
+        personnel,
+        accessPolicies,
+        publishRecords,
+        sheetsConfig,
+      });
     }
-  }, [isCloudMode, logs, capas, reports, areas, equipment, personnel]);
+  }, [
+    isCloudMode,
+    logs,
+    capas,
+    reports,
+    areas,
+    equipment,
+    personnel,
+    accessPolicies,
+    publishRecords,
+    sheetsConfig,
+  ]);
 
-  const signInWithGoogle = async () => {
+  const signInWithGoogle = async (): Promise<{ user: User; accessToken: string | null } | null> => {
     try {
-      await signInWithPopup(auth, googleProvider);
-      setSyncNotice('Đã kết nối tài khoản Google và bật đồng bộ dữ liệu Firestore.');
+      const result = await signInWithPopup(auth, googleProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      const token = credential?.accessToken || null;
+      setSheetsAccessToken(token);
+      setSheetsTokenState(token);
+      setSyncNotice(
+        token
+          ? 'Đã kết nối tài khoản Google, bật đồng bộ Firestore và sẵn sàng liên kết Google Sheets.'
+          : 'Đã kết nối tài khoản Google và bật đồng bộ dữ liệu Firestore.'
+      );
+      return { user: result.user, accessToken: token };
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Không thể đăng nhập Google.';
       setSyncNotice(`Đăng nhập chưa hoàn tất: ${msg}`);
+      return null;
     }
   };
 
   const signOutUser = async () => {
     await signOut(auth);
+    setSheetsAccessToken(null);
+    setSheetsTokenState(null);
     setSyncNotice('Đã đăng xuất. Ứng dụng chuyển về dữ liệu cục bộ.');
   };
 
@@ -711,7 +919,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
 
   const upsertCatalogDoc = async (
     id: string,
-    itemType: 'area' | 'equipment' | 'personnel',
+    itemType: 'area' | 'equipment' | 'personnel' | 'publish_record' | 'sheets_link',
     code: string,
     label: string,
     payload: Record<string, unknown>
@@ -834,6 +1042,135 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     setPersonnel((prev) => prev.filter((p) => p.id !== personId));
   };
 
+  const upsertAccessPolicy = async (policy: AccessPolicy): Promise<void> => {
+    if (isCloudMode && user) {
+      const ref = doc(db, 'access_policies', policy.id);
+      try {
+        const snap = await getDoc(ref);
+        const body = {
+          email: sanitizeString(policy.email.toLowerCase(), 120),
+          displayName: sanitizeString(policy.displayName, 120),
+          personnelCode: sanitizeString(policy.personnelCode, 32),
+          role: policy.role,
+          allowedLabos: policy.allowedLabos.slice(0, 4),
+          active: Boolean(policy.active),
+          notes: sanitizeString(policy.notes, 300),
+          updatedAt: serverTimestamp(),
+        };
+        if (snap.exists()) {
+          await updateDoc(ref, body);
+        } else {
+          await setDoc(ref, {
+            id: policy.id,
+            ownerId: user.uid,
+            ...body,
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `access_policies/${policy.id}`);
+      }
+    } else {
+      setAccessPolicies((prev) => {
+        const exists = prev.some((p) => p.id === policy.id);
+        return exists ? prev.map((p) => (p.id === policy.id ? policy : p)) : [policy, ...prev];
+      });
+    }
+  };
+
+  const deleteAccessPolicy = async (policyId: string): Promise<void> => {
+    if (isCloudMode && user) {
+      try {
+        await deleteDoc(doc(db, 'access_policies', policyId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `access_policies/${policyId}`);
+      }
+    }
+    setAccessPolicies((prev) => prev.filter((p) => p.id !== policyId));
+  };
+
+  const addPublishRecord = async (
+    draft: Omit<PublishRecord, 'id' | 'publishedAtIso'>
+  ): Promise<PublishRecord> => {
+    const id = makeDocId('PUB');
+    const publishedAtIso = new Date().toISOString();
+    const record: PublishRecord = {
+      ...draft,
+      id,
+      version: sanitizeString(draft.version, 40),
+      title: sanitizeString(draft.title, 120),
+      publishedBy: sanitizeString(draft.publishedBy, 100),
+      shareUrl: sanitizeString(draft.shareUrl, 240),
+      notes: sanitizeString(draft.notes, 300),
+      publishedAtIso,
+    };
+
+    if (isCloudMode && user) {
+      await upsertCatalogDoc(id, 'publish_record', record.version, record.title, {
+        targetChannel: record.targetChannel,
+        scope: record.scope,
+        publishedBy: record.publishedBy,
+        publishedAtIso: record.publishedAtIso,
+        shareUrl: record.shareUrl,
+        notes: record.notes,
+        logsCount: record.snapshotCounts.logs,
+        capasCount: record.snapshotCounts.capas,
+        areasCount: record.snapshotCounts.areas,
+        equipmentCount: record.snapshotCounts.equipment,
+        personnelCount: record.snapshotCounts.personnel,
+      });
+    } else {
+      setPublishRecords((prev) => [record, ...prev]);
+    }
+    return record;
+  };
+
+  const deletePublishRecord = async (recordId: string): Promise<void> => {
+    if (isCloudMode && user) {
+      await deleteCatalogDoc(recordId);
+    }
+    setPublishRecords((prev) => prev.filter((r) => r.id !== recordId));
+  };
+
+  const updateSheetsConfig = async (config: SheetsLinkConfig | null): Promise<void> => {
+    setSheetsConfig(config);
+    const docId = 'sheets-primary-link';
+    if (isCloudMode && user) {
+      if (!config) {
+        await deleteCatalogDoc(docId);
+      } else {
+        await upsertCatalogDoc(
+          docId,
+          'sheets_link',
+          'GSHEET-FEC',
+          sanitizeString(config.spreadsheetTitle || 'FEC Google Sheets', 120),
+          {
+            spreadsheetId: sanitizeString(config.spreadsheetId, 128),
+            spreadsheetUrl: sanitizeString(config.spreadsheetUrl, 260),
+            selectedSheetName: sanitizeString(config.selectedSheetName, 80),
+            availableSheets: config.availableSheets.slice(0, 12),
+            lastSyncedAtIso: sanitizeString(config.lastSyncedAtIso, 40),
+            lastSyncSummary: sanitizeString(config.lastSyncSummary, 200),
+          }
+        );
+      }
+    }
+  };
+
+  const restoreFromBackupBundle = (bundle: FecBackupBundle) => {
+    setLogs(bundle.data.logs);
+    setCapas(bundle.data.capas);
+    setReports(bundle.data.reports);
+    setAreas(normalizeAreas(bundle.data.areas));
+    setEquipment(bundle.data.equipment);
+    setPersonnel(bundle.data.personnel);
+    setAccessPolicies(bundle.data.accessPolicies);
+    setPublishRecords(bundle.data.publishRecords);
+    setSyncNotice(
+      `Đã khôi phục bản sao lưu FEC (${bundle.counts.logs} quan trắc, ${bundle.counts.capas} CAPA, ${bundle.counts.areas} khu vực, ${bundle.counts.accessPolicies} phân quyền).`
+    );
+  };
+
   const resetLocalDemoData = () => {
     setLogs(SEED_MONITORING_LOGS);
     setCapas(SEED_CAPA_TICKETS);
@@ -841,6 +1178,10 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     setAreas(LAB_AREAS);
     setEquipment(DEFAULT_EQUIPMENT_CATALOG);
     setPersonnel(DEFAULT_PERSONNEL_CATALOG);
+    setAccessPolicies(DEFAULT_ACCESS_POLICIES);
+    setPublishRecords(DEFAULT_PUBLISH_RECORDS);
+    setSheetsConfig(null);
+    setActiveRoleOverride(null);
     setSyncNotice('Đã khôi phục bộ dữ liệu mẫu chuẩn ISO 17025/GLP và danh mục gốc.');
   };
 
@@ -852,12 +1193,20 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         isCloudMode,
         loadingData,
         syncNotice,
+        sheetsAccessToken,
         logs,
         capas,
         reports,
         areas,
         equipment,
         personnel,
+        accessPolicies,
+        publishRecords,
+        sheetsConfig,
+        activeRoleOverride,
+        effectivePermissions,
+        isAccountLocked,
+        setActiveRoleOverride,
         signInWithGoogle,
         signOutUser,
         recordMonitoringLog,
@@ -870,9 +1219,16 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         deleteEquipment,
         upsertPersonnel,
         deletePersonnel,
+        upsertAccessPolicy,
+        deleteAccessPolicy,
+        addPublishRecord,
+        deletePublishRecord,
+        updateSheetsConfig,
+        restoreFromBackupBundle,
         seedCloudDemoData,
         resetLocalDemoData,
         clearSyncNotice: () => setSyncNotice(null),
+        showNotice: (msg: string) => setSyncNotice(msg),
       }}
     >
       {children}

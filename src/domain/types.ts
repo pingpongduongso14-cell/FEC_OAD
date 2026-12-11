@@ -236,3 +236,100 @@ export interface CatalogStandardItem {
   exceedanceAction: string;
 }
 
+export type AppTab =
+  | 'dashboard'
+  | 'monitoring'
+  | 'capa'
+  | 'reports'
+  | 'catalog'
+  | 'sop'
+  | 'backup'
+  | 'sheets'
+  | 'access';
+
+export type AccessRole = 'admin' | 'qa_manager' | 'lab_manager' | 'analyst' | 'viewer';
+
+export interface AccessPolicy {
+  id: string;
+  email: string;
+  displayName: string;
+  personnelCode: string;
+  role: AccessRole;
+  allowedLabos: LaboCode[];
+  active: boolean;
+  notes: string;
+  updatedAtIso: string;
+}
+
+export interface EffectivePermissions {
+  role: AccessRole;
+  roleLabel: string;
+  allowedLabos: LaboCode[];
+  canRecordLogs: boolean;
+  canDeleteLogs: boolean;
+  canUpdateCapa: boolean;
+  canCloseCapa: boolean;
+  canManageCatalog: boolean;
+  canExportReports: boolean;
+  canSyncSheets: boolean;
+  canBackupPublish: boolean;
+  canManageAccess: boolean;
+}
+
+export interface PublishRecord {
+  id: string;
+  version: string;
+  title: string;
+  targetChannel: 'internal_web' | 'iso_audit_pack' | 'github_release';
+  scope: 'all' | LabType;
+  publishedBy: string;
+  publishedAtIso: string;
+  shareUrl: string;
+  notes: string;
+  snapshotCounts: {
+    logs: number;
+    capas: number;
+    areas: number;
+    equipment: number;
+    personnel: number;
+  };
+}
+
+export interface SheetsLinkConfig {
+  spreadsheetId: string;
+  spreadsheetTitle: string;
+  spreadsheetUrl: string;
+  selectedSheetName: string;
+  availableSheets: string[];
+  lastSyncedAtIso: string;
+  lastSyncSummary: string;
+}
+
+export interface FecBackupBundle {
+  schemaVersion: 'fec.v2';
+  exportedAtIso: string;
+  exportedBy: string;
+  appName: 'FEC';
+  counts: {
+    logs: number;
+    capas: number;
+    reports: number;
+    areas: number;
+    equipment: number;
+    personnel: number;
+    accessPolicies: number;
+    publishRecords: number;
+  };
+  data: {
+    logs: MonitoringLog[];
+    capas: CapaTicket[];
+    reports: SavedReport[];
+    areas: LabAreaConfig[];
+    equipment: LabEquipmentItem[];
+    personnel: LabPersonnelItem[];
+    accessPolicies: AccessPolicy[];
+    publishRecords: PublishRecord[];
+  };
+}
+
+

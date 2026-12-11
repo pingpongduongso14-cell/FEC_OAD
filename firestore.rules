@@ -161,11 +161,36 @@ service cloud.firestore {
         ])
         && isValidId(data.id)
         && isValidId(data.ownerId)
-        && data.itemType in ['area', 'equipment', 'personnel']
+        && data.itemType in ['area', 'equipment', 'personnel', 'publish_record', 'sheets_link']
         && isNonEmptyString(data.code, 40)
         && isNonEmptyString(data.label, 120)
         && data.payload is map
         && data.payload.size() <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccessPolicy(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'email', 'displayName', 'personnelCode', 'role',
+          'allowedLabos', 'active', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'email', 'displayName', 'personnelCode', 'role',
+          'allowedLabos', 'active', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isNonEmptyString(data.email, 120)
+        && isNonEmptyString(data.displayName, 120)
+        && isValidString(data.personnelCode, 32)
+        && data.role in ['admin', 'qa_manager', 'lab_manager', 'analyst', 'viewer']
+        && data.allowedLabos is list
+        && data.allowedLabos.size() >= 1
+        && data.allowedLabos.size() <= 4
+        && data.allowedLabos.hasOnly(['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'])
+        && data.active is bool
+        && isValidString(data.notes, 300)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -373,6 +398,46 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser()
         && isValidId(itemId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Login Access Control (RBAC) Policies (Pillar 6 PII Isolation: owner or admin only)
+    match /access_policies/{policyId} {
+      allow get: if isSignedIn()
+        && isValidId(policyId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(policyId)
+        && isValidAccessPolicy(incoming())
+        && incoming().id == policyId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(policyId)
+        && isValidAccessPolicy(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'email', 'displayName', 'personnelCode', 'role',
+              'allowedLabos', 'active', 'notes', 'updatedAt'
+            ])
+          ) ||
+          isAdmin()
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(policyId)
         && (existing().ownerId == request.auth.uid || isAdmin());
     }
   }
