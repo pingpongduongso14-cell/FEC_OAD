@@ -3,6 +3,7 @@ import {
   AccessRole,
   CapaStatus,
   CapaTicket,
+  CatalogStandardItem,
   LabAreaConfig,
   LabEquipmentItem,
   LaboCode,
@@ -42,6 +43,7 @@ export type CatalogItemType =
   | 'area'
   | 'equipment'
   | 'personnel'
+  | 'standard'
   | 'publish_record'
   | 'sheets_link';
 
@@ -150,10 +152,15 @@ export function buildAreaCatalogPayload(area: LabAreaConfig): Record<string, unk
   if (area.laboCode && ALL_LABO_CODES.includes(area.laboCode)) {
     payload.laboCode = area.laboCode;
   }
+  if (area.monitorTemperature !== undefined) payload.monitorTemperature = area.monitorTemperature;
+  if (area.monitorHumidity !== undefined) payload.monitorHumidity = area.monitorHumidity;
   if (area.tempRhZone) payload.tempRhZone = area.tempRhZone;
   if (area.surfaceZone) payload.surfaceZone = area.surfaceZone;
   if (area.airZone) payload.airZone = area.airZone;
   if (area.chemPressureZone) payload.chemPressureZone = area.chemPressureZone;
+  if (area.customTempRh) payload.customTempRh = area.customTempRh;
+  if (area.customSurface) payload.customSurface = area.customSurface;
+  if (area.customAir) payload.customAir = area.customAir;
   return sanitizeCatalogPayload(payload);
 }
 
@@ -170,11 +177,31 @@ export function buildEquipmentCatalogPayload(eq: LabEquipmentItem): Record<strin
 }
 
 export function buildPersonnelCatalogPayload(per: LabPersonnelItem): Record<string, unknown> {
+  const validScopes = new Set(['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP', 'micro', 'chem', 'all']);
+  const labScopes = Array.isArray(per.labScopes)
+    ? per.labScopes.filter((c) => ALL_LABO_CODES.includes(c))
+    : undefined;
   return sanitizeCatalogPayload({
-    role: per.role || 'analyst',
-    labScope: per.labScope === 'micro' || per.labScope === 'chem' ? per.labScope : 'all',
+    role: per.role || 'staff',
+    labScope: validScopes.has(per.labScope) ? per.labScope : 'VSCĐ',
+    ...(labScopes && labScopes.length > 0 ? { labScopes } : {}),
     qualification: validString(per.qualification, 200),
     active: per.active !== false,
+  });
+}
+
+export function buildStandardCatalogPayload(std: CatalogStandardItem): Record<string, unknown> {
+  return sanitizeCatalogPayload({
+    labType: std.labType === 'chem' ? 'chem' : 'micro',
+    ...(std.laboCode && ALL_LABO_CODES.includes(std.laboCode) ? { laboCode: std.laboCode } : {}),
+    category: VALID_CATEGORIES.has(std.category) ? std.category : 'temp_rh',
+    formCode: nonEmptyString(std.formCode, 'BM-FEC-001', 40),
+    sopRef: validString(std.sopRef, 120),
+    parameterName: nonEmptyString(std.parameterName, std.formCode || 'Ngưỡng kiểm soát', 160),
+    zoneScope: validString(std.zoneScope, 200),
+    acceptanceCriteria: validString(std.acceptanceCriteria, 300),
+    frequency: validString(std.frequency, 160),
+    exceedanceAction: validString(std.exceedanceAction, 400),
   });
 }
 

@@ -172,7 +172,6 @@ export function ReportsView({
               <option value="surface_micro">4.2 Phiếu Vi sinh bề mặt (BHVS 001/1)</option>
               <option value="air_micro">4.3 Phiếu Vi sinh không khí (BHVS 001/2)</option>
               <option value="uv_efficacy">5. Phiếu Hiệu năng đèn UV (BHVS 001/3)</option>
-              <option value="chem_comfort">Tiện nghi &amp; Tủ hút Hóa (BHHH 001/1)</option>
             </select>
           </div>
 
@@ -270,7 +269,7 @@ export function ReportsView({
 
           <div className="text-xs font-mono text-slate-700 sm:text-right shrink-0 space-y-0.5">
             <div>Mã TL: <strong>HDVS 001 - LBH: 08</strong></div>
-            <div>Biểu mẫu: BHVS 001/1–3 · BHHH 001/1</div>
+            <div>Biểu mẫu: BM-VS/HH-001/0 · BHVS 001/1–3</div>
             <div>Ngày ban hành SOP: 18.03.2024</div>
           </div>
         </div>

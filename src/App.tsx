@@ -26,7 +26,7 @@ import { AccessControlView } from './components/AccessControlView';
 import { BackupPublishView } from './components/BackupPublishView';
 import { CapaWorkspaceView } from './components/CapaWorkspaceView';
 import { DashboardView } from './components/DashboardView';
-import { DataCatalogView } from './components/DataCatalogView';
+import { CatalogTab, DataCatalogView } from './components/DataCatalogView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GoogleSheetsView } from './components/GoogleSheetsView';
 import { MonitoringEntryView } from './components/MonitoringEntryView';
@@ -87,6 +87,7 @@ function LabComfortShell() {
     areas,
     equipment,
     personnel,
+    standards,
     accessPolicies,
     publishRecords,
     sheetsConfig,
@@ -109,6 +110,9 @@ function LabComfortShell() {
     deleteEquipment,
     upsertPersonnel,
     deletePersonnel,
+    upsertStandard,
+    deleteStandard,
+    resetStandardsToDefault,
     upsertAccessPolicy,
     deleteAccessPolicy,
     addPublishRecord,
@@ -128,6 +132,7 @@ function LabComfortShell() {
   const [monCategory, setMonCategory] = useState<MonitoringCategory>('temp_rh');
   const [monAreaId, setMonAreaId] = useState<string | undefined>(undefined);
   const [selectedCapaId, setSelectedCapaId] = useState<string | undefined>(undefined);
+  const [catalogSubTab, setCatalogSubTab] = useState<CatalogTab>('areas');
 
   const openCapaCount = useMemo(
     () => capas.filter((c) => c.status !== 'closed').length,
@@ -136,11 +141,17 @@ function LabComfortShell() {
 
   const handleNavigate = (
     tab: AppTab,
-    options?: { category?: MonitoringCategory; areaId?: string; capaId?: string }
+    options?: {
+      category?: MonitoringCategory;
+      areaId?: string;
+      capaId?: string;
+      catalogTab?: CatalogTab;
+    }
   ) => {
     if (options?.category) setMonCategory(options.category);
     setMonAreaId(options?.areaId);
     if (options?.capaId) setSelectedCapaId(options.capaId);
+    if (options?.catalogTab) setCatalogSubTab(options.catalogTab);
     setActiveTab(tab);
     setMobileMenuOpen(false);
     try {
@@ -532,6 +543,9 @@ function LabComfortShell() {
                   onDeleteLogsByCategory={deleteLogsByCategory}
                   canDeleteLogs={effectivePermissions.canDeleteLogs}
                   onOpenCapa={(capaId) => handleNavigate('capa', { capaId })}
+                  onOpenCatalog={(subTab) =>
+                    handleNavigate('catalog', { catalogTab: subTab || 'areas' })
+                  }
                 />
               )}
               {activeTab === 'capa' && (
@@ -555,12 +569,17 @@ function LabComfortShell() {
                   areas={areas}
                   equipment={equipment}
                   personnel={personnel}
+                  standards={standards}
+                  initialSubTab={catalogSubTab}
                   onUpsertArea={upsertArea}
                   onDeleteArea={deleteArea}
                   onUpsertEquipment={upsertEquipment}
                   onDeleteEquipment={deleteEquipment}
                   onUpsertPersonnel={upsertPersonnel}
                   onDeletePersonnel={deletePersonnel}
+                  onUpsertStandard={upsertStandard}
+                  onDeleteStandard={deleteStandard}
+                  onResetStandards={resetStandardsToDefault}
                   onQuickMonitorArea={(cat, areaId) =>
                     handleNavigate('monitoring', { category: cat, areaId })
                   }

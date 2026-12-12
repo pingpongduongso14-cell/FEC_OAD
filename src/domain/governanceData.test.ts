@@ -186,8 +186,17 @@ test('buildSheetsExportPayloads produces 5 structured tabs linked to live FEC da
   assert.equal(payloads.length, 5);
   assert.deepEqual(
     payloads.map((p) => p.sheetName),
-    ['Quan_Trac', 'CAPA', 'Khu_Vuc', 'Thiet_Bi', 'Nhan_Su']
+    ['Quan trắc', 'CAPA', 'Khu vực', 'Thiết bị', 'Nhân sự']
   );
+  // Both new Vietnamese tab names and legacy ASCII underscore names map to the same FEC modules
+  assert.equal(matchSheetToFecModule('Quan trắc', []), 'logs');
+  assert.equal(matchSheetToFecModule('Quan_Trac', []), 'logs');
+  assert.equal(matchSheetToFecModule('Khu vực', []), 'areas');
+  assert.equal(matchSheetToFecModule('Khu_Vuc', []), 'areas');
+  assert.equal(matchSheetToFecModule('Thiết bị', []), 'equipment');
+  assert.equal(matchSheetToFecModule('Thiet_Bi', []), 'equipment');
+  assert.equal(matchSheetToFecModule('Nhân sự', []), 'personnel');
+  assert.equal(matchSheetToFecModule('Nhan_Su', []), 'personnel');
   assert.equal(payloads[0].values.length, SEED_MONITORING_LOGS.length + 1);
   assert.equal(payloads[1].values.length, SEED_CAPA_TICKETS.length + 1);
   assert.equal(payloads[2].values.length, LAB_AREAS.length + 1);

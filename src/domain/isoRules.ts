@@ -1,15 +1,22 @@
 import {
   AirMicroInput,
+  AirZoneType,
   CapaTicket,
   ChemComfortInput,
   ComplianceSummary,
+  CustomAirLimits,
+  CustomSurfaceLimits,
+  CustomTempRhLimits,
+  EquipmentTempInput,
   EvaluationResult,
   LabAreaConfig,
   LabType,
   MonitoringCategory,
   MonitoringLog,
   SurfaceMicroInput,
+  SurfaceZoneType,
   TempRhInput,
+  TempRhZoneType,
   UvEfficacyInput,
 } from './types';
 
@@ -75,16 +82,15 @@ export const LAB_AREAS: LabAreaConfig[] = [
     laboCode: 'VSCĐ',
     categories: ['uv_efficacy'],
   },
-  // Lĩnh vực Hóa học (HCCĐ & PTTP — ISO 17025 / GLP — HDHH 001)
+  // Lĩnh vực Hóa học (HCCĐ & PTTP — ISO 17025 / GLP)
   {
     id: 'hh-balance-hplc',
     code: 'PTN-HH-CAN',
     name: 'Phòng Cân phân tích & Sắc ký HPLC/GC-MS',
     labType: 'chem',
     laboCode: 'PTTP',
-    categories: ['temp_rh', 'chem_comfort'],
+    categories: ['temp_rh'],
     tempRhZone: 'chem_balance_instrument',
-    chemPressureZone: 'positive_balance_room',
   },
   {
     id: 'hh-testing-main',
@@ -92,9 +98,8 @@ export const LAB_AREAS: LabAreaConfig[] = [
     name: 'Phòng Thử nghiệm Hóa lý & Chuẩn bị mẫu',
     labType: 'chem',
     laboCode: 'HCCĐ',
-    categories: ['temp_rh', 'chem_comfort'],
+    categories: ['temp_rh'],
     tempRhZone: 'chem_testing',
-    chemPressureZone: 'negative_chem_lab',
   },
   {
     id: 'hh-chem-store',
@@ -105,15 +110,13 @@ export const LAB_AREAS: LabAreaConfig[] = [
     categories: ['temp_rh'],
     tempRhZone: 'chem_storage',
   },
-  {
-    id: 'hh-fumehood-1',
-    code: 'FH-VO-CO-01',
-    name: 'Tủ hút khí độc Hóa vô cơ / Phá mẫu axit (FH-01)',
-    labType: 'chem',
-    laboCode: 'HCCĐ',
-    categories: ['chem_comfort'],
-    chemPressureZone: 'negative_chem_lab',
-  },
+];
+
+export const ACTIVE_MONITORING_CATEGORIES: MonitoringCategory[] = [
+  'temp_rh',
+  'surface_micro',
+  'air_micro',
+  'uv_efficacy',
 ];
 
 export const CATEGORY_LABELS: Record<MonitoringCategory, string> = {
@@ -161,6 +164,62 @@ export function isValidFirestoreId(id: string): boolean {
   return id.length >= 1 && id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(id);
 }
 
+export function getDefaultTempRhLimits(zone: TempRhZoneType): CustomTempRhLimits {
+  switch (zone) {
+    case 'storage_media_chem':
+      return { minTempC: null, maxTempC: 25, minRhPct: null, maxRhPct: 60, maxRhStrict: true };
+    case 'chem_balance_instrument':
+      return { minTempC: 20, maxTempC: 25, minRhPct: 35, maxRhPct: 60, maxRhStrict: false };
+    case 'chem_storage':
+      return { minTempC: 15, maxTempC: 25, minRhPct: null, maxRhPct: 60, maxRhStrict: true };
+    case 'chem_testing':
+    case 'micro_testing':
+    default:
+      return { minTempC: 18, maxTempC: 27, minRhPct: null, maxRhPct: 70, maxRhStrict: false };
+  }
+}
+
+export function getDefaultSurfaceLimits(zone: SurfaceZoneType): CustomSurfaceLimits {
+  if (zone === 'bsc') return { maxTpcCfu: 1, maxMoldCfu: 1, strictLess: true };
+  if (zone === 'processing') return { maxTpcCfu: 5, maxMoldCfu: 5, strictLess: false };
+  return { maxTpcCfu: 10, maxMoldCfu: 10, strictLess: false };
+}
+
+export function getDefaultAirLimits(zone: AirZoneType): CustomAirLimits {
+  if (zone === 'bsc') return { settleMaxTpc: 1, samplerMaxTpc: 1, maxMold: 1, strictLess: true };
+  if (zone === 'processing') return { settleMaxTpc: 5, samplerMaxTpc: 10, maxMold: 5, strictLess: false };
+  return { settleMaxTpc: 15, samplerMaxTpc: 30, maxMold: 5, strictLess: false };
+}
+
+export function formatTempRhLimitsShort(limits: CustomTempRhLimits): string {
+  const tempPart =
+    limits.minTempC !== null && limits.minTempC !== undefined
+      ? `${limits.minTempC}–${limits.maxTempC} °C`
+      : `≤ ${limits.maxTempC} °C`;
+  const rhOp = limits.maxRhStrict ? '<' : '≤';
+  const rhPart =
+    limits.minRhPct !== null && limits.minRhPct !== undefined
+      ? `${limits.minRhPct}–${limits.maxRhPct}% RH`
+      : `${rhOp} ${limits.maxRhPct}% RH`;
+  return `${tempPart} · ${rhPart}`;
+}
+
+export function formatSurfaceLimitsShort(limits: CustomSurfaceLimits): string {
+  const op = limits.strictLess ? '<' : '≤';
+  if (limits.maxTpcCfu === limits.maxMoldCfu) {
+    return `${op} ${limits.maxTpcCfu} CFU/cm²`;
+  }
+  return `TPC ${op} ${limits.maxTpcCfu} · Nấm ${op} ${limits.maxMoldCfu} CFU/cm²`;
+}
+
+export function formatAirLimitsShort(limits: CustomAirLimits): string {
+  const op = limits.strictLess ? '<' : '≤';
+  if (limits.settleMaxTpc === limits.samplerMaxTpc && limits.settleMaxTpc === limits.maxMold) {
+    return `${op} ${limits.settleMaxTpc} CFU`;
+  }
+  return `${op} ${limits.settleMaxTpc} lắng / ${op} ${limits.samplerMaxTpc} m³ · Nấm ${op} ${limits.maxMold}`;
+}
+
 /**
  * 4.1. NHIỆT ĐỘ & ĐỘ ẨM (HDVS 001 - LBH: 08 & ISO 17025/GLP Hóa)
  */
@@ -168,10 +227,57 @@ export function evaluateTempRh(input: TempRhInput): EvaluationResult {
   const violations: string[] = [];
   const recommendedActions: string[] = [];
   let thresholdText = '';
-  let formCode = input.labType === 'micro' ? 'BM-VS-001/0' : 'BM-HH-001/0';
+  const formCode = 'BMCL 05/23';
   let severity: 'high' | 'critical' = 'high';
 
-  switch (input.zoneType) {
+  if (input.customLimits) {
+    const lim = input.customLimits;
+    const tempRangeText =
+      lim.minTempC !== null && lim.minTempC !== undefined
+        ? `${lim.minTempC.toFixed(1).replace('.', ',')}–${lim.maxTempC.toFixed(1).replace('.', ',')} °C`
+        : `≤ ${lim.maxTempC.toFixed(1).replace('.', ',')} °C`;
+    const rhOp = lim.maxRhStrict ? '<' : '≤';
+    const rhRangeText =
+      lim.minRhPct !== null && lim.minRhPct !== undefined
+        ? `Độ ẩm ${lim.minRhPct.toFixed(1).replace('.', ',')}–${lim.maxRhPct.toFixed(1).replace('.', ',')} %RH`
+        : `Độ ẩm ${rhOp} ${lim.maxRhPct.toFixed(1).replace('.', ',')} %RH`;
+    thresholdText = `${tempRangeText}; ${rhRangeText}`;
+
+    const belowMinT =
+      lim.minTempC !== null && lim.minTempC !== undefined && input.temperatureC < lim.minTempC;
+    const aboveMaxT = input.temperatureC > lim.maxTempC;
+    if (belowMinT || aboveMaxT) {
+      violations.push(
+        `Nhiệt độ ${input.temperatureC.toFixed(1)} °C ngoài ngưỡng ${
+          lim.minTempC !== null && lim.minTempC !== undefined
+            ? `${lim.minTempC}–${lim.maxTempC} °C`
+            : `≤ ${lim.maxTempC} °C`
+        }`
+      );
+    }
+
+    const belowMinRh =
+      lim.minRhPct !== null && lim.minRhPct !== undefined && input.humidityPct < lim.minRhPct;
+    const aboveMaxRh = lim.maxRhStrict
+      ? input.humidityPct >= lim.maxRhPct
+      : input.humidityPct > lim.maxRhPct;
+    if (belowMinRh || aboveMaxRh) {
+      violations.push(
+        `Độ ẩm ${input.humidityPct.toFixed(1)} %RH ngoài ngưỡng ${
+          lim.minRhPct !== null && lim.minRhPct !== undefined
+            ? `${lim.minRhPct}–${lim.maxRhPct}%`
+            : `${rhOp} ${lim.maxRhPct}%`
+        }`
+      );
+      if (lim.maxRhStrict) severity = 'critical';
+    }
+
+    if (violations.length > 0) {
+      recommendedActions.push(
+        'Kiểm tra và điều chỉnh hệ thống điều hòa / hút ẩm về đúng ngưỡng quy định, theo dõi lại sau 30 phút và đánh giá ảnh hưởng phép thử'
+      );
+    }
+  } else switch (input.zoneType) {
     case 'micro_testing': {
       thresholdText = '18,0–27,0 °C; Độ ẩm ≤ 70,0 %RH';
       if (input.temperatureC < 18 || input.temperatureC > 27) {
@@ -282,6 +388,48 @@ export function evaluateTempRh(input: TempRhInput): EvaluationResult {
 }
 
 /**
+ * NHIỆT ĐỘ THIẾT BỊ (Tủ mát, tủ đông, tủ ấm, tủ sấy · Biểu mẫu BMCL 05/23)
+ */
+export function evaluateEquipmentTemp(input: EquipmentTempInput): EvaluationResult {
+  const violations: string[] = [];
+  const recommendedActions: string[] = [];
+  const minT = Math.min(input.minTempC, input.maxTempC);
+  const maxT = Math.max(input.minTempC, input.maxTempC);
+  const thresholdText = `${minT.toFixed(1).replace('.', ',')}–${maxT.toFixed(1).replace('.', ',')} °C`;
+  const eqCode = sanitizeString(input.equipmentCode || 'TB-01', 40);
+
+  if (input.temperatureC < minT || input.temperatureC > maxT) {
+    violations.push(
+      `Nhiệt độ thiết bị ${eqCode} (${input.temperatureC.toFixed(1)} °C) ngoài ngưỡng quy định ${thresholdText}`
+    );
+    recommendedActions.push(
+      'Kiểm tra bộ điều nhiệt/cảm biến thiết bị, chuyển mẫu/môi trường sang thiết bị dự phòng nếu cần và đánh giá ảnh hưởng kết quả thử nghiệm'
+    );
+  }
+
+  const status = violations.length === 0 ? 'pass' : 'fail';
+  const shiftLabel = input.shift === 'morning' ? 'Ca sáng' : 'Ca chiều';
+
+  return {
+    status,
+    formCode: 'BMCL 05/23',
+    summaryText: `Nhiệt độ thiết bị ${eqCode}: ${input.temperatureC.toFixed(1)} °C (${shiftLabel})`,
+    thresholdText,
+    violationDetails: violations.join('; '),
+    recommendedActions,
+    severity: 'high',
+    computedMetrics: {
+      mode: 'equipment_temp',
+      temperatureC: Number(input.temperatureC.toFixed(2)),
+      minTempC: Number(minT.toFixed(2)),
+      maxTempC: Number(maxT.toFixed(2)),
+      shift: input.shift,
+      equipmentCode: eqCode,
+    },
+  };
+}
+
+/**
  * 4.2. VI SINH BỀ MẶT (HDVS 001 - LBH: 08 · Biểu mẫu BHVS 001/1 - LBH: 08)
  */
 export function evaluateSurfaceMicro(input: SurfaceMicroInput): EvaluationResult {
@@ -291,7 +439,38 @@ export function evaluateSurfaceMicro(input: SurfaceMicroInput): EvaluationResult
 
   const totalCfu = Math.max(input.tpcCfuPerCm2, input.yeastMoldCfuPerCm2);
 
-  if (input.zoneType === 'bsc') {
+  if (input.customLimits) {
+    const lim = input.customLimits;
+    const op = lim.strictLess ? '<' : '≤';
+    const zoneLabel =
+      input.zoneType === 'bsc'
+        ? 'Tủ ATSH'
+        : input.zoneType === 'processing'
+          ? 'Xử lý/cân/cấy'
+          : 'Khu vực khác';
+    thresholdText =
+      lim.maxTpcCfu === lim.maxMoldCfu
+        ? `${zoneLabel}: ${op} ${lim.maxTpcCfu} CFU/cm²; VSV gây bệnh/DNA: Không có`
+        : `${zoneLabel}: TPC ${op} ${lim.maxTpcCfu}, Nấm ${op} ${lim.maxMoldCfu} CFU/cm²; VSV gây bệnh/DNA: Không có`;
+    const tpcFail = lim.strictLess
+      ? input.tpcCfuPerCm2 >= lim.maxTpcCfu
+      : input.tpcCfuPerCm2 > lim.maxTpcCfu;
+    const moldFail = lim.strictLess
+      ? input.yeastMoldCfuPerCm2 >= lim.maxMoldCfu
+      : input.yeastMoldCfuPerCm2 > lim.maxMoldCfu;
+    if (tpcFail) {
+      violations.push(
+        `TPC bề mặt ${input.tpcCfuPerCm2} CFU/cm² vượt ngưỡng ${op} ${lim.maxTpcCfu} CFU/cm²`
+      );
+      if (lim.strictLess) severity = 'critical';
+    }
+    if (moldFail) {
+      violations.push(
+        `Nấm men-mốc ${input.yeastMoldCfuPerCm2} CFU/cm² vượt ngưỡng ${op} ${lim.maxMoldCfu} CFU/cm²`
+      );
+      if (lim.strictLess) severity = 'critical';
+    }
+  } else if (input.zoneType === 'bsc') {
     thresholdText = 'Tủ ATSH: < 1 CFU/cm²; VSV gây bệnh/DNA: Không có';
     if (input.tpcCfuPerCm2 >= 1) {
       violations.push(`TPC bề mặt ${input.tpcCfuPerCm2} CFU/cm² (yêu cầu < 1 CFU/cm²)`);
@@ -383,7 +562,33 @@ export function evaluateAirMicro(input: AirMicroInput): EvaluationResult {
         : 'CFU/15p'
       : 'CFU/m³';
 
-    if (input.zoneType === 'bsc') {
+    if (input.customLimits) {
+      const lim = input.customLimits;
+      const op = lim.strictLess ? '<' : '≤';
+      const tpcLimit = isSettle ? lim.settleMaxTpc : lim.samplerMaxTpc;
+      const moldLimit = lim.maxMold;
+      const zoneLabel =
+        input.zoneType === 'bsc'
+          ? 'Tủ ATSH'
+          : input.zoneType === 'processing'
+            ? 'Xử lý/cấy/ly trích'
+            : 'Khu vực khác';
+      thresholdText = `Mẫu trắng: 0 · ${zoneLabel}: ${op} ${tpcLimit} ${unit} (Nấm ${op} ${moldLimit})`;
+      const tpcFail = lim.strictLess ? input.tpcCount >= tpcLimit : input.tpcCount > tpcLimit;
+      const moldFail = lim.strictLess
+        ? input.yeastMoldCount >= moldLimit
+        : input.yeastMoldCount > moldLimit;
+      if (tpcFail) {
+        violations.push(`TPC không khí = ${input.tpcCount} ${unit} vượt ngưỡng ${op} ${tpcLimit}`);
+        if (lim.strictLess) severity = 'critical';
+      }
+      if (moldFail) {
+        violations.push(
+          `Nấm men-mốc không khí = ${input.yeastMoldCount} ${unit} vượt ngưỡng ${op} ${moldLimit}`
+        );
+        if (lim.strictLess) severity = 'critical';
+      }
+    } else if (input.zoneType === 'bsc') {
       thresholdText = isSettle
         ? 'Mẫu trắng: 0 · Tủ ATSH: < 1 CFU/30p'
         : 'Mẫu trắng: 0 · Tủ ATSH: < 1 CFU/m³';

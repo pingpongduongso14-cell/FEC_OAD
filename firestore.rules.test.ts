@@ -42,4 +42,6 @@ test('Dirty Dozen security invariants are structurally enforced in firestore.rul
   assert.match(rulesContent, /incoming\(\)\.ownerId == existing\(\)\.ownerId/);
   // 11 & 12: No blanket isSignedIn() list rules
   assert.doesNotMatch(rulesContent, /allow list:\s*if isSignedIn\(\);/);
+  // Catalog items allow standard thresholds alongside areas, equipment, and personnel
+  assert.match(rulesContent, /data\.itemType in \['area', 'equipment', 'personnel', 'standard'/);
 });

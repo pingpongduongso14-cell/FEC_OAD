@@ -129,31 +129,6 @@ const SOP_BRANCHES: SopBranch[] = [
     ],
     formRef: 'Biểu mẫu: BHVS 001/3 - LBH: 00',
   },
-  {
-    id: 'chem_comfort',
-    code: '6',
-    domain: 'Hóa học (ISO 17025/GLP)',
-    title: 'Tiện nghi & Tủ hút Hóa',
-    step1: [
-      'Theo dõi hàng ngày / trước khi thao tác hóa chất độc hại và phân tích sắc ký.',
-      'Áp dụng: Tủ hút khí độc, Phòng cân/HPLC, Phòng thử nghiệm Hóa lý.',
-    ],
-    step2: [
-      'Đo tốc độ dòng khí mặt tủ hút bằng máy đo vận tốc gió hiệu chuẩn.',
-      'Kiểm tra đồng hồ chênh áp phòng, độ rọi bàn thao tác và độ dẫn nước siêu sạch.',
-    ],
-    step3: [
-      'Tốc độ gió tủ hút (Face velocity): 0,40–0,60 m/s.',
-      'Chênh áp: Phòng Hóa âm (-15 đến -5 Pa); Phòng cân/HPLC dương (+5 đến +15 Pa).',
-      'Độ rọi ánh sáng: ≥ 500 lux · Nước loại I: ≤ 0,100 µS/cm.',
-    ],
-    passAction: 'Lưu hồ sơ: Phiếu kiểm soát tiện nghi & an toàn phòng Hóa BHHH 001/1.',
-    failAction: [
-      'Tạm ngưng thao tác hóa chất bay hơi, chỉnh cửa kính (sash) và kiểm tra quạt hút / lọc.',
-      'Kiểm tra lõi lọc nước siêu sạch, cân bằng HVAC & thực hiện tái kiểm chứng.',
-    ],
-    formRef: 'Biểu mẫu: BHHH 001/1 - LBH: 02',
-  },
 ];
 
 export function SopFlowchartView({ onQuickLog }: SopFlowchartViewProps) {

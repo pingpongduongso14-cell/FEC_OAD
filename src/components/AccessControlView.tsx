@@ -18,6 +18,7 @@ import {
   resolveEffectivePermissions,
   validateAccessPolicyDraft,
 } from '../domain/governanceData';
+import { resolvePersonnelLabScopes } from '../domain/catalogData';
 import {
   AccessPolicy,
   AccessRole,
@@ -97,21 +98,20 @@ export function AccessControlView({
     if (!found) return;
     setDisplayName(found.fullName);
     setPersonnelCode(found.code);
-    if (found.role === 'qa_manager') {
+    const scopeLabos = resolvePersonnelLabScopes(found);
+
+    if (found.role === 'qa_manager' || found.role === 'deputy_head') {
       setRole('qa_manager');
-      setAllowedLabos(ALL_LABO_CODES);
-    } else if (found.role === 'lab_manager') {
+      setAllowedLabos(scopeLabos);
+    } else if (found.role === 'lab_manager' || found.role === 'head_of_dept') {
       setRole('lab_manager');
-      setAllowedLabos(ALL_LABO_CODES);
+      setAllowedLabos(scopeLabos);
+    } else if (found.role === 'labo_head') {
+      setRole('lab_manager');
+      setAllowedLabos(scopeLabos);
     } else {
       setRole('analyst');
-      setAllowedLabos(
-        found.labScope === 'micro'
-          ? ['VSCĐ', 'SHPT']
-          : found.labScope === 'chem'
-          ? ['HCCĐ', 'PTTP']
-          : ALL_LABO_CODES
-      );
+      setAllowedLabos(scopeLabos);
     }
   };
 

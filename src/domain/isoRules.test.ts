@@ -5,6 +5,7 @@ import {
   computeComplianceSummary,
   evaluateAirMicro,
   evaluateChemComfort,
+  evaluateEquipmentTemp,
   evaluateSurfaceMicro,
   evaluateTempRh,
   evaluateUvEfficacy,
@@ -223,4 +224,45 @@ test('CAPA builder, compliance summary, and UTF-8 BOM CSV export work accurately
   assert.ok(csv.startsWith('\uFEFF'));
   assert.match(csv, /BHVS 001\/1/);
   assert.match(csv, /BM-HH-001\/0/);
+});
+
+test('Temp/RH and Equipment Temp use BMCL 05/23 and evaluateEquipmentTemp validates min/max range', () => {
+  const roomPass = evaluateTempRh({
+    areaId: 'vs-testing-1',
+    areaName: 'PTN Vi sinh',
+    labType: 'micro',
+    zoneType: 'micro_testing',
+    temperatureC: 23.0,
+    humidityPct: 58.0,
+    shift: 'morning',
+    equipmentCode: 'TH-01',
+  });
+  assert.equal(roomPass.formCode, 'BMCL 05/23');
+
+  const eqPass = evaluateEquipmentTemp({
+    areaId: 'vs-testing-1',
+    areaName: 'PTN Vi sinh',
+    equipmentCode: 'TM-VS-01',
+    temperatureC: 5.0,
+    minTempC: 2.0,
+    maxTempC: 8.0,
+    shift: 'morning',
+  });
+  assert.equal(eqPass.status, 'pass');
+  assert.equal(eqPass.formCode, 'BMCL 05/23');
+  assert.equal(eqPass.computedMetrics.mode, 'equipment_temp');
+
+  const eqFail = evaluateEquipmentTemp({
+    areaId: 'vs-testing-1',
+    areaName: 'PTN Vi sinh',
+    equipmentCode: 'TM-VS-01',
+    temperatureC: 9.5,
+    minTempC: 2.0,
+    maxTempC: 8.0,
+    shift: 'afternoon',
+  });
+  assert.equal(eqFail.status, 'fail');
+  assert.equal(eqFail.formCode, 'BMCL 05/23');
+  assert.ok(eqFail.violationDetails.includes('9.5 °C'));
+  assert.ok(eqFail.recommendedActions.length > 0);
 });

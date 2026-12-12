@@ -68,12 +68,12 @@ export interface ExistingFecDataset {
 export type SheetsSyncMergeMode = 'merge' | 'replace';
 
 export const MODULE_LABELS: Record<FecSheetModuleKey, string> = {
-  logs: 'Sổ quan trắc (Quan_Trac)',
+  logs: 'Sổ quan trắc (Quan trắc)',
   capas: 'Phiếu cảnh báo & CAPA (CAPA)',
-  areas: 'Danh mục Khu vực & 4 Labo (Khu_Vuc)',
-  equipment: 'Danh mục Thiết bị đo (Thiet_Bi)',
-  personnel: 'Danh mục Nhân sự PTN (Nhan_Su)',
-  accessPolicies: 'Phân quyền đăng nhập (Phan_Quyen)',
+  areas: 'Danh mục Khu vực & 4 Labo (Khu vực)',
+  equipment: 'Danh mục Thiết bị đo (Thiết bị)',
+  personnel: 'Danh mục Nhân sự PTN (Nhân sự)',
+  accessPolicies: 'Phân quyền đăng nhập (Phân quyền)',
 };
 
 function normKey(value: string): string {
@@ -194,11 +194,16 @@ function parseEquipmentKind(raw: string, name: string): EquipmentKind {
 
 function parsePersonnelRole(raw: string): PersonnelRole {
   const n = normKey(raw);
-  if (n.includes('qa') || n.includes('chat luong')) return 'qa_manager';
-  if (n.includes('truong phong') || n.includes('lab manager') || n.includes('quan ly')) {
-    return 'lab_manager';
+  if (n.includes('pho truong phong') || n.includes('pho phong') || n.includes('deputy') || n.includes('qa') || n.includes('chat luong')) {
+    return 'deputy_head';
   }
-  return 'analyst';
+  if (n.includes('truong labo') || n.includes('labo head')) {
+    return 'labo_head';
+  }
+  if (n.includes('truong phong') || n.includes('lab manager') || n.includes('head of dept') || n.includes('quan ly')) {
+    return 'head_of_dept';
+  }
+  return 'staff';
 }
 
 function parseAccessRole(raw: string): AccessRole {
@@ -492,8 +497,14 @@ function parsePersonnelTab(
   const codeIdx = findColumnIndex(grid.headers, ['Mã nhân sự', 'Ma nhan su', 'code']);
   const nameIdx = findColumnIndex(grid.headers, ['Họ và tên', 'Ho va ten', 'Họ tên', 'fullName']);
   const roleIdx = findColumnIndex(grid.headers, ['Vai trò', 'Vai tro', 'role']);
-  const scopeIdx = findColumnIndex(grid.headers, ['Phạm vi PTN', 'Phạm vi', 'labScope']);
-  const qualIdx = findColumnIndex(grid.headers, ['Năng lực / Chứng chỉ', 'Chứng chỉ', 'qualification']);
+  const scopeIdx = findColumnIndex(grid.headers, ['Phạm vi', 'Phạm vi PTN', 'labScope']);
+  const qualIdx = findColumnIndex(grid.headers, [
+    'Trách nhiệm',
+    'Trach nhiem',
+    'Năng lực / Chứng chỉ',
+    'Chứng chỉ',
+    'qualification',
+  ]);
   const statusIdx = findColumnIndex(grid.headers, ['Trạng thái', 'active']);
 
   const existingByCode = new Map(existingPersonnel.map((p) => [normKey(p.code), p]));
@@ -515,14 +526,38 @@ function parsePersonnelTab(
       (fullName ? existingByName.get(normKey(fullName)) : undefined);
 
     const rawScope = normKey(getCell(row, scopeIdx));
-    let labScope: 'all' | LabType = existing?.labScope || 'all';
+    let labScope: LabPersonnelItem['labScope'] = existing?.labScope || 'VSCĐ';
+    let labScopes: LaboCode[] | undefined = existing?.labScopes;
     if (rawScope) {
-      if (rawScope.includes('ca hai') || rawScope.includes('all') || (rawScope.includes('sinh') && rawScope.includes('hoa'))) {
+      const matchedLabos: LaboCode[] = [];
+      const compact = rawScope.replace(/\s+/g, '');
+      if (compact.includes('vscd')) matchedLabos.push('VSCĐ');
+      if (compact.includes('shpt')) matchedLabos.push('SHPT');
+      if (compact.includes('hccd')) matchedLabos.push('HCCĐ');
+      if (compact.includes('pttp')) matchedLabos.push('PTTP');
+
+      if (matchedLabos.length > 0) {
+        labScopes = matchedLabos;
+        if (matchedLabos.length === 1) {
+          labScope = matchedLabos[0];
+        } else if (matchedLabos.length === 4) {
+          labScope = 'all';
+        } else if (matchedLabos.every((c) => c === 'VSCĐ' || c === 'SHPT')) {
+          labScope = 'micro';
+        } else if (matchedLabos.every((c) => c === 'HCCĐ' || c === 'PTTP')) {
+          labScope = 'chem';
+        } else {
+          labScope = 'all';
+        }
+      } else if (rawScope.includes('ca hai') || rawScope.includes('tat ca') || rawScope.includes('all') || (rawScope.includes('sinh') && rawScope.includes('hoa'))) {
         labScope = 'all';
+        labScopes = ['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'];
       } else if (rawScope.includes('hoa') || rawScope.includes('chem')) {
         labScope = 'chem';
+        labScopes = ['HCCĐ', 'PTTP'];
       } else if (rawScope.includes('sinh') || rawScope.includes('micro')) {
         labScope = 'micro';
+        labScopes = ['VSCĐ', 'SHPT'];
       }
     }
 
@@ -533,8 +568,9 @@ function parsePersonnelTab(
       id: existing?.id || makeSafeId('per', `per-${finalCode.toLowerCase()}`, idx),
       code: finalCode,
       fullName: finalName,
-      role: getCell(row, roleIdx) ? parsePersonnelRole(getCell(row, roleIdx)) : existing?.role || 'analyst',
+      role: getCell(row, roleIdx) ? parsePersonnelRole(getCell(row, roleIdx)) : existing?.role || 'staff',
       labScope,
+      ...(labScopes && labScopes.length > 0 ? { labScopes } : {}),
       qualification: sanitizeString(getCell(row, qualIdx) || existing?.qualification || '', 200),
       active: parseActiveFlag(getCell(row, statusIdx)),
     });
@@ -888,7 +924,7 @@ export function parseSpreadsheetToFecData(
 
   if (matchedTabs.length === 0) {
     warnings.push(
-      'Không tìm thấy trang tính nào khớp cấu trúc FEC (Quan_Trac, CAPA, Khu_Vuc, Thiet_Bi, Nhan_Su hoặc tiêu đề cột tương ứng). Bạn có thể nhấn "Đồng bộ FEC lên Sheets" trước để tạo 5 trang tính mẫu.'
+      'Không tìm thấy trang tính nào khớp cấu trúc FEC (Quan trắc, CAPA, Khu vực, Thiết bị, Nhân sự hoặc tiêu đề cột tương ứng). Bạn có thể nhấn "Đồng bộ FEC lên Sheets" trước để tạo 5 trang tính mẫu.'
     );
   }
 

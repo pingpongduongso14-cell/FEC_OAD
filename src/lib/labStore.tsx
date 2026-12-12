@@ -41,6 +41,7 @@ import {
 import {
   DEFAULT_EQUIPMENT_CATALOG,
   DEFAULT_PERSONNEL_CATALOG,
+  ISO_STANDARDS_CATALOG,
 } from '../domain/catalogData';
 import {
   ALL_LABO_CODES,
@@ -75,6 +76,7 @@ import {
   AccessPolicy,
   AccessRole,
   CapaTicket,
+  CatalogStandardItem,
   EffectivePermissions,
   EvaluationResult,
   FecBackupBundle,
@@ -102,6 +104,7 @@ interface LocalStateSnapshot {
   areas: LabAreaConfig[];
   equipment: LabEquipmentItem[];
   personnel: LabPersonnelItem[];
+  standards: CatalogStandardItem[];
   accessPolicies: AccessPolicy[];
   publishRecords: PublishRecord[];
   sheetsConfig: SheetsLinkConfig | null;
@@ -109,14 +112,17 @@ interface LocalStateSnapshot {
 
 function normalizeAreas(rawAreas: LabAreaConfig[]): LabAreaConfig[] {
   const defaultById = new Map(LAB_AREAS.map((a) => [a.id, a]));
-  return rawAreas.map((area) => {
-    if (area.laboCode) return area;
-    const fallback = defaultById.get(area.id);
-    return {
-      ...area,
-      laboCode: fallback?.laboCode || (area.labType === 'micro' ? 'VSCĐ' : 'HCCĐ'),
-    };
-  });
+  return rawAreas
+    .filter((area) => area.id !== 'hh-fumehood-1')
+    .map((area) => {
+      const fallback = defaultById.get(area.id);
+      const filteredCategories = area.categories.filter((c) => c !== 'chem_comfort');
+      return {
+        ...area,
+        laboCode: area.laboCode || fallback?.laboCode || (area.labType === 'micro' ? 'VSCĐ' : 'HCCĐ'),
+        categories: filteredCategories.length > 0 ? filteredCategories : ['temp_rh'],
+      };
+    });
 }
 
 function loadLocalState(): LocalStateSnapshot {
@@ -132,6 +138,7 @@ function loadLocalState(): LocalStateSnapshot {
         areas: LAB_AREAS,
         equipment: DEFAULT_EQUIPMENT_CATALOG,
         personnel: DEFAULT_PERSONNEL_CATALOG,
+        standards: ISO_STANDARDS_CATALOG,
         accessPolicies: DEFAULT_ACCESS_POLICIES,
         publishRecords: DEFAULT_PUBLISH_RECORDS,
         sheetsConfig: null,
@@ -173,6 +180,10 @@ function loadLocalState(): LocalStateSnapshot {
         Array.isArray(parsed.personnel) && parsed.personnel.length > 0
           ? parsed.personnel
           : DEFAULT_PERSONNEL_CATALOG,
+      standards:
+        Array.isArray(parsed.standards) && parsed.standards.length > 0
+          ? parsed.standards
+          : ISO_STANDARDS_CATALOG,
       accessPolicies:
         Array.isArray(parsed.accessPolicies) && parsed.accessPolicies.length > 0
           ? parsed.accessPolicies
@@ -194,6 +205,7 @@ function loadLocalState(): LocalStateSnapshot {
       areas: LAB_AREAS,
       equipment: DEFAULT_EQUIPMENT_CATALOG,
       personnel: DEFAULT_PERSONNEL_CATALOG,
+      standards: ISO_STANDARDS_CATALOG,
       accessPolicies: DEFAULT_ACCESS_POLICIES,
       publishRecords: DEFAULT_PUBLISH_RECORDS,
       sheetsConfig: null,
@@ -239,6 +251,7 @@ interface LabStoreContextValue {
   areas: LabAreaConfig[];
   equipment: LabEquipmentItem[];
   personnel: LabPersonnelItem[];
+  standards: CatalogStandardItem[];
   accessPolicies: AccessPolicy[];
   publishRecords: PublishRecord[];
   sheetsConfig: SheetsLinkConfig | null;
@@ -283,6 +296,9 @@ interface LabStoreContextValue {
   deleteEquipment: (itemId: string) => Promise<void>;
   upsertPersonnel: (person: LabPersonnelItem) => Promise<void>;
   deletePersonnel: (personId: string) => Promise<void>;
+  upsertStandard: (standard: CatalogStandardItem) => Promise<void>;
+  deleteStandard: (standardId: string) => Promise<void>;
+  resetStandardsToDefault: () => Promise<void>;
   upsertAccessPolicy: (policy: AccessPolicy) => Promise<void>;
   deleteAccessPolicy: (policyId: string) => Promise<void>;
   addPublishRecord: (record: Omit<PublishRecord, 'id' | 'publishedAtIso'>) => Promise<PublishRecord>;
@@ -319,6 +335,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
   const [areas, setAreas] = useState<LabAreaConfig[]>(initialLocal.areas);
   const [equipment, setEquipment] = useState<LabEquipmentItem[]>(initialLocal.equipment);
   const [personnel, setPersonnel] = useState<LabPersonnelItem[]>(initialLocal.personnel);
+  const [standards, setStandards] = useState<CatalogStandardItem[]>(initialLocal.standards);
   const [accessPolicies, setAccessPolicies] = useState<AccessPolicy[]>(
     initialLocal.accessPolicies
   );
@@ -450,6 +467,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         setAreas(local.areas);
         setEquipment(local.equipment);
         setPersonnel(local.personnel);
+        setStandards(local.standards);
         setAccessPolicies(local.accessPolicies);
         setPublishRecords(local.publishRecords);
         setSheetsConfig(local.sheetsConfig);
@@ -600,6 +618,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         const customAreas: LabAreaConfig[] = [];
         const customEquipment: LabEquipmentItem[] = [];
         const customPersonnel: LabPersonnelItem[] = [];
+        const customStandards: CatalogStandardItem[] = [];
         const customPublishes: PublishRecord[] = [];
         let loadedSheetsConfig: SheetsLinkConfig | null = null;
 
@@ -622,10 +641,25 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
               categories: Array.isArray(payload.categories)
                 ? (payload.categories as LabAreaConfig['categories'])
                 : ['temp_rh'],
+              ...(typeof payload.monitorTemperature === 'boolean'
+                ? { monitorTemperature: payload.monitorTemperature }
+                : {}),
+              ...(typeof payload.monitorHumidity === 'boolean'
+                ? { monitorHumidity: payload.monitorHumidity }
+                : {}),
               tempRhZone: payload.tempRhZone as LabAreaConfig['tempRhZone'],
               surfaceZone: payload.surfaceZone as LabAreaConfig['surfaceZone'],
               airZone: payload.airZone as LabAreaConfig['airZone'],
               chemPressureZone: payload.chemPressureZone as LabAreaConfig['chemPressureZone'],
+              ...(payload.customTempRh
+                ? { customTempRh: payload.customTempRh as LabAreaConfig['customTempRh'] }
+                : {}),
+              ...(payload.customSurface
+                ? { customSurface: payload.customSurface as LabAreaConfig['customSurface'] }
+                : {}),
+              ...(payload.customAir
+                ? { customAir: payload.customAir as LabAreaConfig['customAir'] }
+                : {}),
             });
           } else if (data.itemType === 'equipment') {
             customEquipment.push({
@@ -643,14 +677,35 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
               notes: String(payload.notes || ''),
             });
           } else if (data.itemType === 'personnel') {
+            const rawScopes = Array.isArray(payload.labScopes)
+              ? (payload.labScopes as LabPersonnelItem['labScopes'])
+              : undefined;
             customPersonnel.push({
               id: d.id,
               code: String(data.code || ''),
               fullName: String(data.label || ''),
-              role: (payload.role as LabPersonnelItem['role']) || 'analyst',
-              labScope: (payload.labScope as LabPersonnelItem['labScope']) || 'all',
+              role: (payload.role as LabPersonnelItem['role']) || 'staff',
+              labScope: (payload.labScope as LabPersonnelItem['labScope']) || 'VSCĐ',
+              ...(rawScopes && rawScopes.length > 0 ? { labScopes: rawScopes } : {}),
               qualification: String(payload.qualification || ''),
               active: payload.active !== false,
+            });
+          } else if (data.itemType === 'standard') {
+            customStandards.push({
+              id: d.id,
+              labType: payload.labType === 'chem' ? 'chem' : 'micro',
+              ...(typeof payload.laboCode === 'string' &&
+              ALL_LABO_CODES.includes(payload.laboCode as LaboCode)
+                ? { laboCode: payload.laboCode as LaboCode }
+                : {}),
+              category: (payload.category as MonitoringCategory) || 'temp_rh',
+              formCode: String(payload.formCode || data.code || ''),
+              sopRef: String(payload.sopRef || ''),
+              parameterName: String(payload.parameterName || data.label || ''),
+              zoneScope: String(payload.zoneScope || ''),
+              acceptanceCriteria: String(payload.acceptanceCriteria || ''),
+              frequency: String(payload.frequency || ''),
+              exceedanceAction: String(payload.exceedanceAction || ''),
             });
           } else if (data.itemType === 'publish_record') {
             customPublishes.push({
@@ -699,6 +754,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         const mergedAreas = normalizeAreas(mergeById(LAB_AREAS, customAreas));
         const mergedEquipment = mergeById(DEFAULT_EQUIPMENT_CATALOG, customEquipment);
         const mergedPersonnel = mergeById(DEFAULT_PERSONNEL_CATALOG, customPersonnel);
+        const mergedStandards = mergeById(ISO_STANDARDS_CATALOG, customStandards);
         const mergedPublishes = mergeById(DEFAULT_PUBLISH_RECORDS, customPublishes).sort((a, b) =>
           b.publishedAtIso.localeCompare(a.publishedAtIso)
         );
@@ -738,6 +794,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         setAreas(mergedAreas);
         setEquipment(mergedEquipment);
         setPersonnel(mergedPersonnel);
+        setStandards(mergedStandards);
         setPublishRecords(mergedPublishes);
         setAccessPolicies(mergedPolicies);
         if (loadedSheetsConfig) {
@@ -755,6 +812,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           setAreas(local.areas);
           setEquipment(local.equipment);
           setPersonnel(local.personnel);
+          setStandards(local.standards);
           setAccessPolicies(local.accessPolicies);
           setPublishRecords(local.publishRecords);
           setSheetsConfig(local.sheetsConfig);
@@ -785,6 +843,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         areas,
         equipment,
         personnel,
+        standards,
         accessPolicies,
         publishRecords,
         sheetsConfig,
@@ -801,6 +860,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     areas,
     equipment,
     personnel,
+    standards,
     accessPolicies,
     publishRecords,
     sheetsConfig,
@@ -1399,10 +1459,15 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       categories: area.categories,
     };
     if (area.laboCode) payload.laboCode = area.laboCode;
+    if (area.monitorTemperature !== undefined) payload.monitorTemperature = area.monitorTemperature;
+    if (area.monitorHumidity !== undefined) payload.monitorHumidity = area.monitorHumidity;
     if (area.tempRhZone) payload.tempRhZone = area.tempRhZone;
     if (area.surfaceZone) payload.surfaceZone = area.surfaceZone;
     if (area.airZone) payload.airZone = area.airZone;
     if (area.chemPressureZone) payload.chemPressureZone = area.chemPressureZone;
+    if (area.customTempRh) payload.customTempRh = area.customTempRh;
+    if (area.customSurface) payload.customSurface = area.customSurface;
+    if (area.customAir) payload.customAir = area.customAir;
 
     if (isCloudMode && user) {
       await upsertCatalogDoc(area.id, 'area', area.code, area.name, payload);
@@ -1467,6 +1532,9 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     const payload: Record<string, unknown> = {
       role: person.role,
       labScope: person.labScope,
+      ...(Array.isArray(person.labScopes) && person.labScopes.length > 0
+        ? { labScopes: person.labScopes }
+        : {}),
       qualification: person.qualification,
       active: person.active,
     };
@@ -1489,6 +1557,66 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       await deleteCatalogDoc(personId);
     }
     setPersonnel((prev) => prev.filter((p) => p.id !== personId));
+  };
+
+  const upsertStandard = async (standard: CatalogStandardItem): Promise<void> => {
+    if (!effectivePermissions.canManageCatalog) {
+      setSyncNotice('Vai trò hiện tại không có quyền điều chỉnh Ngưỡng chuẩn & Biểu mẫu.');
+      throw new Error('Vai trò hiện tại không có quyền điều chỉnh Ngưỡng chuẩn & Biểu mẫu.');
+    }
+    const payload: Record<string, unknown> = {
+      labType: standard.labType,
+      ...(standard.laboCode ? { laboCode: standard.laboCode } : {}),
+      category: standard.category,
+      formCode: standard.formCode,
+      sopRef: standard.sopRef,
+      parameterName: standard.parameterName,
+      zoneScope: standard.zoneScope,
+      acceptanceCriteria: standard.acceptanceCriteria,
+      frequency: standard.frequency,
+      exceedanceAction: standard.exceedanceAction,
+    };
+
+    if (isCloudMode && user) {
+      await upsertCatalogDoc(
+        standard.id,
+        'standard',
+        standard.formCode,
+        standard.parameterName,
+        payload
+      );
+    }
+    setStandards((prev) => {
+      const exists = prev.some((s) => s.id === standard.id);
+      return exists ? prev.map((s) => (s.id === standard.id ? standard : s)) : [standard, ...prev];
+    });
+  };
+
+  const deleteStandard = async (standardId: string): Promise<void> => {
+    if (!effectivePermissions.canManageCatalog) {
+      setSyncNotice('Vai trò hiện tại không có quyền xóa ngưỡng chuẩn khỏi danh mục.');
+      return;
+    }
+    if (isCloudMode && user) {
+      await deleteCatalogDoc(standardId);
+    }
+    setStandards((prev) => prev.filter((s) => s.id !== standardId));
+  };
+
+  const resetStandardsToDefault = async (): Promise<void> => {
+    if (!effectivePermissions.canManageCatalog) {
+      setSyncNotice('Vai trò hiện tại không có quyền khôi phục Ngưỡng chuẩn mặc định.');
+      return;
+    }
+    if (isCloudMode && user) {
+      const standardDocIds = Array.from(cloudRegistryRef.current.catalog.entries())
+        .filter(([, meta]) => meta.itemType === 'standard')
+        .map(([docId]) => docId);
+      for (const docId of standardDocIds) {
+        await deleteCatalogDoc(docId);
+      }
+    }
+    setStandards(ISO_STANDARDS_CATALOG);
   };
 
   const upsertAccessPolicy = async (policy: AccessPolicy): Promise<void> => {
@@ -1777,6 +1905,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     setAreas(LAB_AREAS);
     setEquipment(DEFAULT_EQUIPMENT_CATALOG);
     setPersonnel(DEFAULT_PERSONNEL_CATALOG);
+    setStandards(ISO_STANDARDS_CATALOG);
     setAccessPolicies(DEFAULT_ACCESS_POLICIES);
     setPublishRecords(DEFAULT_PUBLISH_RECORDS);
     setSheetsConfig(null);
@@ -1800,6 +1929,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         areas,
         equipment,
         personnel,
+        standards,
         accessPolicies,
         publishRecords,
         sheetsConfig,
@@ -1822,6 +1952,9 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         deleteEquipment,
         upsertPersonnel,
         deletePersonnel,
+        upsertStandard,
+        deleteStandard,
+        resetStandardsToDefault,
         upsertAccessPolicy,
         deleteAccessPolicy,
         addPublishRecord,

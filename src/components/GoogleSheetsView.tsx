@@ -160,6 +160,7 @@ export function GoogleSheetsView({
   const extractedGid = useMemo(() => extractSpreadsheetGid(urlInput), [urlInput]);
 
   const linkedModuleRows: {
+    moduleKey: 'logs' | 'capas' | 'areas' | 'equipment' | 'personnel';
     sheetName: string;
     label: string;
     count: number;
@@ -167,13 +168,15 @@ export function GoogleSheetsView({
     formRef: string;
   }[] = [
     {
-      sheetName: 'Quan_Trac',
+      moduleKey: 'logs',
+      sheetName: 'Quan trắc',
       label: 'Sổ quan trắc điều kiện tiện nghi',
       count: logs.length,
       targetTab: 'monitoring',
-      formRef: 'BM-VS-001/0 · BHVS 001/1-3 · BHHH 001/1',
+      formRef: 'BM-VS/HH-001/0 · BHVS 001/1-3',
     },
     {
+      moduleKey: 'capas',
       sheetName: 'CAPA',
       label: 'Phiếu cảnh báo & khắc phục vượt ngưỡng',
       count: capas.length,
@@ -181,21 +184,24 @@ export function GoogleSheetsView({
       formRef: 'ISO/IEC 17025 §7.10 & §8.7',
     },
     {
-      sheetName: 'Khu_Vuc',
+      moduleKey: 'areas',
+      sheetName: 'Khu vực',
       label: 'Danh mục Khu vực & 4 Labo (VSCĐ · SHPT · HCCĐ · PTTP)',
       count: areas.length,
       targetTab: 'catalog',
       formRef: 'Master Data Khu vực',
     },
     {
-      sheetName: 'Thiet_Bi',
+      moduleKey: 'equipment',
+      sheetName: 'Thiết bị',
       label: 'Danh mục Thiết bị đo & Hạn hiệu chuẩn',
       count: equipment.length,
       targetTab: 'catalog',
       formRef: 'ISO/IEC 17025 §6.4',
     },
     {
-      sheetName: 'Nhan_Su',
+      moduleKey: 'personnel',
+      sheetName: 'Nhân sự',
       label: 'Danh mục Nhân sự phòng thử nghiệm',
       count: personnel.length,
       targetTab: 'catalog',
@@ -388,7 +394,7 @@ export function GoogleSheetsView({
         sheetsAccessToken
       );
       const nowIso = new Date().toISOString();
-      const firstSheet = meta.sheetNames[0] || 'Quan_Trac';
+      const firstSheet = meta.sheetNames[0] || 'Quan trắc';
       const nextConfig: SheetsLinkConfig = {
         spreadsheetId: meta.spreadsheetId,
         spreadsheetTitle: meta.title,
@@ -435,7 +441,7 @@ export function GoogleSheetsView({
       const activeSheet =
         previewTab && updatedSheets.includes(previewTab)
           ? previewTab
-          : updatedSheets[0] || 'Quan_Trac';
+          : updatedSheets[0] || 'Quan trắc';
       await onUpdateSheetsConfig({
         spreadsheetId: meta.spreadsheetId,
         spreadsheetTitle: meta.title,
@@ -1094,20 +1100,10 @@ export function GoogleSheetsView({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {linkedModuleRows.map((row) => {
-                const modKey =
-                  row.sheetName === 'Quan_Trac'
-                    ? 'logs'
-                    : row.sheetName === 'CAPA'
-                      ? 'capas'
-                      : row.sheetName === 'Khu_Vuc'
-                        ? 'areas'
-                        : row.sheetName === 'Thiet_Bi'
-                          ? 'equipment'
-                          : 'personnel';
-                const matchedTabName = matchedModuleSheets.get(modKey);
+                const matchedTabName = matchedModuleSheets.get(row.moduleKey);
                 return (
-                  <tr key={row.sheetName} className="hover:bg-slate-50">
-                    <td className="py-2.5 pr-3 font-mono font-semibold text-teal-800 whitespace-nowrap">
+                  <tr key={row.moduleKey} className="hover:bg-slate-50">
+                    <td className="py-2.5 pr-3 font-semibold text-teal-800 whitespace-nowrap">
                       <div className="flex items-center gap-2">
                         <span>{row.sheetName}</span>
                         {sheetsConfig && sheetOptions.length > 0 && (
@@ -1166,19 +1162,19 @@ export function GoogleSheetsView({
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
                   Hệ thống sẽ làm mới và ghi đè nội dung 5 trang tính (
-                  <span className="font-mono">Quan_Trac, CAPA, Khu_Vuc, Thiet_Bi, Nhan_Su</span>)
+                  <span className="font-semibold text-slate-800">Quan trắc, CAPA, Khu vực, Thiết bị, Nhân sự</span>)
                   trong bảng tính <strong>{sheetsConfig.spreadsheetTitle}</strong> bằng dữ liệu hiện
                   tại của FEC:
                 </p>
               </div>
             </div>
 
-            <ul className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-md p-3 space-y-1 font-mono">
-              <li>• Quan_Trac: {logs.length} bản ghi</li>
-              <li>• CAPA: {capas.length} phiếu</li>
-              <li>• Khu_Vuc: {areas.length} khu vực</li>
-              <li>• Thiet_Bi: {equipment.length} thiết bị</li>
-              <li>• Nhan_Su: {personnel.length} nhân sự</li>
+            <ul className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-md p-3 space-y-1">
+              <li>• <strong className="text-teal-800">Quan trắc</strong>: {logs.length} bản ghi</li>
+              <li>• <strong className="text-teal-800">CAPA</strong>: {capas.length} phiếu</li>
+              <li>• <strong className="text-teal-800">Khu vực</strong>: {areas.length} khu vực</li>
+              <li>• <strong className="text-teal-800">Thiết bị</strong>: {equipment.length} thiết bị</li>
+              <li>• <strong className="text-teal-800">Nhân sự</strong>: {personnel.length} nhân sự</li>
             </ul>
 
             <div className="flex items-center justify-end gap-2 pt-1">

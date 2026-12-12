@@ -7,7 +7,7 @@
     "logs": 8,
     "capas": 2,
     "reports": 1,
-    "areas": 10,
+    "areas": 9,
     "equipment": 8,
     "personnel": 6,
     "accessPolicies": 6,
@@ -365,11 +365,9 @@
         "labType": "chem",
         "laboCode": "PTTP",
         "categories": [
-          "temp_rh",
-          "chem_comfort"
+          "temp_rh"
         ],
-        "tempRhZone": "chem_balance_instrument",
-        "chemPressureZone": "positive_balance_room"
+        "tempRhZone": "chem_balance_instrument"
       },
       {
         "id": "hh-testing-main",
@@ -378,11 +376,9 @@
         "labType": "chem",
         "laboCode": "HCCĐ",
         "categories": [
-          "temp_rh",
-          "chem_comfort"
+          "temp_rh"
         ],
-        "tempRhZone": "chem_testing",
-        "chemPressureZone": "negative_chem_lab"
+        "tempRhZone": "chem_testing"
       },
       {
         "id": "hh-chem-store",
@@ -394,17 +390,6 @@
           "temp_rh"
         ],
         "tempRhZone": "chem_storage"
-      },
-      {
-        "id": "hh-fumehood-1",
-        "code": "FH-VO-CO-01",
-        "name": "Tủ hút khí độc Hóa vô cơ / Phá mẫu axit (FH-01)",
-        "labType": "chem",
-        "laboCode": "HCCĐ",
-        "categories": [
-          "chem_comfort"
-        ],
-        "chemPressureZone": "negative_chem_lab"
       }
     ],
     "equipment": [
@@ -486,11 +471,11 @@
         "name": "Máy đo tốc độ gió & chênh áp Testo 440 dP",
         "labType": "chem",
         "equipmentKind": "anemometer",
-        "areaId": "hh-fumehood-1",
-        "areaName": "Tủ hút khí độc Hóa vô cơ / Phá mẫu axit (FH-01)",
+        "areaId": "hh-testing-main",
+        "areaName": "Phòng Thử nghiệm Hóa lý & Chuẩn bị mẫu",
         "calibrationCert": "HC-2026-0311 (VMI)",
         "calibrationDueDate": "2027-02-18",
-        "notes": "Đo tốc độ gió mặt tủ hút (0,40–0,60 m/s) và chênh áp phòng (Pa)."
+        "notes": "Đo tốc độ gió và chênh áp phòng thử nghiệm Hóa lý."
       },
       {
         "id": "eq-ec-01",
@@ -510,54 +495,60 @@
         "id": "per-01",
         "code": "NV-VS-01",
         "fullName": "KTV. Nguyễn Minh Anh",
-        "role": "analyst",
-        "labScope": "micro",
-        "qualification": "Cử nhân Sinh học · Chứng chỉ ISO/IEC 17025:2017 (Labo VSCĐ)",
+        "role": "staff",
+        "labScope": "VSCĐ",
+        "labScopes": ["VSCĐ"],
+        "qualification": "Kiểm soát FEC",
         "active": true
       },
       {
         "id": "per-02",
         "code": "NV-VS-02",
         "fullName": "ThS. Lê Thu Hà",
-        "role": "analyst",
-        "labScope": "micro",
-        "qualification": "Thạc sĩ Vi sinh · Đào tạo ATSH cấp II & SHPT (Labo SHPT)",
+        "role": "labo_head",
+        "labScope": "SHPT",
+        "labScopes": ["SHPT"],
+        "qualification": "Giám sát",
         "active": true
       },
       {
         "id": "per-03",
         "code": "NV-VS-03",
         "fullName": "KTV. Phạm Gia Huy",
-        "role": "analyst",
-        "labScope": "micro",
-        "qualification": "Cử nhân Công nghệ Sinh học · Kiểm soát UV & Môi trường (Labo VSCĐ)",
+        "role": "staff",
+        "labScope": "VSCĐ",
+        "labScopes": ["VSCĐ"],
+        "qualification": "Kiểm soát FEC",
         "active": true
       },
       {
         "id": "per-04",
         "code": "NV-HH-01",
         "fullName": "KS. Trần Quốc Bảo",
-        "role": "analyst",
+        "role": "labo_head",
         "labScope": "chem",
-        "qualification": "Kỹ sư Hóa phân tích · Vận hành HPLC / GC-MS (Labo HCCĐ & PTTP)",
+        "labScopes": ["HCCĐ", "PTTP"],
+        "qualification": "Giám sát",
         "active": true
       },
       {
         "id": "per-05",
         "code": "QL-LAB-01",
         "fullName": "TS. Vũ Đình Long",
-        "role": "lab_manager",
+        "role": "head_of_dept",
         "labScope": "all",
-        "qualification": "Trưởng Phòng Thử nghiệm · Phê duyệt kết quả & CAPA",
+        "labScopes": ["VSCĐ", "SHPT", "HCCĐ", "PTTP"],
+        "qualification": "Phê duyệt kết quả & CAPA",
         "active": true
       },
       {
         "id": "per-06",
         "code": "QA-ISO-01",
         "fullName": "ThS. Đặng Ngọc Lan",
-        "role": "qa_manager",
+        "role": "deputy_head",
         "labScope": "all",
-        "qualification": "Quản lý Chất lượng (QA) · Đánh giá viên trưởng ISO 17025 / GLP",
+        "labScopes": ["VSCĐ", "SHPT", "HCCĐ", "PTTP"],
+        "qualification": "Phê duyệt kết quả & CAPA",
         "active": true
       }
     ],

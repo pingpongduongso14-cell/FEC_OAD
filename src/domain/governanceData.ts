@@ -13,7 +13,11 @@ import {
   SavedReport,
 } from './types';
 import { CATEGORY_LABELS, LAB_TYPE_LABELS, sanitizeString } from './isoRules';
-import { EQUIPMENT_KIND_LABELS, PERSONNEL_ROLE_LABELS } from './catalogData';
+import {
+  EQUIPMENT_KIND_LABELS,
+  formatPersonnelScopeLabel,
+  PERSONNEL_ROLE_LABELS,
+} from './catalogData';
 
 export const ALL_LABO_CODES: LaboCode[] = ['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'];
 
@@ -508,23 +512,23 @@ export function buildSheetsExportPayloads(params: {
   ];
 
   const personnelRows: (string | number | boolean)[][] = [
-    ['Mã nhân sự', 'Họ và tên', 'Vai trò', 'Phạm vi PTN', 'Năng lực / Chứng chỉ', 'Trạng thái'],
+    ['Mã nhân sự', 'Họ và tên', 'Vai trò', 'Phạm vi', 'Trách nhiệm', 'Trạng thái'],
     ...personnel.map((p) => [
       p.code,
       p.fullName,
-      PERSONNEL_ROLE_LABELS[p.role],
-      p.labScope === 'all' ? 'Cả hai lĩnh vực (Vi sinh & Hóa)' : LAB_TYPE_LABELS[p.labScope],
+      PERSONNEL_ROLE_LABELS[p.role] || p.role,
+      formatPersonnelScopeLabel(p),
       p.qualification,
       p.active ? 'Đang công tác' : 'Tạm ngưng',
     ]),
   ];
 
   return [
-    { sheetName: 'Quan_Trac', values: logRows },
+    { sheetName: 'Quan trắc', values: logRows },
     { sheetName: 'CAPA', values: capaRows },
-    { sheetName: 'Khu_Vuc', values: areaRows },
-    { sheetName: 'Thiet_Bi', values: equipmentRows },
-    { sheetName: 'Nhan_Su', values: personnelRows },
+    { sheetName: 'Khu vực', values: areaRows },
+    { sheetName: 'Thiết bị', values: equipmentRows },
+    { sheetName: 'Nhân sự', values: personnelRows },
   ];
 }
 

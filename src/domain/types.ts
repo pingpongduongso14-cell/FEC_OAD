@@ -30,16 +30,42 @@ export type AirMethod = 'settle_plate' | 'air_sampler' | 'dna_check';
 
 export type ChemPressureZone = 'negative_chem_lab' | 'positive_balance_room';
 
+export interface CustomTempRhLimits {
+  minTempC?: number | null;
+  maxTempC: number;
+  minRhPct?: number | null;
+  maxRhPct: number;
+  maxRhStrict?: boolean;
+}
+
+export interface CustomSurfaceLimits {
+  maxTpcCfu: number;
+  maxMoldCfu: number;
+  strictLess?: boolean;
+}
+
+export interface CustomAirLimits {
+  settleMaxTpc: number;
+  samplerMaxTpc: number;
+  maxMold: number;
+  strictLess?: boolean;
+}
+
 export interface LabAreaConfig {
   id: string;
   name: string;
   labType: LabType;
   laboCode?: LaboCode;
   categories: MonitoringCategory[];
+  monitorTemperature?: boolean;
+  monitorHumidity?: boolean;
   tempRhZone?: TempRhZoneType;
   surfaceZone?: SurfaceZoneType;
   airZone?: AirZoneType;
   chemPressureZone?: ChemPressureZone;
+  customTempRh?: CustomTempRhLimits;
+  customSurface?: CustomSurfaceLimits;
+  customAir?: CustomAirLimits;
   code: string;
 }
 
@@ -52,6 +78,17 @@ export interface TempRhInput {
   humidityPct: number;
   shift: 'morning' | 'afternoon';
   equipmentCode: string;
+  customLimits?: CustomTempRhLimits;
+}
+
+export interface EquipmentTempInput {
+  areaId: string;
+  areaName: string;
+  equipmentCode: string;
+  temperatureC: number;
+  minTempC: number;
+  maxTempC: number;
+  shift: 'morning' | 'afternoon';
 }
 
 export interface SurfaceMicroInput {
@@ -64,6 +101,7 @@ export interface SurfaceMicroInput {
   yeastMoldCfuPerCm2: number;
   pathogenOrDnaDetected: boolean;
   disinfectionRef: string;
+  customLimits?: CustomSurfaceLimits;
 }
 
 export interface AirMicroInput {
@@ -76,6 +114,7 @@ export interface AirMicroInput {
   yeastMoldCount: number;
   pathogenOrDnaDetected: boolean;
   exposureMinutes: number;
+  customLimits?: CustomAirLimits;
 }
 
 export interface UvEfficacyInput {
@@ -211,14 +250,23 @@ export interface LabEquipmentItem {
   notes: string;
 }
 
-export type PersonnelRole = 'analyst' | 'lab_manager' | 'qa_manager';
+export type ActivePersonnelRole = 'head_of_dept' | 'deputy_head' | 'labo_head' | 'staff';
+
+export type PersonnelRole =
+  | ActivePersonnelRole
+  | 'analyst'
+  | 'lab_manager'
+  | 'qa_manager';
+
+export type PersonnelScope = LaboCode | 'all' | LabType;
 
 export interface LabPersonnelItem {
   id: string;
   code: string;
   fullName: string;
   role: PersonnelRole;
-  labScope: 'all' | LabType;
+  labScope: PersonnelScope;
+  labScopes?: LaboCode[];
   qualification: string;
   active: boolean;
 }
@@ -226,6 +274,7 @@ export interface LabPersonnelItem {
 export interface CatalogStandardItem {
   id: string;
   labType: LabType;
+  laboCode?: LaboCode;
   category: MonitoringCategory;
   formCode: string;
   sopRef: string;

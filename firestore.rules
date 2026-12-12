@@ -161,7 +161,7 @@ service cloud.firestore {
         ])
         && isValidId(data.id)
         && isValidId(data.ownerId)
-        && data.itemType in ['area', 'equipment', 'personnel', 'publish_record', 'sheets_link']
+        && data.itemType in ['area', 'equipment', 'personnel', 'standard', 'publish_record', 'sheets_link']
         && isNonEmptyString(data.code, 40)
         && isNonEmptyString(data.label, 120)
         && data.payload is map

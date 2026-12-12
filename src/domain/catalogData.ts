@@ -1,6 +1,10 @@
 import {
+  ActivePersonnelRole,
   CatalogStandardItem,
   ChemPressureZone,
+  CustomAirLimits,
+  CustomSurfaceLimits,
+  CustomTempRhLimits,
   EquipmentCalibrationStatus,
   EquipmentKind,
   LabAreaConfig,
@@ -10,6 +14,7 @@ import {
   LabType,
   MonitoringCategory,
   PersonnelRole,
+  PersonnelScope,
   SurfaceZoneType,
   TempRhZoneType,
   AirZoneType,
@@ -27,11 +32,186 @@ export const EQUIPMENT_KIND_LABELS: Record<EquipmentKind, string> = {
   conductivity_meter: 'Máy đo độ dẫn điện nước loại I',
 };
 
+export const ACTIVE_PERSONNEL_ROLES: ActivePersonnelRole[] = [
+  'head_of_dept',
+  'deputy_head',
+  'labo_head',
+  'staff',
+];
+
 export const PERSONNEL_ROLE_LABELS: Record<PersonnelRole, string> = {
-  analyst: 'Kỹ thuật viên thử nghiệm',
-  lab_manager: 'Trưởng phòng thử nghiệm',
-  qa_manager: 'Quản lý chất lượng (QA)',
+  head_of_dept: 'Trưởng phòng',
+  deputy_head: 'Phó trưởng phòng',
+  labo_head: 'Trưởng Labo',
+  staff: 'Nhân viên',
+  lab_manager: 'Trưởng phòng',
+  qa_manager: 'Phó trưởng phòng',
+  analyst: 'Nhân viên',
 };
+
+export const ACTIVE_PERSONNEL_SCOPES: LaboCode[] = ['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'];
+
+export const PERSONNEL_RESPONSIBILITY_OPTIONS = [
+  'Phê duyệt kết quả & CAPA',
+  'Giám sát',
+  'Kiểm soát FEC',
+] as const;
+
+export type PersonnelResponsibility = (typeof PERSONNEL_RESPONSIBILITY_OPTIONS)[number];
+
+export function normalizePersonnelRole(role: PersonnelRole): ActivePersonnelRole {
+  if (role === 'head_of_dept' || role === 'lab_manager') return 'head_of_dept';
+  if (role === 'deputy_head' || role === 'qa_manager') return 'deputy_head';
+  if (role === 'labo_head') return 'labo_head';
+  return 'staff';
+}
+
+export function resolvePersonnelLabScopes(
+  input: PersonnelScope | { labScope?: PersonnelScope; labScopes?: LaboCode[] }
+): LaboCode[] {
+  if (typeof input === 'object' && input !== null) {
+    if (Array.isArray(input.labScopes) && input.labScopes.length > 0) {
+      const set = new Set(
+        input.labScopes.filter((c): c is LaboCode =>
+          (ACTIVE_PERSONNEL_SCOPES as readonly string[]).includes(c)
+        )
+      );
+      const ordered = ACTIVE_PERSONNEL_SCOPES.filter((c) => set.has(c));
+      if (ordered.length > 0) return ordered;
+    }
+    return resolvePersonnelLabScopes(input.labScope || 'VSCĐ');
+  }
+  if (input === 'VSCĐ' || input === 'SHPT' || input === 'HCCĐ' || input === 'PTTP') {
+    return [input];
+  }
+  if (input === 'micro') return ['VSCĐ', 'SHPT'];
+  if (input === 'chem') return ['HCCĐ', 'PTTP'];
+  if (input === 'all') return [...ACTIVE_PERSONNEL_SCOPES];
+  return ['VSCĐ'];
+}
+
+export function deriveLegacyLabScope(scopes: LaboCode[]): PersonnelScope {
+  const ordered = ACTIVE_PERSONNEL_SCOPES.filter((c) => scopes.includes(c));
+  if (ordered.length === 1) return ordered[0];
+  if (ordered.length === 0) return 'VSCĐ';
+  if (ordered.length === ACTIVE_PERSONNEL_SCOPES.length) return 'all';
+  if (ordered.every((c) => c === 'VSCĐ' || c === 'SHPT')) return 'micro';
+  if (ordered.every((c) => c === 'HCCĐ' || c === 'PTTP')) return 'chem';
+  return 'all';
+}
+
+export function normalizePersonnelScope(scope: PersonnelScope): LaboCode {
+  return resolvePersonnelLabScopes(scope)[0];
+}
+
+export function formatPersonnelScopeLabel(
+  input: PersonnelScope | { labScope?: PersonnelScope; labScopes?: LaboCode[] }
+): string {
+  return resolvePersonnelLabScopes(input).join(' · ');
+}
+
+export function personnelScopeMatchesLabFilter(
+  input: PersonnelScope | { labScope?: PersonnelScope; labScopes?: LaboCode[] },
+  labFilter: 'all' | LabType
+): boolean {
+  if (labFilter === 'all') return true;
+  const scopes = resolvePersonnelLabScopes(input);
+  if (labFilter === 'micro') {
+    return scopes.some((s) => s === 'VSCĐ' || s === 'SHPT');
+  }
+  return scopes.some((s) => s === 'HCCĐ' || s === 'PTTP');
+}
+
+export const PRESET_AREA_CODES: string[] = [
+  ...Array.from({ length: 10 }, (_, i) => `VSCĐ-${String(i + 1).padStart(2, '0')}`),
+  ...Array.from({ length: 10 }, (_, i) => `SHPT-${String(i + 1).padStart(2, '0')}`),
+  ...Array.from({ length: 5 }, (_, i) => `HCCĐ-${String(i + 1).padStart(2, '0')}`),
+  ...Array.from({ length: 5 }, (_, i) => `PTTP-${String(i + 1).padStart(2, '0')}`),
+];
+
+export function inferLaboFromAreaCode(code: string): LaboCode | null {
+  const upper = code.trim().toUpperCase();
+  if (upper.startsWith('VSCĐ-')) return 'VSCĐ';
+  if (upper.startsWith('SHPT-')) return 'SHPT';
+  if (upper.startsWith('HCCĐ-')) return 'HCCĐ';
+  if (upper.startsWith('PTTP-')) return 'PTTP';
+  return null;
+}
+
+export const PRESET_AREA_NAMES: string[] = [
+  'Chuẩn bị mẫu',
+  'Nhận/Lưu mẫu',
+  'Cấy mẫu',
+  'Ủ/Đọc/Cấy chuyền mẫu',
+  'Bảo quản môi trường nuôi cấy',
+  'Pha chế môi trường nuôi cấy',
+  'Chủng vi sinh vật',
+  'Khử nhiễm',
+  'Phi thực phẩm',
+  'Đệm',
+  'Ly trích mẫu',
+  'Nạp mẫu',
+  'Chuẩn bị hóa chất',
+  'Điện di',
+  'Khuếch đại',
+];
+
+export const PRESET_PERSONNEL_CODES: string[] = Array.from(
+  { length: 20 },
+  (_, i) => `HCNSTP-${String(i + 1).padStart(2, '0')}`
+);
+
+export function sortPersonnelByCodeAsc(items: LabPersonnelItem[]): LabPersonnelItem[] {
+  return [...items].sort((a, b) => {
+    const aCode = (a.code || '').trim();
+    const bCode = (b.code || '').trim();
+    const aUnassigned = !aCode || aCode === '-';
+    const bUnassigned = !bCode || bCode === '-';
+    if (aUnassigned !== bUnassigned) {
+      return aUnassigned ? 1 : -1;
+    }
+    const codeCmp = aCode.localeCompare(bCode, 'vi', { numeric: true, sensitivity: 'base' });
+    if (codeCmp !== 0) return codeCmp;
+    return a.fullName.localeCompare(b.fullName, 'vi', { sensitivity: 'base' });
+  });
+}
+
+export function normalizePersonnelResponsibility(raw: string): PersonnelResponsibility {
+  const trimmed = raw.trim();
+  if ((PERSONNEL_RESPONSIBILITY_OPTIONS as readonly string[]).includes(trimmed)) {
+    return trimmed as PersonnelResponsibility;
+  }
+  const lower = stripVietnameseDiacritics(trimmed).toLowerCase();
+  if (lower.includes('phe duyet') || lower.includes('capa')) {
+    return 'Phê duyệt kết quả & CAPA';
+  }
+  if (lower.includes('giam sat') || lower.includes('danh gia') || lower.includes('qa')) {
+    return 'Giám sát';
+  }
+  return 'Kiểm soát FEC';
+}
+
+export function parsePersonnelResponsibilities(raw: string): PersonnelResponsibility[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return ['Kiểm soát FEC'];
+  const lower = stripVietnameseDiacritics(trimmed).toLowerCase();
+  const matched: PersonnelResponsibility[] = [];
+  if (lower.includes('phe duyet') || lower.includes('capa')) {
+    matched.push('Phê duyệt kết quả & CAPA');
+  }
+  if (lower.includes('giam sat') || lower.includes('danh gia')) {
+    matched.push('Giám sát');
+  }
+  if (lower.includes('kiem soat fec') || lower.includes('kiem soat')) {
+    matched.push('Kiểm soát FEC');
+  }
+  return matched.length > 0 ? matched : [normalizePersonnelResponsibility(trimmed)];
+}
+
+export function formatPersonnelResponsibilities(items: PersonnelResponsibility[]): string {
+  const ordered = PERSONNEL_RESPONSIBILITY_OPTIONS.filter((opt) => items.includes(opt));
+  return ordered.join(' · ');
+}
 
 export const DEFAULT_EQUIPMENT_CATALOG: LabEquipmentItem[] = [
   {
@@ -112,11 +292,11 @@ export const DEFAULT_EQUIPMENT_CATALOG: LabEquipmentItem[] = [
     name: 'Máy đo tốc độ gió & chênh áp Testo 440 dP',
     labType: 'chem',
     equipmentKind: 'anemometer',
-    areaId: 'hh-fumehood-1',
-    areaName: 'Tủ hút khí độc Hóa vô cơ / Phá mẫu axit (FH-01)',
+    areaId: 'hh-testing-main',
+    areaName: 'Phòng Thử nghiệm Hóa lý & Chuẩn bị mẫu',
     calibrationCert: 'HC-2026-0311 (VMI)',
     calibrationDueDate: '2027-02-18',
-    notes: 'Đo tốc độ gió mặt tủ hút (0,40–0,60 m/s) và chênh áp phòng (Pa).',
+    notes: 'Đo tốc độ gió và chênh áp phòng thử nghiệm Hóa lý.',
   },
   {
     id: 'eq-ec-01',
@@ -137,54 +317,60 @@ export const DEFAULT_PERSONNEL_CATALOG: LabPersonnelItem[] = [
     id: 'per-01',
     code: 'NV-VS-01',
     fullName: 'KTV. Nguyễn Minh Anh',
-    role: 'analyst',
-    labScope: 'micro',
-    qualification: 'Cử nhân Sinh học · Chứng chỉ ISO/IEC 17025:2017 (Labo VSCĐ)',
+    role: 'staff',
+    labScope: 'VSCĐ',
+    labScopes: ['VSCĐ'],
+    qualification: 'Kiểm soát FEC',
     active: true,
   },
   {
     id: 'per-02',
     code: 'NV-VS-02',
     fullName: 'ThS. Lê Thu Hà',
-    role: 'analyst',
-    labScope: 'micro',
-    qualification: 'Thạc sĩ Vi sinh · Đào tạo ATSH cấp II & SHPT (Labo SHPT)',
+    role: 'labo_head',
+    labScope: 'SHPT',
+    labScopes: ['SHPT'],
+    qualification: 'Giám sát',
     active: true,
   },
   {
     id: 'per-03',
     code: 'NV-VS-03',
     fullName: 'KTV. Phạm Gia Huy',
-    role: 'analyst',
-    labScope: 'micro',
-    qualification: 'Cử nhân Công nghệ Sinh học · Kiểm soát UV & Môi trường (Labo VSCĐ)',
+    role: 'staff',
+    labScope: 'VSCĐ',
+    labScopes: ['VSCĐ'],
+    qualification: 'Kiểm soát FEC',
     active: true,
   },
   {
     id: 'per-04',
     code: 'NV-HH-01',
     fullName: 'KS. Trần Quốc Bảo',
-    role: 'analyst',
+    role: 'labo_head',
     labScope: 'chem',
-    qualification: 'Kỹ sư Hóa phân tích · Vận hành HPLC / GC-MS (Labo HCCĐ & PTTP)',
+    labScopes: ['HCCĐ', 'PTTP'],
+    qualification: 'Giám sát',
     active: true,
   },
   {
     id: 'per-05',
     code: 'QL-LAB-01',
     fullName: 'TS. Vũ Đình Long',
-    role: 'lab_manager',
+    role: 'head_of_dept',
     labScope: 'all',
-    qualification: 'Trưởng Phòng Thử nghiệm · Phê duyệt kết quả & CAPA',
+    labScopes: ['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'],
+    qualification: 'Phê duyệt kết quả & CAPA',
     active: true,
   },
   {
     id: 'per-06',
     code: 'QA-ISO-01',
     fullName: 'ThS. Đặng Ngọc Lan',
-    role: 'qa_manager',
+    role: 'deputy_head',
     labScope: 'all',
-    qualification: 'Quản lý Chất lượng (QA) · Đánh giá viên trưởng ISO 17025 / GLP',
+    labScopes: ['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'],
+    qualification: 'Phê duyệt kết quả & CAPA',
     active: true,
   },
 ];
@@ -262,18 +448,6 @@ export const ISO_STANDARDS_CATALOG: CatalogStandardItem[] = [
     frequency: 'Hàng ngày (2 lần/ngày) & trước khi cân chuẩn',
     exceedanceAction: 'Tạm ngưng cân chuẩn / sắc ký, ổn định HVAC và chạy mẫu nội kiểm (check-standard) trước khi phân tích.',
   },
-  {
-    id: 'std-hh-comfort',
-    labType: 'chem',
-    category: 'chem_comfort',
-    formCode: 'BHHH 001/1',
-    sopRef: 'ISO/IEC 17025 §6.3 · HDHH 001',
-    parameterName: 'Tiện nghi & An toàn phòng Hóa (Tủ hút, Chênh áp, Ánh sáng, Nước loại I)',
-    zoneScope: 'Tủ hút khí độc · Phòng Hóa lý · Phòng Cân phân tích',
-    acceptanceCriteria: 'Gió tủ hút 0,40–0,60 m/s · Áp âm -15..-5 Pa / Áp dương +5..+15 Pa · ≥ 500 lux · H2O ≤ 0,1 µS/cm',
-    frequency: 'Hàng tuần (tủ hút/chênh áp) & hàng ngày (nước siêu sạch)',
-    exceedanceAction: 'Tạm ngưng thao tác dung môi/axit, chỉnh cửa sash ≤ 45 cm, bảo trì HVAC/lõi lọc nước loại I.',
-  },
 ];
 
 /**
@@ -308,10 +482,37 @@ export interface NewAreaDraft {
   labType: LabType;
   laboCode?: LaboCode;
   categories: MonitoringCategory[];
+  monitorTemperature?: boolean;
+  monitorHumidity?: boolean;
   tempRhZone?: TempRhZoneType;
   surfaceZone?: SurfaceZoneType;
   airZone?: AirZoneType;
   chemPressureZone?: ChemPressureZone;
+  customTempRh?: CustomTempRhLimits;
+  customSurface?: CustomSurfaceLimits;
+  customAir?: CustomAirLimits;
+}
+
+export function formatAreaCategoryLabels(
+  area: Pick<LabAreaConfig, 'categories' | 'monitorTemperature' | 'monitorHumidity'>
+): string[] {
+  const active = area.categories.filter((c) => c !== 'chem_comfort');
+  const effectiveCats: MonitoringCategory[] = active.length > 0 ? active : ['temp_rh'];
+  const labels: string[] = [];
+  for (const cat of effectiveCats) {
+    if (cat === 'temp_rh') {
+      const hasTemp = area.monitorTemperature !== false;
+      const hasRh = area.monitorHumidity !== false;
+      if (hasTemp) labels.push('Nhiệt độ');
+      if (hasRh) labels.push('Độ ẩm');
+      if (!hasTemp && !hasRh) {
+        labels.push('Nhiệt độ', 'Độ ẩm');
+      }
+    } else {
+      labels.push(CATEGORY_LABELS[cat]);
+    }
+  }
+  return labels;
 }
 
 export function slugifyAreaCodeToAsciiId(code: string): string {
@@ -341,7 +542,22 @@ export function validateAreaDraft(
   if (!name || name.length < 3) {
     return { ok: false, error: 'Vui lòng nhập tên khu vực / thiết bị tối thiểu 3 ký tự.' };
   }
-  if (!draft.categories || draft.categories.length === 0) {
+  const hasExplicitTempRhFlags =
+    draft.monitorTemperature !== undefined || draft.monitorHumidity !== undefined;
+  const resolvedCategories = Array.from(
+    new Set(
+      hasExplicitTempRhFlags
+        ? [
+            ...(draft.monitorTemperature || draft.monitorHumidity
+              ? (['temp_rh'] as MonitoringCategory[])
+              : []),
+            ...(draft.categories || []).filter((c) => c !== 'temp_rh'),
+          ]
+        : draft.categories || []
+    )
+  );
+
+  if (resolvedCategories.length === 0) {
     return { ok: false, error: 'Vui lòng chọn ít nhất một hạng mục kiểm soát áp dụng.' };
   }
 
@@ -374,18 +590,90 @@ export function validateAreaDraft(
     name,
     labType: draft.labType,
     ...(draft.laboCode ? { laboCode: draft.laboCode } : {}),
-    categories: Array.from(new Set(draft.categories)),
+    categories: resolvedCategories,
+    ...(resolvedCategories.includes('temp_rh') && hasExplicitTempRhFlags
+      ? {
+          monitorTemperature: Boolean(draft.monitorTemperature),
+          monitorHumidity: Boolean(draft.monitorHumidity),
+        }
+      : {}),
   };
 
   if (area.categories.includes('temp_rh')) {
     area.tempRhZone =
       draft.tempRhZone || (draft.labType === 'micro' ? 'micro_testing' : 'chem_testing');
+    if (draft.customTempRh) {
+      const ct = draft.customTempRh;
+      if (
+        Number.isNaN(ct.maxTempC) ||
+        Number.isNaN(ct.maxRhPct) ||
+        ct.maxRhPct <= 0 ||
+        ct.maxRhPct > 100 ||
+        (ct.minTempC !== null && ct.minTempC !== undefined && ct.minTempC >= ct.maxTempC) ||
+        (ct.minRhPct !== null &&
+          ct.minRhPct !== undefined &&
+          (ct.minRhPct < 0 || ct.minRhPct >= ct.maxRhPct))
+      ) {
+        return {
+          ok: false,
+          error: 'Ngưỡng Nhiệt độ & Độ ẩm tùy chỉnh không hợp lệ (giá trị tối thiểu phải nhỏ hơn tối đa).',
+        };
+      }
+      area.customTempRh = {
+        minTempC: ct.minTempC ?? null,
+        maxTempC: Number(ct.maxTempC),
+        minRhPct: ct.minRhPct ?? null,
+        maxRhPct: Number(ct.maxRhPct),
+        maxRhStrict: Boolean(ct.maxRhStrict),
+      };
+    }
   }
   if (area.categories.includes('surface_micro')) {
     area.surfaceZone = draft.surfaceZone || 'processing';
+    if (draft.customSurface) {
+      const cs = draft.customSurface;
+      if (
+        Number.isNaN(cs.maxTpcCfu) ||
+        Number.isNaN(cs.maxMoldCfu) ||
+        cs.maxTpcCfu < 0 ||
+        cs.maxMoldCfu < 0
+      ) {
+        return {
+          ok: false,
+          error: 'Ngưỡng Vi sinh bề mặt tùy chỉnh phải là số không âm.',
+        };
+      }
+      area.customSurface = {
+        maxTpcCfu: Number(cs.maxTpcCfu),
+        maxMoldCfu: Number(cs.maxMoldCfu),
+        strictLess: Boolean(cs.strictLess),
+      };
+    }
   }
   if (area.categories.includes('air_micro')) {
     area.airZone = draft.airZone || 'processing';
+    if (draft.customAir) {
+      const ca = draft.customAir;
+      if (
+        Number.isNaN(ca.settleMaxTpc) ||
+        Number.isNaN(ca.samplerMaxTpc) ||
+        Number.isNaN(ca.maxMold) ||
+        ca.settleMaxTpc < 0 ||
+        ca.samplerMaxTpc < 0 ||
+        ca.maxMold < 0
+      ) {
+        return {
+          ok: false,
+          error: 'Ngưỡng Vi sinh không khí tùy chỉnh phải là số không âm.',
+        };
+      }
+      area.customAir = {
+        settleMaxTpc: Number(ca.settleMaxTpc),
+        samplerMaxTpc: Number(ca.samplerMaxTpc),
+        maxMold: Number(ca.maxMold),
+        strictLess: Boolean(ca.strictLess),
+      };
+    }
   }
   if (area.categories.includes('chem_comfort')) {
     area.chemPressureZone = draft.chemPressureZone || 'negative_chem_lab';
@@ -459,7 +747,8 @@ export interface NewPersonnelDraft {
   code: string;
   fullName: string;
   role: PersonnelRole;
-  labScope: 'all' | LabType;
+  labScope?: PersonnelScope;
+  labScopes?: LaboCode[];
   qualification: string;
   active: boolean;
 }
@@ -468,38 +757,188 @@ export function validatePersonnelDraft(
   draft: NewPersonnelDraft,
   existingPersonnel: LabPersonnelItem[]
 ): { ok: true; person: LabPersonnelItem } | { ok: false; error: string } {
-  const code = sanitizeString(draft.code.toUpperCase(), 32);
+  const rawCode = sanitizeString(draft.code.toUpperCase(), 32);
+  const code = rawCode || '-';
   const fullName = sanitizeString(draft.fullName, 100);
   const qualification = sanitizeString(draft.qualification, 180);
 
-  if (!code || !/^[A-Z0-9_-]+$/.test(code)) {
+  if (code !== '-' && !/^[A-Z0-9_-]+$/.test(code)) {
     return {
       ok: false,
-      error: 'Mã nhân sự không hợp lệ (chỉ gồm chữ in hoa, số, dấu gạch ngang, ví dụ: NV-VS-05).',
+      error: 'Mã nhân sự không hợp lệ (chỉ gồm chữ in hoa, số, dấu gạch ngang, ví dụ: HCNSTP-01).',
     };
   }
   if (!fullName || fullName.length < 3) {
     return { ok: false, error: 'Vui lòng nhập họ tên cán bộ tối thiểu 3 ký tự.' };
   }
 
-  const duplicate = existingPersonnel.find(
-    (p) => p.code.toUpperCase() === code && p.id !== draft.id
-  );
-  if (duplicate) {
-    return { ok: false, error: `Mã nhân sự "${code}" đã tồn tại trong danh mục.` };
+  if (Array.isArray(draft.labScopes) && draft.labScopes.length === 0) {
+    return {
+      ok: false,
+      error: 'Vui lòng chọn ít nhất một phạm vi Labo (VSCĐ, SHPT, HCCĐ, PTTP).',
+    };
   }
 
-  const slug = code.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+  const resolvedScopes = resolvePersonnelLabScopes({
+    labScope: draft.labScope,
+    labScopes: draft.labScopes,
+  });
+
+  const existingIds = new Set(existingPersonnel.map((p) => p.id));
+  const baseSlug =
+    code === '-'
+      ? 'unassigned'
+      : code.toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^-+|-+$/g, '') || 'staff';
+  let generatedId = `per-${baseSlug}`;
+  if (!draft.id) {
+    let suffix = 2;
+    while (existingIds.has(generatedId)) {
+      generatedId = `per-${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+  }
+
   return {
     ok: true,
     person: {
-      id: draft.id || `per-${slug}`,
+      id: draft.id || generatedId,
       code,
       fullName,
       role: draft.role,
-      labScope: draft.labScope,
-      qualification: qualification || 'Cán bộ thử nghiệm ISO/IEC 17025',
+      labScope: deriveLegacyLabScope(resolvedScopes),
+      labScopes: resolvedScopes,
+      qualification: qualification || 'Kiểm soát FEC',
       active: draft.active,
+    },
+  };
+}
+
+export const PRESET_STANDARD_LABOS: LaboCode[] = ['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'];
+
+export const PRESET_STANDARD_LAB_SCOPES: string[] = ['Sinh học', 'Hóa học'];
+
+export const PRESET_STANDARD_PARAMETERS: string[] = [
+  'Nhiệt độ',
+  'Độ ẩm',
+  'TPC',
+  'Men-Mốc',
+  'E. coli',
+  'B. cereus',
+  'Staphylococci',
+  'P. aeruginosa',
+  'Salmonella spp.',
+  'Listeria spp.',
+  'Vibrio spp.',
+  'DNA ngoại nhiễm',
+];
+
+export interface NewStandardDraft {
+  id?: string;
+  labType: LabType;
+  laboCode?: LaboCode;
+  category: MonitoringCategory;
+  formCode: string;
+  sopRef: string;
+  parameterName: string;
+  zoneScope: string;
+  acceptanceCriteria: string;
+  frequency: string;
+  exceedanceAction: string;
+}
+
+export function validateStandardDraft(
+  draft: NewStandardDraft,
+  existingStandards: CatalogStandardItem[]
+): { ok: true; item: CatalogStandardItem } | { ok: false; error: string } {
+  const formCode = sanitizeString(draft.formCode.replace(/\s+/g, ' '), 40);
+  const sopRef = sanitizeString(draft.sopRef, 120);
+  const parameterName = sanitizeString(draft.parameterName, 160);
+  const zoneScope = sanitizeString(draft.zoneScope, 200);
+  const acceptanceCriteria = sanitizeString(draft.acceptanceCriteria, 300);
+  const frequency = sanitizeString(draft.frequency, 160);
+  const exceedanceAction = sanitizeString(draft.exceedanceAction, 400);
+
+  if (!formCode || formCode.length < 2) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập mã biểu mẫu tối thiểu 2 ký tự (ví dụ: BM-VS-001/0 hoặc BHVS 001/1).',
+    };
+  }
+  if (!sopRef || sopRef.length < 2) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập tài liệu / SOP tham chiếu (ví dụ: HDVS 001 - LBH: 08 (§4.1)).',
+    };
+  }
+  if (!parameterName || parameterName.length < 3) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập tên chỉ tiêu kiểm soát tối thiểu 3 ký tự.',
+    };
+  }
+  if (!zoneScope || zoneScope.length < 2) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập phạm vi áp dụng của ngưỡng kiểm soát.',
+    };
+  }
+  if (!acceptanceCriteria || acceptanceCriteria.length < 2) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập ngưỡng chấp nhận ISO/GLP.',
+    };
+  }
+  if (!frequency || frequency.length < 2) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập tần suất thực hiện giám sát.',
+    };
+  }
+  if (!exceedanceAction || exceedanceAction.length < 3) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập biện pháp xử lý khi vượt ngưỡng (tối thiểu 3 ký tự).',
+    };
+  }
+
+  let id = draft.id;
+  if (!id) {
+    const slug = slugifyAreaCodeToAsciiId(formCode).slice(0, 42);
+    const baseId = `std-${slug || 'nguong'}`;
+    const existingIds = new Set(existingStandards.map((s) => s.id));
+    if (!existingIds.has(baseId)) {
+      id = baseId;
+    } else {
+      let suffix = 2;
+      while (existingIds.has(`${baseId}-${suffix}`)) {
+        suffix += 1;
+      }
+      id = `${baseId}-${suffix}`;
+    }
+  }
+
+  const resolvedLabType: LabType = draft.laboCode
+    ? draft.laboCode === 'HCCĐ' || draft.laboCode === 'PTTP'
+      ? 'chem'
+      : 'micro'
+    : draft.labType === 'chem'
+    ? 'chem'
+    : 'micro';
+
+  return {
+    ok: true,
+    item: {
+      id,
+      labType: resolvedLabType,
+      ...(draft.laboCode ? { laboCode: draft.laboCode } : {}),
+      category: draft.category,
+      formCode,
+      sopRef,
+      parameterName,
+      zoneScope,
+      acceptanceCriteria,
+      frequency,
+      exceedanceAction,
     },
   };
 }
@@ -519,7 +958,7 @@ export function generateAreasCsv(areas: LabAreaConfig[]): string {
     a.name,
     a.laboCode || (a.labType === 'micro' ? 'VSCĐ' : 'HCCĐ'),
     LAB_TYPE_LABELS[a.labType],
-    a.categories.map((c) => CATEGORY_LABELS[c]).join(' | '),
+    formatAreaCategoryLabels(a).join(' | '),
   ]);
   return '\uFEFF' + [headers, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\r\n');
 }
@@ -549,14 +988,121 @@ export function generateEquipmentCsv(equipment: LabEquipmentItem[]): string {
 }
 
 export function generatePersonnelCsv(personnel: LabPersonnelItem[]): string {
-  const headers = ['Mã nhân sự', 'Họ và tên', 'Vai trò', 'Phạm vi PTN', 'Năng lực / Chứng chỉ', 'Trạng thái'];
+  const headers = ['Mã nhân sự', 'Họ và tên', 'Vai trò', 'Phạm vi', 'Trách nhiệm', 'Trạng thái'];
   const rows = personnel.map((p) => [
     p.code,
     p.fullName,
-    PERSONNEL_ROLE_LABELS[p.role],
-    p.labScope === 'all' ? 'Cả hai lĩnh vực (Vi sinh & Hóa)' : LAB_TYPE_LABELS[p.labScope],
+    PERSONNEL_ROLE_LABELS[p.role] || p.role,
+    formatPersonnelScopeLabel(p),
     p.qualification,
     p.active ? 'Đang công tác' : 'Tạm ngưng',
   ]);
   return '\uFEFF' + [headers, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\r\n');
 }
+
+export function generateStandardsCsv(standards: CatalogStandardItem[]): string {
+  const headers = [
+    'Mã biểu mẫu',
+    'Tài liệu / SOP',
+    'Lĩnh vực',
+    'Hạng mục',
+    'Chỉ tiêu kiểm soát',
+    'Phạm vi áp dụng',
+    'Ngưỡng chấp nhận ISO/GLP',
+    'Tần suất',
+    'Biện pháp khi vượt ngưỡng',
+  ];
+  const rows = standards.map((s) => [
+    s.formCode,
+    s.sopRef,
+    LAB_TYPE_LABELS[s.labType],
+    CATEGORY_LABELS[s.category],
+    s.parameterName,
+    s.zoneScope,
+    s.acceptanceCriteria,
+    s.frequency,
+    s.exceedanceAction,
+  ]);
+  return '\uFEFF' + [headers, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\r\n');
+}
+
+const CATEGORY_EQUIPMENT_KINDS: Record<MonitoringCategory, EquipmentKind[]> = {
+  temp_rh: ['thermo_hygrometer'],
+  surface_micro: ['bsc_cabinet'],
+  air_micro: ['air_sampler', 'bsc_cabinet'],
+  uv_efficacy: ['uv_lamp'],
+  chem_comfort: ['fume_hood', 'anemometer', 'conductivity_meter'],
+};
+
+export interface MonitoringCatalogGroups {
+  matchingAreas: LabAreaConfig[];
+  otherAreas: LabAreaConfig[];
+  matchingEquipment: LabEquipmentItem[];
+}
+
+export function buildMonitoringCatalogOptions(
+  areas: LabAreaConfig[],
+  equipment: LabEquipmentItem[],
+  category: MonitoringCategory
+): MonitoringCatalogGroups {
+  const matchingAreas = areas.filter((a) => a.categories.includes(category));
+  const otherAreas = areas.filter((a) => !a.categories.includes(category));
+  const preferredKinds = CATEGORY_EQUIPMENT_KINDS[category] || [];
+  const matchingEquipment = equipment.filter((e) => preferredKinds.includes(e.equipmentKind));
+  return { matchingAreas, otherAreas, matchingEquipment };
+}
+
+export interface ResolvedMonitoringTarget {
+  area: LabAreaConfig | null;
+  selectedEquipment: LabEquipmentItem | null;
+  linkedEquipment: LabEquipmentItem[];
+  recommendedEquipmentCode: string | null;
+}
+
+export function resolveMonitoringTarget(
+  selectionValue: string,
+  areas: LabAreaConfig[],
+  equipment: LabEquipmentItem[],
+  category: MonitoringCategory
+): ResolvedMonitoringTarget {
+  const preferredKinds = CATEGORY_EQUIPMENT_KINDS[category] || [];
+
+  if (selectionValue.startsWith('eq::')) {
+    const eqId = selectionValue.slice(4);
+    const selectedEquipment = equipment.find((e) => e.id === eqId) || null;
+    const area =
+      (selectedEquipment && areas.find((a) => a.id === selectedEquipment.areaId)) ||
+      (selectedEquipment &&
+        areas.find(
+          (a) => a.labType === selectedEquipment.labType && a.categories.includes(category)
+        )) ||
+      areas.find((a) => a.categories.includes(category)) ||
+      areas[0] ||
+      null;
+    const linkedEquipment = area ? equipment.filter((e) => e.areaId === area.id) : [];
+    return {
+      area,
+      selectedEquipment,
+      linkedEquipment,
+      recommendedEquipmentCode: selectedEquipment?.code || null,
+    };
+  }
+
+  const area =
+    areas.find((a) => a.id === selectionValue) ||
+    areas.find((a) => a.categories.includes(category)) ||
+    areas[0] ||
+    null;
+
+  const linkedEquipment = area ? equipment.filter((e) => e.areaId === area.id) : [];
+  const bestEquipment =
+    linkedEquipment.find((e) => preferredKinds.includes(e.equipmentKind)) || null;
+
+  return {
+    area,
+    selectedEquipment: null,
+    linkedEquipment,
+    recommendedEquipmentCode: bestEquipment?.code || null,
+  };
+}
+

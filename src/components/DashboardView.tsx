@@ -9,6 +9,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import {
+  ACTIVE_MONITORING_CATEGORIES,
   CATEGORY_LABELS,
   computeComplianceSummary,
   LAB_AREAS,
@@ -419,10 +420,10 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
           <div>
             <h2 className="text-base font-semibold text-slate-900">Tuân thủ theo Hạng mục SOP</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Tổng hợp theo HDVS 001 (LBH: 08) &amp; HDHH 001
+              Tổng hợp theo HDVS 001 (LBH: 08) &amp; ISO/IEC 17025
             </p>
             <div className="mt-5 space-y-4">
-              {(Object.keys(CATEGORY_LABELS) as MonitoringCategory[]).map((cat) => {
+              {ACTIVE_MONITORING_CATEGORIES.map((cat) => {
                 const stats = summary.byCategory[cat];
                 return (
                   <div key={cat} className="space-y-1.5">
@@ -543,12 +544,17 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
               <FlaskConical className="w-4 h-4 text-sky-700" aria-hidden="true" />
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">Lĩnh vực Hóa học - Phân tích</h2>
-                <p className="text-xs text-slate-500">ISO/IEC 17025 §6.3 &amp; OECD GLP · BHHH 001/1</p>
+                <p className="text-xs text-slate-500">ISO/IEC 17025 §6.3 &amp; OECD GLP · BM-HH-001/0</p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('monitoring', { category: 'chem_comfort' })}
+              onClick={() =>
+                onNavigate('monitoring', {
+                  category: 'temp_rh',
+                  areaId: chemAreas[0]?.id,
+                })
+              }
               className="text-xs font-medium text-teal-700 hover:text-teal-900 whitespace-nowrap shrink-0"
             >
               + Ghi nhận Hóa học
@@ -588,7 +594,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
                       type="button"
                       onClick={() =>
                         onNavigate('monitoring', {
-                          category: area.categories[0],
+                          category: area.categories.find((c) => c !== 'chem_comfort') || 'temp_rh',
                           areaId: area.id,
                         })
                       }

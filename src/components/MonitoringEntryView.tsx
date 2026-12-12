@@ -2,13 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
   Search,
   Trash2,
 } from 'lucide-react';
 import {
+  buildMonitoringCatalogOptions,
+  resolveMonitoringTarget,
+} from '../domain/catalogData';
+import {
   CATEGORY_LABELS,
   evaluateAirMicro,
-  evaluateChemComfort,
+  evaluateEquipmentTemp,
   evaluateSurfaceMicro,
   evaluateTempRh,
   evaluateUvEfficacy,
@@ -45,6 +50,7 @@ interface MonitoringEntryViewProps {
   ) => Promise<{ deletedLogs: number; deletedCapas: number }>;
   canDeleteLogs?: boolean;
   onOpenCapa: (capaId: string) => void;
+  onOpenCatalog?: (subTab?: 'areas' | 'equipment') => void;
 }
 
 function getLocalDatetimeNow(): string {
@@ -60,16 +66,23 @@ export function MonitoringEntryView({
   personnel = [],
   initialCategory = 'temp_rh',
   initialAreaId,
-  defaultAnalystName,
+  defaultAnalystName: _defaultAnalystName,
   onRecordLog,
   onDeleteLog,
   onDeleteLogsByCategory,
   canDeleteLogs = true,
   onOpenCapa,
+  onOpenCatalog,
 }: MonitoringEntryViewProps) {
-  const [category, setCategory] = useState<MonitoringCategory>(initialCategory);
+  type ProtocolTabId = 'temp_rh' | 'surface_micro' | 'air_micro' | 'uv_efficacy' | 'equip_temp';
+  const safeInitialCategory: MonitoringCategory =
+    initialCategory === 'chem_comfort' ? 'temp_rh' : initialCategory;
+  const [activeTab, setActiveTab] = useState<ProtocolTabId>(
+    safeInitialCategory as ProtocolTabId
+  );
+  const category: MonitoringCategory = activeTab === 'equip_temp' ? 'temp_rh' : activeTab;
   const [recordedAt, setRecordedAt] = useState<string>(getLocalDatetimeNow);
-  const [recordedBy, setRecordedBy] = useState<string>(defaultAnalystName || 'KTV. Nguyễn Minh Anh');
+  const [recordedBy, setRecordedBy] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
   const [formError, setFormError] = useState<string>('');
   const [submitBanner, setSubmitBanner] = useState<{
@@ -79,41 +92,62 @@ export function MonitoringEntryView({
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Available areas for current protocol (live from Danh mục dữ liệu)
-  const eligibleAreas = useMemo(
-    () => areas.filter((a) => a.categories.includes(category)),
-    [areas, category]
+  // Live catalog options (Areas + Calibrated Equipment) from Danh mục dữ liệu
+  const catalogGroups = useMemo(
+    () => buildMonitoringCatalogOptions(areas, equipment, category),
+    [areas, equipment, category]
   );
 
   const [areaId, setAreaId] = useState<string>(() => {
-    if (initialAreaId && eligibleAreas.some((a) => a.id === initialAreaId)) {
+    if (initialAreaId && areas.some((a) => a.id === initialAreaId)) {
       return initialAreaId;
     }
-    return eligibleAreas[0]?.id || areas[0]?.id || LAB_AREAS[0].id;
+    return catalogGroups.matchingAreas[0]?.id || areas[0]?.id || LAB_AREAS[0].id;
   });
 
   useEffect(() => {
-    setCategory(initialCategory);
+    setActiveTab(
+      (initialCategory === 'chem_comfort' ? 'temp_rh' : initialCategory) as ProtocolTabId
+    );
   }, [initialCategory]);
 
   useEffect(() => {
-    if (initialAreaId && eligibleAreas.some((a) => a.id === initialAreaId)) {
+    if (initialAreaId && areas.some((a) => a.id === initialAreaId)) {
       setAreaId(initialAreaId);
-    } else if (!eligibleAreas.some((a) => a.id === areaId)) {
-      setAreaId(eligibleAreas[0]?.id || areas[0]?.id || LAB_AREAS[0].id);
+    } else if (
+      !areaId.startsWith('eq::') &&
+      !catalogGroups.matchingAreas.some((a) => a.id === areaId) &&
+      !areas.some((a) => a.id === areaId)
+    ) {
+      setAreaId(catalogGroups.matchingAreas[0]?.id || areas[0]?.id || LAB_AREAS[0].id);
+    } else if (
+      areaId.startsWith('eq::') &&
+      !equipment.some((e) => `eq::${e.id}` === areaId)
+    ) {
+      setAreaId(catalogGroups.matchingAreas[0]?.id || areas[0]?.id || LAB_AREAS[0].id);
     }
-  }, [category, eligibleAreas, initialAreaId, areaId, areas]);
+  }, [category, catalogGroups.matchingAreas, initialAreaId, areaId, areas, equipment]);
 
-  const activeArea = useMemo(
-    () => eligibleAreas.find((a) => a.id === areaId) || eligibleAreas[0],
-    [eligibleAreas, areaId]
+  const resolvedTarget = useMemo(
+    () => resolveMonitoringTarget(areaId, areas, equipment, category),
+    [areaId, areas, equipment, category]
   );
 
-  // Protocol 4.1: Temp & RH state
+  const activeArea = resolvedTarget.area;
+
+  // Temp & RH state
   const [tempStr, setTempStr] = useState<string>('22.5');
   const [rhStr, setRhStr] = useState<string>('56.0');
   const [shift, setShift] = useState<'morning' | 'afternoon'>('morning');
   const [equipmentCode, setEquipmentCode] = useState<string>('TH-LAB-01');
+
+  // Equipment Temperature state (Nhiệt độ thiết bị)
+  const [equipPreset, setEquipPreset] = useState<string>('fridge_2_8');
+  const [equipTempStr, setEquipTempStr] = useState<string>('4.5');
+  const [equipMinStr, setEquipMinStr] = useState<string>('2.0');
+  const [equipMaxStr, setEquipMaxStr] = useState<string>('8.0');
+  const [equipShift, setEquipShift] = useState<'morning' | 'afternoon'>('morning');
+  const [equipCodeStr, setEquipCodeStr] = useState<string>('TM-VS-01');
 
   // Protocol 4.2: Surface Micro state
   const [surfaceMethod, setSurfaceMethod] = useState<SurfaceMethod>('contact_plate');
@@ -139,24 +173,47 @@ export function MonitoringEntryView({
   const [uvB2Str, setUvB2Str] = useState<string>('14');
   const [uvHoursStr, setUvHoursStr] = useState<string>('1450');
 
-  // Chemistry Comfort & Fume Hood state (BHHH 001/1)
-  const [chemVelocityStr, setChemVelocityStr] = useState<string>('0.50');
-  const [chemPressureStr, setChemPressureStr] = useState<string>('-8.5');
-  const [chemLuxStr, setChemLuxStr] = useState<string>('580');
-  const [chemWaterStr, setChemWaterStr] = useState<string>('0.055');
-  const [chemSashStr, setChemSashStr] = useState<string>('40');
-
-  // Sync default pressure when switching between negative chem lab & positive balance room
+  // Sync linked calibrated equipment code from Danh mục dữ liệu
   useEffect(() => {
-    if (category === 'chem_comfort' && activeArea?.chemPressureZone) {
-      setChemPressureStr(activeArea.chemPressureZone === 'positive_balance_room' ? '8.5' : '-8.5');
+    if (resolvedTarget.recommendedEquipmentCode) {
+      if (activeTab === 'temp_rh') {
+        setEquipmentCode(resolvedTarget.recommendedEquipmentCode);
+      } else if (activeTab === 'equip_temp') {
+        setEquipCodeStr(resolvedTarget.recommendedEquipmentCode);
+      } else if (activeTab === 'uv_efficacy') {
+        setUvLampCode(resolvedTarget.recommendedEquipmentCode);
+      }
     }
-  }, [category, activeArea]);
+  }, [activeTab, resolvedTarget.recommendedEquipmentCode]);
 
   // Live evaluation preview
   const liveEval = useMemo<EvaluationResult | null>(() => {
     if (!activeArea) return null;
-    if (category === 'temp_rh') {
+    if (activeTab === 'equip_temp') {
+      const t = Number(equipTempStr);
+      const minT = Number(equipMinStr);
+      const maxT = Number(equipMaxStr);
+      if (
+        equipTempStr.trim() === '' ||
+        equipMinStr.trim() === '' ||
+        equipMaxStr.trim() === '' ||
+        Number.isNaN(t) ||
+        Number.isNaN(minT) ||
+        Number.isNaN(maxT)
+      ) {
+        return null;
+      }
+      return evaluateEquipmentTemp({
+        areaId: activeArea.id,
+        areaName: activeArea.name,
+        equipmentCode: equipCodeStr,
+        temperatureC: t,
+        minTempC: minT,
+        maxTempC: maxT,
+        shift: equipShift,
+      });
+    }
+    if (activeTab === 'temp_rh') {
       const t = Number(tempStr);
       const r = Number(rhStr);
       if (tempStr.trim() === '' || rhStr.trim() === '' || Number.isNaN(t) || Number.isNaN(r)) {
@@ -171,6 +228,7 @@ export function MonitoringEntryView({
         humidityPct: r,
         shift,
         equipmentCode,
+        customLimits: activeArea.customTempRh,
       });
     }
     if (category === 'surface_micro') {
@@ -197,6 +255,7 @@ export function MonitoringEntryView({
         yeastMoldCfuPerCm2: mold,
         pathogenOrDnaDetected: surfacePathogen,
         disinfectionRef: 'HDVS 002',
+        customLimits: activeArea.customSurface,
       });
     }
     if (category === 'air_micro') {
@@ -227,6 +286,7 @@ export function MonitoringEntryView({
         yeastMoldCount: mold,
         pathogenOrDnaDetected: airPathogen,
         exposureMinutes: Number.isNaN(exp) ? 15 : exp,
+        customLimits: activeArea.customAir,
       });
     }
     if (category === 'uv_efficacy') {
@@ -257,34 +317,20 @@ export function MonitoringEntryView({
         lampHoursUsed: Number.isNaN(hrs) ? 0 : hrs,
       });
     }
-    const vel = Number(chemVelocityStr);
-    const pres = Number(chemPressureStr);
-    const lux = Number(chemLuxStr);
-    const water = Number(chemWaterStr);
-    const sash = Number(chemSashStr);
-    if (
-      [chemVelocityStr, chemPressureStr, chemLuxStr, chemWaterStr].some((s) => s.trim() === '') ||
-      [vel, pres, lux, water].some((v) => Number.isNaN(v))
-    ) {
-      return null;
-    }
-    return evaluateChemComfort({
-      areaId: activeArea.id,
-      areaName: activeArea.name,
-      pressureZone: activeArea.chemPressureZone || 'negative_chem_lab',
-      fumeHoodVelocityMs: vel,
-      differentialPressurePa: pres,
-      illuminanceLux: lux,
-      waterConductivityUsCm: water,
-      sashHeightCm: Number.isNaN(sash) ? 40 : sash,
-    });
+    return null;
   }, [
     activeArea,
+    activeTab,
     category,
     tempStr,
     rhStr,
     shift,
     equipmentCode,
+    equipTempStr,
+    equipMinStr,
+    equipMaxStr,
+    equipShift,
+    equipCodeStr,
     surfaceMethod,
     samplePointsStr,
     surfaceTpcStr,
@@ -303,11 +349,6 @@ export function MonitoringEntryView({
     uvB1Str,
     uvB2Str,
     uvHoursStr,
-    chemVelocityStr,
-    chemPressureStr,
-    chemLuxStr,
-    chemWaterStr,
-    chemSashStr,
   ]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -316,7 +357,7 @@ export function MonitoringEntryView({
     setSubmitBanner(null);
 
     if (!recordedBy.trim()) {
-      setFormError('Vui lòng nhập họ tên cán bộ thực hiện đo kiểm.');
+      setFormError('Vui lòng nhập tên nhân viên thực hiện đo kiểm.');
       return;
     }
     if (!recordedAt.trim()) {
@@ -414,13 +455,46 @@ export function MonitoringEntryView({
     }
   };
 
-  const protocolTabs: { id: MonitoringCategory; label: string; code: string }[] = [
-    { id: 'temp_rh', label: '4.1 Nhiệt độ & Độ ẩm', code: 'BM-VS/HH' },
-    { id: 'surface_micro', label: '4.2 Vi sinh bề mặt', code: 'BHVS 001/1' },
-    { id: 'air_micro', label: '4.3 Vi sinh không khí', code: 'BHVS 001/2' },
-    { id: 'uv_efficacy', label: '5. Hiệu năng đèn UV', code: 'BHVS 001/3' },
-    { id: 'chem_comfort', label: 'Hóa học & Tủ hút', code: 'BHHH 001/1' },
+  const protocolTabs: {
+    id: ProtocolTabId;
+    label: string;
+    code: string;
+    storageCategory: MonitoringCategory;
+  }[] = [
+    { id: 'temp_rh', label: 'Nhiệt độ & Độ ẩm', code: 'BMCL 05/23', storageCategory: 'temp_rh' },
+    { id: 'surface_micro', label: 'Vi sinh bề mặt', code: 'BHVS 001/1', storageCategory: 'surface_micro' },
+    { id: 'air_micro', label: 'Vi sinh không khí', code: 'BHVS 001/2', storageCategory: 'air_micro' },
+    { id: 'uv_efficacy', label: 'Hiệu năng đèn UV', code: 'BHVS 001/3', storageCategory: 'uv_efficacy' },
+    { id: 'equip_temp', label: 'Nhiệt độ thiết bị', code: 'BMCL 05/23', storageCategory: 'temp_rh' },
   ];
+
+  const logbookCategoryOptions: { id: MonitoringCategory; label: string; code: string }[] = [
+    { id: 'temp_rh', label: 'Nhiệt độ & Độ ẩm', code: 'BMCL 05/23' },
+    { id: 'surface_micro', label: 'Vi sinh bề mặt', code: 'BHVS 001/1' },
+    { id: 'air_micro', label: 'Vi sinh không khí', code: 'BHVS 001/2' },
+    { id: 'uv_efficacy', label: 'Hiệu năng đèn UV', code: 'BHVS 001/3' },
+  ];
+
+  const activeProtocolTab =
+    protocolTabs.find((tab) => tab.id === activeTab) || protocolTabs[0];
+
+  const applyEquipTempPreset = (presetKey: string) => {
+    setEquipPreset(presetKey);
+    const presets: Record<string, { min: string; max: string; sample: string }> = {
+      fridge_2_8: { min: '2.0', max: '8.0', sample: '4.5' },
+      freezer_m20: { min: '-25.0', max: '-15.0', sample: '-20.0' },
+      incubator_30: { min: '29.0', max: '31.0', sample: '30.0' },
+      incubator_37: { min: '36.0', max: '38.0', sample: '37.0' },
+      incubator_41_5: { min: '40.5', max: '42.5', sample: '41.5' },
+      oven_160_180: { min: '160.0', max: '180.0', sample: '170.0' },
+    };
+    const match = presets[presetKey];
+    if (match) {
+      setEquipMinStr(match.min);
+      setEquipMaxStr(match.max);
+      setEquipTempStr(match.sample);
+    }
+  };
 
   return (
     <div className="space-y-8">
@@ -431,12 +505,23 @@ export function MonitoringEntryView({
             key={tab.id}
             type="button"
             onClick={() => {
-              setCategory(tab.id);
+              setActiveTab(tab.id);
+              const nextGroups = buildMonitoringCatalogOptions(
+                areas,
+                equipment,
+                tab.storageCategory
+              );
+              const currentMatches =
+                nextGroups.matchingAreas.some((a) => a.id === areaId) ||
+                nextGroups.matchingEquipment.some((eq) => `eq::${eq.id}` === areaId);
+              if (!currentMatches && nextGroups.matchingAreas[0]) {
+                setAreaId(nextGroups.matchingAreas[0].id);
+              }
               setFormError('');
               setSubmitBanner(null);
             }}
             className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              category === tab.id
+              activeTab === tab.id
                 ? 'bg-white text-teal-800 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -446,7 +531,7 @@ export function MonitoringEntryView({
         ))}
       </div>
 
-      {/* Structured Measurement Form + Live ISO Threshold Evaluation */}
+      {/* Structured Measurement Form + Live Threshold Evaluation */}
       <form
         onSubmit={handleSubmit}
         noValidate
@@ -455,10 +540,10 @@ export function MonitoringEntryView({
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-slate-200">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Phiếu ghi nhận: {CATEGORY_LABELS[category]}
+              Phiếu kiểm soát {activeProtocolTab.label}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Hệ thống tự động đối chiếu ngưỡng ISO 17025 / GLP và kích hoạt quy trình CAPA khi vượt ngưỡng.
+              Hệ thống tự động đối chiếu ngưỡng quy định và kích hoạt quy trình CAPA khi vượt ngưỡng.
             </p>
           </div>
           {liveEval && (
@@ -471,8 +556,25 @@ export function MonitoringEntryView({
         {/* Common Header Fields */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
-            <label htmlFor="mon-area" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Khu vực / Thiết bị kiểm soát
+            <label
+              htmlFor="mon-area"
+              className="flex items-center justify-between gap-2 text-xs font-medium text-slate-700 mb-1.5"
+            >
+              <span>Khu vực / Thiết bị kiểm soát</span>
+              {onOpenCatalog && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onOpenCatalog(resolvedTarget.selectedEquipment ? 'equipment' : 'areas');
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900 hover:underline whitespace-nowrap"
+                >
+                  Danh mục dữ liệu
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </button>
+              )}
             </label>
             <select
               id="mon-area"
@@ -480,12 +582,52 @@ export function MonitoringEntryView({
               onChange={(e) => setAreaId(e.target.value)}
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
             >
-              {eligibleAreas.map((a) => (
-                <option key={a.id} value={a.id}>
-                  [{LAB_TYPE_LABELS[a.labType]}] {a.name}
-                </option>
-              ))}
+              {catalogGroups.matchingAreas.length > 0 && (
+                <optgroup label={`Khu vực chuẩn (${catalogGroups.matchingAreas.length})`}>
+                  {catalogGroups.matchingAreas.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      [{a.laboCode || LAB_TYPE_LABELS[a.labType]}] {a.code} — {a.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {catalogGroups.matchingEquipment.length > 0 && (
+                <optgroup
+                  label={`Thiết bị trong Danh mục (${catalogGroups.matchingEquipment.length})`}
+                >
+                  {catalogGroups.matchingEquipment.map((eq) => (
+                    <option key={`eq::${eq.id}`} value={`eq::${eq.id}`}>
+                      [TB · {eq.code}] {eq.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {catalogGroups.otherAreas.length > 0 && (
+                <optgroup
+                  label={`Khu vực khác trong Danh mục (${catalogGroups.otherAreas.length})`}
+                >
+                  {catalogGroups.otherAreas.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      [{a.laboCode || LAB_TYPE_LABELS[a.labType]}] {a.code} — {a.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
+            {activeArea && (
+              <p
+                data-testid="linked-catalog-meta"
+                className="mt-1 text-[11px] text-slate-500 font-mono leading-snug"
+              >
+                {resolvedTarget.selectedEquipment
+                  ? `TB: ${resolvedTarget.selectedEquipment.code} · KV: ${activeArea.code} · HC: ${resolvedTarget.selectedEquipment.calibrationDueDate}`
+                  : `Mã KV: ${activeArea.code}${activeArea.laboCode ? ` · Labo: ${activeArea.laboCode}` : ''}${
+                      resolvedTarget.recommendedEquipmentCode
+                        ? ` · TB: ${resolvedTarget.recommendedEquipmentCode}`
+                        : ''
+                    }`}
+              </p>
+            )}
           </div>
 
           <div>
@@ -503,7 +645,7 @@ export function MonitoringEntryView({
 
           <div>
             <label htmlFor="mon-analyst" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Cán bộ thực hiện
+              Nhân viên
             </label>
             <input
               id="mon-analyst"
@@ -511,7 +653,7 @@ export function MonitoringEntryView({
               list="catalog-personnel-list"
               value={recordedBy}
               onChange={(e) => setRecordedBy(e.target.value)}
-              placeholder="Ví dụ: KTV. Nguyễn Minh Anh"
+              placeholder=""
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
             />
             <datalist id="catalog-personnel-list">
@@ -525,7 +667,7 @@ export function MonitoringEntryView({
         </div>
 
         {/* Protocol-specific Numeric Inputs */}
-        {category === 'temp_rh' && (
+        {activeTab === 'temp_rh' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <label htmlFor="in-temp" className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -588,6 +730,113 @@ export function MonitoringEntryView({
                     </option>
                   ))}
               </datalist>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'equip_temp' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div>
+                <label htmlFor="in-eq-preset" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Dải nhiệt độ thiết bị
+                </label>
+                <select
+                  id="in-eq-preset"
+                  value={equipPreset}
+                  onChange={(e) => applyEquipTempPreset(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+                >
+                  <option value="fridge_2_8">Tủ mát / Bảo quản (2,0–8,0 °C)</option>
+                  <option value="freezer_m20">Tủ đông (-25,0 đến -15,0 °C)</option>
+                  <option value="incubator_30">Tủ ấm 30 °C (29,0–31,0 °C)</option>
+                  <option value="incubator_37">Tủ ấm 37 °C (36,0–38,0 °C)</option>
+                  <option value="incubator_41_5">Tủ ấm 41,5 °C (40,5–42,5 °C)</option>
+                  <option value="oven_160_180">Tủ sấy (160,0–180,0 °C)</option>
+                  <option value="custom">Tùy chỉnh ngưỡng (°C)</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="in-eq-code" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Mã thiết bị kiểm soát
+                </label>
+                <input
+                  id="in-eq-code"
+                  type="text"
+                  list="catalog-all-equip-list"
+                  value={equipCodeStr}
+                  onChange={(e) => setEquipCodeStr(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+                />
+                <datalist id="catalog-all-equip-list">
+                  {equipment.map((e) => (
+                    <option key={e.id} value={e.code}>
+                      {e.name}
+                    </option>
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label htmlFor="in-eq-shift" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Ca theo dõi hàng ngày
+                </label>
+                <select
+                  id="in-eq-shift"
+                  value={equipShift}
+                  onChange={(e) => setEquipShift(e.target.value as 'morning' | 'afternoon')}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+                >
+                  <option value="morning">Ca sáng (08:00)</option>
+                  <option value="afternoon">Ca chiều (14:00)</option>
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label htmlFor="in-eq-temp" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Nhiệt độ thực đo (°C)
+                </label>
+                <input
+                  id="in-eq-temp"
+                  type="number"
+                  step="0.1"
+                  value={equipTempStr}
+                  onChange={(e) => setEquipTempStr(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+                />
+              </div>
+              <div>
+                <label htmlFor="in-eq-min" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Ngưỡng min (°C)
+                </label>
+                <input
+                  id="in-eq-min"
+                  type="number"
+                  step="0.1"
+                  value={equipMinStr}
+                  onChange={(e) => {
+                    setEquipMinStr(e.target.value);
+                    setEquipPreset('custom');
+                  }}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+                />
+              </div>
+              <div>
+                <label htmlFor="in-eq-max" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Ngưỡng max (°C)
+                </label>
+                <input
+                  id="in-eq-max"
+                  type="number"
+                  step="0.1"
+                  value={equipMaxStr}
+                  onChange={(e) => {
+                    setEquipMaxStr(e.target.value);
+                    setEquipPreset('custom');
+                  }}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+                />
+              </div>
             </div>
           </div>
         )}
@@ -759,10 +1008,20 @@ export function MonitoringEntryView({
                 <input
                   id="in-uv-code"
                   type="text"
+                  list="catalog-uv-list"
                   value={uvLampCode}
                   onChange={(e) => setUvLampCode(e.target.value)}
                   className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md"
                 />
+                <datalist id="catalog-uv-list">
+                  {equipment
+                    .filter((e) => e.equipmentKind === 'uv_lamp')
+                    .map((e) => (
+                      <option key={e.id} value={e.code}>
+                        {e.name}
+                      </option>
+                    ))}
+                </datalist>
               </div>
               <div>
                 <label htmlFor="in-uv-strain" className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -847,94 +1106,22 @@ export function MonitoringEntryView({
           </div>
         )}
 
-        {category === 'chem_comfort' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            <div>
-              <label htmlFor="in-chem-vel" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Tốc độ gió tủ hút (m/s)
-              </label>
-              <input
-                id="in-chem-vel"
-                type="number"
-                step="0.01"
-                value={chemVelocityStr}
-                onChange={(e) => setChemVelocityStr(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label htmlFor="in-chem-pres" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Chênh áp phòng (Pa)
-              </label>
-              <input
-                id="in-chem-pres"
-                type="number"
-                step="0.5"
-                value={chemPressureStr}
-                onChange={(e) => setChemPressureStr(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label htmlFor="in-chem-lux" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Độ rọi ánh sáng (lux)
-              </label>
-              <input
-                id="in-chem-lux"
-                type="number"
-                min="0"
-                value={chemLuxStr}
-                onChange={(e) => setChemLuxStr(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label htmlFor="in-chem-h2o" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Độ dẫn nước loại I (µS/cm)
-              </label>
-              <input
-                id="in-chem-h2o"
-                type="number"
-                step="0.005"
-                min="0"
-                value={chemWaterStr}
-                onChange={(e) => setChemWaterStr(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label htmlFor="in-chem-sash" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Chiều cao cửa tủ (cm)
-              </label>
-              <input
-                id="in-chem-sash"
-                type="number"
-                min="0"
-                max="100"
-                value={chemSashStr}
-                onChange={(e) => setChemSashStr(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
-              />
-            </div>
-          </div>
-        )}
-
         {/* Notes */}
         <div>
           <label htmlFor="mon-notes" className="block text-xs font-medium text-slate-700 mb-1.5">
-            Ghi chú điều kiện thực tế / Số lô môi trường / Thiết bị đo
+            Ghi chú
           </label>
           <input
             id="mon-notes"
             type="text"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            placeholder="Ví dụ: Sau khử trùng HDVS 002, máy hút ẩm hoạt động bình thường..."
+            placeholder=""
             className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
           />
         </div>
 
-        {/* Real-time ISO 17025 / GLP Evaluation Preview */}
+        {/* Real-time Threshold Evaluation Preview */}
         {liveEval && (
           <div
             data-testid="live-evaluation-preview"
@@ -956,7 +1143,7 @@ export function MonitoringEntryView({
                     liveEval.status === 'pass' ? 'text-emerald-900' : 'text-rose-900'
                   }`}
                 >
-                  Đánh giá tức thì: {liveEval.status === 'pass' ? 'ĐẠT CHUẨN ISO/GLP' : 'KHÔNG ĐẠT — TỰ ĐỘNG KÍCH HOẠT CAPA'}
+                  Đánh giá: {liveEval.status === 'pass' ? 'ĐẠT' : 'KHÔNG ĐẠT — TỰ ĐỘNG KÍCH HOẠT CAPA'}
                 </span>
               </div>
               <span className="text-xs font-mono text-slate-600 tabular-nums">
@@ -1079,7 +1266,7 @@ export function MonitoringEntryView({
               className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
             >
               <option value="all">Mọi hạng mục</option>
-              {protocolTabs.map((tab) => (
+              {logbookCategoryOptions.map((tab) => (
                 <option key={tab.id} value={tab.id}>
                   {tab.label} ({tab.code})
                 </option>
@@ -1115,7 +1302,7 @@ export function MonitoringEntryView({
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                 Xóa mục{' '}
-                {protocolTabs.find((t) => t.id === activeBulkClearCategory)?.label} ({activeBulkClearCount})
+                {logbookCategoryOptions.find((t) => t.id === activeBulkClearCategory)?.label} ({activeBulkClearCount})
               </button>
             )}
           </div>

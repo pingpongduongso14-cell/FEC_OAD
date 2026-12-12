@@ -314,7 +314,7 @@
     },
     "CatalogItem": {
       "title": "CatalogItem",
-      "description": "Master data catalog record for laboratory areas, calibrated equipment, and personnel.",
+      "description": "Master data catalog record for laboratory areas, calibrated equipment, standards/thresholds, and personnel.",
       "type": "object",
       "properties": {
         "id": {
@@ -329,7 +329,7 @@
         },
         "itemType": {
           "type": "string",
-          "enum": ["area", "equipment", "personnel", "publish_record", "sheets_link"]
+          "enum": ["area", "equipment", "personnel", "standard", "publish_record", "sheets_link"]
         },
         "code": {
           "type": "string",
