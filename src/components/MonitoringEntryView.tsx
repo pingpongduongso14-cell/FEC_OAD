@@ -40,6 +40,10 @@ interface MonitoringEntryViewProps {
     evaluation: EvaluationResult
   ) => Promise<{ log: MonitoringLog; capa: { id: string } | null }>;
   onDeleteLog: (logId: string) => Promise<void>;
+  onDeleteLogsByCategory?: (
+    category: MonitoringCategory
+  ) => Promise<{ deletedLogs: number; deletedCapas: number }>;
+  canDeleteLogs?: boolean;
   onOpenCapa: (capaId: string) => void;
 }
 
@@ -59,6 +63,8 @@ export function MonitoringEntryView({
   defaultAnalystName,
   onRecordLog,
   onDeleteLog,
+  onDeleteLogsByCategory,
+  canDeleteLogs = true,
   onOpenCapa,
 }: MonitoringEntryViewProps) {
   const [category, setCategory] = useState<MonitoringCategory>(initialCategory);
@@ -365,13 +371,17 @@ export function MonitoringEntryView({
 
   // Logbook filtering
   const [filterLab, setFilterLab] = useState<'all' | LabType>('all');
+  const [filterCategory, setFilterCategory] = useState<'all' | MonitoringCategory>('all');
   const [filterStatus, setFilterStatus] = useState<'all' | 'pass' | 'fail'>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [confirmClearCat, setConfirmClearCat] = useState<MonitoringCategory | null>(null);
+  const [clearingCategory, setClearingCategory] = useState(false);
 
   const filteredLogs = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return logs.filter((l) => {
       if (filterLab !== 'all' && l.labType !== filterLab) return false;
+      if (filterCategory !== 'all' && l.category !== filterCategory) return false;
       if (filterStatus !== 'all' && l.status !== filterStatus) return false;
       if (
         q &&
@@ -384,7 +394,25 @@ export function MonitoringEntryView({
       }
       return true;
     });
-  }, [logs, filterLab, filterStatus, searchTerm]);
+  }, [logs, filterLab, filterCategory, filterStatus, searchTerm]);
+
+  const activeBulkClearCategory: MonitoringCategory =
+    filterCategory !== 'all' ? filterCategory : category;
+  const activeBulkClearCount = useMemo(
+    () => logs.filter((l) => l.category === activeBulkClearCategory).length,
+    [logs, activeBulkClearCategory]
+  );
+
+  const handleConfirmClearCategory = async () => {
+    if (!onDeleteLogsByCategory || !confirmClearCat) return;
+    setClearingCategory(true);
+    try {
+      await onDeleteLogsByCategory(confirmClearCat);
+      setConfirmClearCat(null);
+    } finally {
+      setClearingCategory(false);
+    }
+  };
 
   const protocolTabs: { id: MonitoringCategory; label: string; code: string }[] = [
     { id: 'temp_rh', label: '4.1 Nhiệt độ & Độ ẩm', code: 'BM-VS/HH' },
@@ -1041,6 +1069,23 @@ export function MonitoringEntryView({
               ))}
             </div>
 
+            <select
+              value={filterCategory}
+              onChange={(e) => {
+                setFilterCategory(e.target.value as 'all' | MonitoringCategory);
+                setConfirmClearCat(null);
+              }}
+              aria-label="Lọc theo hạng mục kiểm soát"
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+            >
+              <option value="all">Mọi hạng mục</option>
+              {protocolTabs.map((tab) => (
+                <option key={tab.id} value={tab.id}>
+                  {tab.label} ({tab.code})
+                </option>
+              ))}
+            </select>
+
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
               {(
                 [
@@ -1061,8 +1106,49 @@ export function MonitoringEntryView({
                 </button>
               ))}
             </div>
+
+            {onDeleteLogsByCategory && canDeleteLogs && activeBulkClearCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setConfirmClearCat(activeBulkClearCategory)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-md transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                Xóa mục{' '}
+                {protocolTabs.find((t) => t.id === activeBulkClearCategory)?.label} ({activeBulkClearCount})
+              </button>
+            )}
           </div>
         </div>
+
+        {confirmClearCat && (
+          <div className="px-5 py-3 bg-rose-50 border-b border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-rose-900">
+            <span>
+              Xác nhận xóa vĩnh viễn toàn bộ{' '}
+              <strong>{logs.filter((l) => l.category === confirmClearCat).length}</strong> ghi nhận
+              (và phiếu CAPA liên quan nếu có) thuộc mục{' '}
+              <strong>{CATEGORY_LABELS[confirmClearCat]}</strong>?
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={clearingCategory}
+                onClick={() => setConfirmClearCat(null)}
+                className="px-3 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={clearingCategory}
+                onClick={() => void handleConfirmClearCategory()}
+                className="px-3 py-1.5 font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded disabled:opacity-50"
+              >
+                {clearingCategory ? 'Đang xóa...' : 'Xác nhận xóa toàn bộ'}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse" data-testid="monitoring-logbook-table">

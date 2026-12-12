@@ -15,6 +15,7 @@ import {
   AirZoneType,
 } from './types';
 import { CATEGORY_LABELS, LAB_TYPE_LABELS, sanitizeString } from './isoRules';
+import { stripVietnameseDiacritics } from './vietnameseTelex';
 
 export const EQUIPMENT_KIND_LABELS: Record<EquipmentKind, string> = {
   thermo_hygrometer: 'Nhiệt ẩm kế',
@@ -313,17 +314,28 @@ export interface NewAreaDraft {
   chemPressureZone?: ChemPressureZone;
 }
 
+export function slugifyAreaCodeToAsciiId(code: string): string {
+  const ascii = stripVietnameseDiacritics(code)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 50);
+  return ascii || 'khu-vuc';
+}
+
 export function validateAreaDraft(
   draft: NewAreaDraft,
   existingAreas: LabAreaConfig[]
 ): { ok: true; area: LabAreaConfig } | { ok: false; error: string } {
-  const code = sanitizeString(draft.code.toUpperCase(), 32);
+  const code = sanitizeString(draft.code.replace(/\s+/g, ' '), 40);
   const name = sanitizeString(draft.name, 120);
 
-  if (!code || !/^[A-Z0-9_-]+$/.test(code)) {
+  if (!code || code.length < 2 || !/^[\p{L}\p{N}_\-/. ]+$/u.test(code)) {
     return {
       ok: false,
-      error: 'Mã khu vực không hợp lệ (chỉ gồm chữ in hoa, số, dấu gạch ngang hoặc gạch dưới, ví dụ: PTN-VS-04).',
+      error:
+        'Mã khu vực không hợp lệ (tối thiểu 2 ký tự; hỗ trợ chữ tiếng Việt có dấu, số, khoảng trắng, dấu "-", "_", "/", "."; ví dụ: PTN-VSCĐ-01 hoặc Phòng Cấy 01).',
     };
   }
   if (!name || name.length < 3) {
@@ -333,15 +345,28 @@ export function validateAreaDraft(
     return { ok: false, error: 'Vui lòng chọn ít nhất một hạng mục kiểm soát áp dụng.' };
   }
 
+  const normalizedCodeKey = code.toLocaleLowerCase('vi-VN');
   const duplicateCode = existingAreas.find(
-    (a) => a.code.toUpperCase() === code && a.id !== draft.id
+    (a) => a.code.toLocaleLowerCase('vi-VN') === normalizedCodeKey && a.id !== draft.id
   );
   if (duplicateCode) {
     return { ok: false, error: `Mã khu vực "${code}" đã tồn tại trong danh mục.` };
   }
 
-  const slug = code.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
-  const id = draft.id || `area-${slug}`;
+  let id = draft.id;
+  if (!id) {
+    const baseSlug = `area-${slugifyAreaCodeToAsciiId(code)}`;
+    const usedIds = new Set(existingAreas.map((a) => a.id));
+    if (!usedIds.has(baseSlug)) {
+      id = baseSlug;
+    } else {
+      let suffix = 2;
+      while (usedIds.has(`${baseSlug.slice(0, 58)}-${suffix}`)) {
+        suffix += 1;
+      }
+      id = `${baseSlug.slice(0, 58)}-${suffix}`;
+    }
+  }
 
   const area: LabAreaConfig = {
     id,

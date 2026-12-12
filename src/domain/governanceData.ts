@@ -316,7 +316,7 @@ export function extractSpreadsheetId(input: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  const urlMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]{15,120})/);
+  const urlMatch = trimmed.match(/\/spreadsheets(?:\/u\/\d+)?\/d\/([a-zA-Z0-9-_]{15,120})/);
   if (urlMatch && urlMatch[1]) {
     return urlMatch[1];
   }
@@ -326,6 +326,69 @@ export function extractSpreadsheetId(input: string): string | null {
   }
 
   return null;
+}
+
+export function extractSpreadsheetGid(input: string): number | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const gidMatch = trimmed.match(/[?&#]gid=(\d+)/);
+  if (!gidMatch) return null;
+  const parsed = Number(gidMatch[1]);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+export function formatSheetA1Range(sheetName: string, cellRange?: string): string {
+  const escaped = sheetName.replace(/'/g, "''");
+  const quotedTitle = `'${escaped}'`;
+  return cellRange ? `${quotedTitle}!${cellRange}` : quotedTitle;
+}
+
+export interface NormalizedSheetGrid {
+  headers: string[];
+  rows: string[][];
+  totalRows: number;
+  columnCount: number;
+}
+
+/**
+ * Normalizes Google Sheets API v4 ragged 2D cell arrays (which strip trailing empty cells)
+ * so every row has uniform column width and columns beyond row 0 are never truncated.
+ */
+export function normalizeSheetGrid(
+  rawValues: unknown[][] | undefined | null,
+  maxDataRows?: number
+): NormalizedSheetGrid {
+  if (!Array.isArray(rawValues) || rawValues.length === 0) {
+    return { headers: [], rows: [], totalRows: 0, columnCount: 0 };
+  }
+
+  const stringRows = rawValues.map((row) =>
+    Array.isArray(row) ? row.map((cell) => (cell === null || cell === undefined ? '' : String(cell))) : []
+  );
+
+  const columnCount = stringRows.reduce((max, row) => Math.max(max, row.length), 0);
+  if (columnCount === 0) {
+    return { headers: [], rows: [], totalRows: 0, columnCount: 0 };
+  }
+
+  const padded = stringRows.map((row) => {
+    if (row.length >= columnCount) return row;
+    return [...row, ...Array<string>(columnCount - row.length).fill('')];
+  });
+
+  const headers = padded[0].map((cell, idx) => (cell.trim() ? cell : `Cột ${idx + 1}`));
+  const allDataRows = padded.slice(1);
+  const rows =
+    typeof maxDataRows === 'number' && maxDataRows > 0
+      ? allDataRows.slice(0, maxDataRows)
+      : allDataRows;
+
+  return {
+    headers,
+    rows,
+    totalRows: allDataRows.length,
+    columnCount,
+  };
 }
 
 export interface SheetsSyncPayload {
@@ -582,3 +645,107 @@ export function buildAppDeepLink(origin: string, tab: string): string {
   const cleanOrigin = origin.replace(/\/+$/, '');
   return `${cleanOrigin}/?tab=${encodeURIComponent(tab)}`;
 }
+
+/**
+ * Safely resolves a relative repo data path or GitHub blob/raw HTTPS URL into a fetchable raw JSON URL.
+ * Rejects non-GitHub external hosts and unsafe URL schemes.
+ */
+export function resolveGitHubRawJsonUrl(
+  input: string
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Vui lòng nhập đường dẫn tệp JSON trên GitHub.' };
+  }
+
+  if (trimmed === './data/fec-shared-data.json' || trimmed === '/data/fec-shared-data.json') {
+    return { ok: true, url: '/data/fec-shared-data.json' };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      ok: false,
+      error:
+        'Đường dẫn không hợp lệ. Dùng link GitHub dạng https://github.com/<user>/<repo>/blob/main/public/data/fec-shared-data.json hoặc https://raw.githubusercontent.com/...',
+    };
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Chỉ hỗ trợ liên kết HTTPS an toàn từ GitHub.' };
+  }
+
+  if (parsed.hostname === 'raw.githubusercontent.com') {
+    if (!parsed.pathname.toLowerCase().endsWith('.json')) {
+      return { ok: false, error: 'Tệp đồng bộ GitHub phải có định dạng .json.' };
+    }
+    return { ok: true, url: parsed.toString() };
+  }
+
+  if (parsed.hostname === 'github.com') {
+    const match = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/(.+\.json)$/i);
+    if (!match) {
+      return {
+        ok: false,
+        error:
+          'Link GitHub cần trỏ tới tệp .json cụ thể (ví dụ: https://github.com/user/repo/blob/main/public/data/fec-shared-data.json).',
+      };
+    }
+    const [, owner, repo, branchAndPath] = match;
+    return {
+      ok: true,
+      url: `https://raw.githubusercontent.com/${owner}/${repo}/${branchAndPath}`,
+    };
+  }
+
+  return {
+    ok: false,
+    error: 'Chỉ chấp nhận đường dẫn từ github.com hoặc raw.githubusercontent.com.',
+  };
+}
+
+/**
+ * Builds a sanitized shared FEC bundle safe for committing to a shared GitHub repository.
+ * Strips personal Gmail addresses from accessPolicies so private user emails are not published.
+ */
+export function buildGitHubSharedBundle(params: {
+  exportedBy: string;
+  logs: MonitoringLog[];
+  capas: CapaTicket[];
+  reports: SavedReport[];
+  areas: LabAreaConfig[];
+  equipment: LabEquipmentItem[];
+  personnel: LabPersonnelItem[];
+  accessPolicies: AccessPolicy[];
+  publishRecords: PublishRecord[];
+}): FecBackupBundle {
+  const usedEmails = new Set<string>(
+    params.accessPolicies
+      .filter((p) => !p.email.toLowerCase().endsWith('@gmail.com'))
+      .map((p) => p.email.toLowerCase())
+  );
+  let fallbackIndex = 1;
+  const sanitizedPolicies = params.accessPolicies.map((p) => {
+    if (!p.email.toLowerCase().endsWith('@gmail.com')) return p;
+    let replacement =
+      p.role === 'admin' && !usedEmails.has('admin.fec@fec-lab.vn')
+        ? 'admin.fec@fec-lab.vn'
+        : `member${fallbackIndex++}.fec@fec-lab.vn`;
+    while (usedEmails.has(replacement)) {
+      replacement = `member${fallbackIndex++}.fec@fec-lab.vn`;
+    }
+    usedEmails.add(replacement);
+    return {
+      ...p,
+      email: replacement,
+      notes: 'Tài khoản mẫu cho kho GitHub dùng chung (thay bằng email nội bộ đơn vị).',
+    };
+  });
+  return buildBackupBundle({
+    ...params,
+    accessPolicies: sanitizedPolicies,
+  });
+}
+

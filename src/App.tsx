@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   ClipboardList,
   Cloud,
   Database,
+  ExternalLink,
   FileBarChart2,
   FileSpreadsheet,
   FolderKanban,
@@ -14,6 +16,7 @@ import {
   LogOut,
   Menu,
   Plus,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -30,6 +33,7 @@ import { MonitoringEntryView } from './components/MonitoringEntryView';
 import { ReportsView } from './components/ReportsView';
 import { SopFlowchartView } from './components/SopFlowchartView';
 import { AppTab, MonitoringCategory } from './domain/types';
+import { FIRESTORE_PRICING_URL, FIRESTORE_UPGRADE_URL } from './lib/firebase';
 import { LabStoreProvider, useLabStore } from './lib/labStore';
 
 const VALID_TABS: AppTab[] = [
@@ -73,6 +77,7 @@ function LabComfortShell() {
   const {
     user,
     isCloudMode,
+    quotaExceeded,
     loadingData,
     syncNotice,
     sheetsAccessToken,
@@ -90,11 +95,14 @@ function LabComfortShell() {
     isAccountLocked,
     setActiveRoleOverride,
     signInWithGoogle,
+    reauthorizeGoogleSheets,
+    invalidateSheetsToken,
     signOutUser,
     recordMonitoringLog,
     updateCapaTicket,
     saveComplianceReport,
     deleteLog,
+    deleteLogsByCategory,
     upsertArea,
     deleteArea,
     upsertEquipment,
@@ -106,8 +114,10 @@ function LabComfortShell() {
     addPublishRecord,
     deletePublishRecord,
     updateSheetsConfig,
+    applySheetsImport,
     restoreFromBackupBundle,
     seedCloudDemoData,
+    retryCloudSync,
     resetLocalDemoData,
     clearSyncNotice,
     showNotice,
@@ -235,6 +245,11 @@ function LabComfortShell() {
                   <Cloud className="w-3.5 h-3.5 text-teal-700 shrink-0" />
                   <span className="truncate">{user?.displayName || 'Tài khoản Google'}</span>
                 </>
+              ) : user && quotaExceeded ? (
+                <>
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="truncate">Lưu cục bộ (Hết hạn mức Cloud)</span>
+                </>
               ) : (
                 <>
                   <Database className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -247,9 +262,9 @@ function LabComfortShell() {
             </p>
           </div>
 
-          {isCloudMode ? (
+          {user ? (
             <div className="flex flex-col gap-1.5">
-              {logs.length === 0 && (
+              {isCloudMode && logs.length === 0 && (
                 <button
                   type="button"
                   onClick={seedCloudDemoData}
@@ -258,6 +273,14 @@ function LabComfortShell() {
                   Nạp dữ liệu mẫu lên Cloud
                 </button>
               )}
+              <button
+                type="button"
+                onClick={retryCloudSync}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50/70 border border-teal-200 hover:bg-teal-100 rounded-md transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {quotaExceeded ? 'Thử kết nối lại Cloud' : 'Làm mới từ Cloud'}
+              </button>
               <button
                 type="button"
                 onClick={signOutUser}
@@ -325,14 +348,14 @@ function LabComfortShell() {
             </div>
 
             <div className="p-4 border-t border-slate-200 shrink-0">
-              {isCloudMode ? (
+              {user ? (
                 <button
                   type="button"
                   onClick={signOutUser}
                   className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  Đăng xuất ({user?.displayName || 'Google'})
+                  Đăng xuất ({user.displayName || 'Google'})
                 </button>
               ) : (
                 <button
@@ -416,6 +439,56 @@ function LabComfortShell() {
             </div>
           )}
 
+          {quotaExceeded && (
+            <div
+              data-testid="firestore-quota-banner"
+              className="no-print mb-5 px-4 py-3.5 bg-amber-50 border border-amber-300 text-amber-950 text-xs rounded-md space-y-2.5"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-semibold text-amber-950">
+                    Cơ sở dữ liệu Firestore đã đạt hạn mức đọc miễn phí hàng ngày
+                  </p>
+                  <p className="text-amber-900 leading-relaxed">
+                    Ứng dụng đã tự động chuyển sang chế độ lưu cục bộ để bạn tiếp tục ghi nhận số
+                    liệu mà không bị gián đoạn. Hạn mức miễn phí (gói Spark / Enterprise) sẽ tự động
+                    đặt lại vào 00:00 giờ Thái Bình Dương (Pacific) ngày hôm sau, hoặc bạn có thể
+                    nâng cấp cơ sở dữ liệu ngay trên Firebase Console.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                <a
+                  href={FIRESTORE_UPGRADE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-white bg-amber-700 hover:bg-amber-800 rounded-md transition-colors"
+                >
+                  Nâng cấp gói Firestore
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <a
+                  href={FIRESTORE_PRICING_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-md transition-colors"
+                >
+                  Xem bảng giá Spark / Enterprise
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <button
+                  type="button"
+                  onClick={retryCloudSync}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-amber-900 hover:text-amber-950 underline"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Thử kết nối lại Cloud
+                </button>
+              </div>
+            </div>
+          )}
+
           {syncNotice && (
             <div className="no-print mb-5 px-4 py-3 bg-slate-900 text-white text-xs rounded-md flex items-center justify-between gap-4">
               <span>{syncNotice}</span>
@@ -456,6 +529,8 @@ function LabComfortShell() {
                   defaultAnalystName={defaultAnalyst}
                   onRecordLog={recordMonitoringLog}
                   onDeleteLog={deleteLog}
+                  onDeleteLogsByCategory={deleteLogsByCategory}
+                  canDeleteLogs={effectivePermissions.canDeleteLogs}
                   onOpenCapa={(capaId) => handleNavigate('capa', { capaId })}
                 />
               )}
@@ -526,9 +601,13 @@ function LabComfortShell() {
                   areas={areas}
                   equipment={equipment}
                   personnel={personnel}
+                  accessPolicies={accessPolicies}
                   permissions={effectivePermissions}
                   onSignInGoogle={signInWithGoogle}
+                  onReauthorizeGoogleSheets={reauthorizeGoogleSheets}
+                  onInvalidateSheetsToken={invalidateSheetsToken}
                   onUpdateSheetsConfig={updateSheetsConfig}
+                  onApplySheetsImport={applySheetsImport}
                   onNavigate={handleNavigate}
                   onNotify={showNotice}
                 />

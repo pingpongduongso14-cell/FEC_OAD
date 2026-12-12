@@ -189,11 +189,19 @@ test('Chemistry Comfort (BHHH 001/1): Fume hood velocity, pressure, lux, Type I 
 
 test('CAPA builder, compliance summary, and UTF-8 BOM CSV export work accurately', () => {
   const summary = computeComplianceSummary(SEED_MONITORING_LOGS, SEED_CAPA_TICKETS);
-  assert.equal(summary.totalRecords, 10);
-  assert.equal(summary.passRecords, 7);
-  assert.equal(summary.failRecords, 3);
-  assert.equal(summary.openCapas, 2);
+  assert.equal(summary.totalRecords, 8);
+  assert.equal(summary.passRecords, 6);
+  assert.equal(summary.failRecords, 2);
+  assert.equal(summary.openCapas, 1);
   assert.equal(summary.closedCapas, 1);
+  assert.equal(
+    SEED_MONITORING_LOGS.some((l) => l.category === 'chem_comfort'),
+    false
+  );
+  assert.equal(
+    SEED_CAPA_TICKETS.some((c) => c.category === 'chem_comfort'),
+    false
+  );
 
   const uvEval = evaluateUvEfficacy({
     areaId: 'vs-uv-room1',
@@ -214,5 +222,5 @@ test('CAPA builder, compliance summary, and UTF-8 BOM CSV export work accurately
   const csv = generateCsvExport(SEED_MONITORING_LOGS);
   assert.ok(csv.startsWith('\uFEFF'));
   assert.match(csv, /BHVS 001\/1/);
-  assert.match(csv, /BHHH 001\/1/);
+  assert.match(csv, /BM-HH-001\/0/);
 });

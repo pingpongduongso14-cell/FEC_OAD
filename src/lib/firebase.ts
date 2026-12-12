@@ -2,6 +2,12 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { isFirestoreQuotaError } from '../domain/firestoreSyncPayloads';
+
+export { isFirestoreQuotaError };
+
+export const FIRESTORE_PRICING_URL = 'https://firebase.google.com/pricing#cloud-firestore';
+export const FIRESTORE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
 
 const app = initializeApp(firebaseConfig);
 
@@ -17,6 +23,15 @@ GOOGLE_SHEETS_SCOPES.forEach((scope) => {
   googleProvider.addScope(scope);
 });
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export function createSheetsReauthProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  GOOGLE_SHEETS_SCOPES.forEach((scope) => {
+    provider.addScope(scope);
+  });
+  provider.setCustomParameters({ prompt: 'consent select_account' });
+  return provider;
+}
 
 // In-memory only OAuth access token cache (never persisted in localStorage/sessionStorage)
 let cachedSheetsAccessToken: string | null = null;

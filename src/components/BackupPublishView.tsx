@@ -7,8 +7,10 @@ import {
   ExternalLink,
   FileJson,
   FileSpreadsheet,
+  GitBranch,
   Globe,
   HardDriveDownload,
+  RefreshCw,
   RotateCcw,
   Send,
   Trash2,
@@ -22,7 +24,9 @@ import {
 import {
   buildAppDeepLink,
   buildBackupBundle,
+  buildGitHubSharedBundle,
   PUBLISH_CHANNEL_LABELS,
+  resolveGitHubRawJsonUrl,
   validateAndParseBackupJson,
 } from '../domain/governanceData';
 import { generateCsvExport } from '../domain/isoRules';
@@ -56,7 +60,7 @@ interface BackupPublishViewProps {
     draft: Omit<PublishRecord, 'id' | 'publishedAtIso'>
   ) => Promise<PublishRecord>;
   onDeletePublishRecord: (id: string) => Promise<void>;
-  onRestoreBackup: (bundle: FecBackupBundle) => void;
+  onRestoreBackup: (bundle: FecBackupBundle) => Promise<void> | void;
   onResetDemoData: () => void;
   onNavigate: (tab: AppTab) => void;
   onNotify: (msg: string) => void;
@@ -133,7 +137,13 @@ export function BackupPublishView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pendingRestore, setPendingRestore] = useState<FecBackupBundle | null>(null);
+  const [pendingRestoreSource, setPendingRestoreSource] = useState<'file' | 'github'>('file');
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
+
+  const [githubUrlInput, setGithubUrlInput] = useState('/data/fec-shared-data.json');
+  const [githubLoading, setGithubLoading] = useState(false);
+  const [githubError, setGithubError] = useState<string | null>(null);
 
   const [pubVersion, setPubVersion] = useState('v1.1.0');
   const [pubTitle, setPubTitle] = useState('');
@@ -223,6 +233,7 @@ export function BackupPublishView({
         setRestoreError(result.error);
         setPendingRestore(null);
       } else {
+        setPendingRestoreSource('file');
         setPendingRestore(result.bundle);
       }
     } catch {
@@ -232,10 +243,77 @@ export function BackupPublishView({
     }
   };
 
-  const handleConfirmRestore = () => {
+  const handleExportGitHubSharedJson = () => {
+    const bundle = buildGitHubSharedBundle({
+      exportedBy: defaultPublisher,
+      logs,
+      capas,
+      reports,
+      areas,
+      equipment,
+      personnel,
+      accessPolicies,
+      publishRecords,
+    });
+    triggerBlobDownload(
+      JSON.stringify(bundle, null, 2),
+      'fec-shared-data.json',
+      'application/json;charset=utf-8'
+    );
+    onNotify(
+      'Đã xuất tệp fec-shared-data.json (đã ẩn email cá nhân) — đặt vào public/data/ rồi đẩy lên GitHub để nhóm dùng chung.'
+    );
+  };
+
+  const handleLoadFromGitHub = async (targetInput: string) => {
+    setGithubError(null);
+    setRestoreError(null);
+    const resolved = resolveGitHubRawJsonUrl(targetInput);
+    if (!resolved.ok) {
+      setGithubError(resolved.error);
+      return;
+    }
+
+    setGithubLoading(true);
+    try {
+      const response = await fetch(resolved.url, { cache: 'no-store' });
+      if (!response.ok) {
+        setGithubError(
+          `Không thể tải dữ liệu từ đường dẫn GitHub (HTTP ${response.status}). Hãy kiểm tra kho công khai và đường dẫn tệp.`
+        );
+        return;
+      }
+      const rawText = await response.text();
+      const parsed = validateAndParseBackupJson(rawText);
+      if (!parsed.ok) {
+        setGithubError(parsed.error);
+        return;
+      }
+      setPendingRestoreSource('github');
+      setPendingRestore(parsed.bundle);
+      onNotify(
+        `Đã tải gói dữ liệu chia sẻ từ GitHub (${parsed.bundle.counts.logs} quan trắc, ${parsed.bundle.counts.areas} khu vực). Vui lòng xác nhận khôi phục.`
+      );
+    } catch {
+      setGithubError('Không thể kết nối tải tệp JSON từ GitHub. Vui lòng kiểm tra kết nối mạng.');
+    } finally {
+      setGithubLoading(false);
+    }
+  };
+
+  const handleConfirmRestore = async () => {
     if (!pendingRestore) return;
-    onRestoreBackup(pendingRestore);
-    setPendingRestore(null);
+    setRestoring(true);
+    try {
+      await onRestoreBackup(pendingRestore);
+      setPendingRestore(null);
+    } catch (err) {
+      setRestoreError(
+        err instanceof Error ? err.message : 'Không thể áp dụng gói dữ liệu khôi phục.'
+      );
+    } finally {
+      setRestoring(false);
+    }
   };
 
   const handleCreatePublish = async (e: React.FormEvent) => {
@@ -457,7 +535,7 @@ export function BackupPublishView({
               </p>
             )}
 
-            {pendingRestore && (
+            {pendingRestore && pendingRestoreSource === 'file' && (
               <div className="bg-amber-50 border border-amber-200 rounded-md p-3.5 space-y-2.5">
                 <div className="text-xs font-semibold text-amber-900">
                   Xác nhận khôi phục bản sao lưu ({pendingRestore.exportedAtIso.slice(0, 10)})
@@ -473,10 +551,11 @@ export function BackupPublishView({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={handleConfirmRestore}
-                    className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md"
+                    disabled={restoring}
+                    onClick={() => void handleConfirmRestore()}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-50 rounded-md"
                   >
-                    Xác nhận khôi phục
+                    {restoring ? 'Đang khôi phục...' : 'Xác nhận khôi phục'}
                   </button>
                   <button
                     type="button"
@@ -667,6 +746,139 @@ export function BackupPublishView({
           </div>
         </section>
       </div>
+
+      {/* GitHub Shared Repository Data Sync */}
+      <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <GitBranch className="w-4 h-4 text-teal-700" />
+              Đồng bộ dữ liệu lên GitHub để chia sẻ dùng chung
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Xuất gói dữ liệu chuẩn hóa <span className="font-mono text-slate-700">public/data/fec-shared-data.json</span>{' '}
+              (đã ẩn email cá nhân) để đẩy lên GitHub, hoặc nạp trực tiếp dữ liệu chuẩn từ kho GitHub dùng chung của nhóm.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleExportGitHubSharedJson}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Xuất fec-shared-data.json cho GitHub
+            </button>
+            <button
+              type="button"
+              disabled={githubLoading || !permissions.canBackupPublish}
+              onClick={() => void handleLoadFromGitHub('/data/fec-shared-data.json')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${githubLoading ? 'animate-spin' : ''}`} />
+              Tải bản chuẩn từ kho hiện tại
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-7 space-y-2">
+            <label htmlFor="github-json-url" className="block text-xs font-medium text-slate-700">
+              Nạp dữ liệu chuẩn từ liên kết tệp JSON trên GitHub
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="github-json-url"
+                type="text"
+                value={githubUrlInput}
+                onChange={(e) => setGithubUrlInput(e.target.value)}
+                placeholder="https://github.com/<user>/<repo>/blob/main/public/data/fec-shared-data.json"
+                className="flex-1 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-700"
+              />
+              <button
+                type="button"
+                disabled={githubLoading || !permissions.canBackupPublish}
+                onClick={() => void handleLoadFromGitHub(githubUrlInput)}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md disabled:opacity-50 whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5 text-teal-700" />
+                {githubLoading ? 'Đang tải...' : 'Tải từ GitHub'}
+              </button>
+            </div>
+            {githubError && (
+              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-3 py-2">
+                {githubError}
+              </p>
+            )}
+            {pendingRestore && pendingRestoreSource === 'github' && (
+              <div className="bg-amber-50 border border-amber-200 rounded-md p-3.5 space-y-2.5">
+                <div className="text-xs font-semibold text-amber-900">
+                  Xác nhận đồng bộ dữ liệu từ GitHub ({pendingRestore.exportedAtIso.slice(0, 10)})
+                </div>
+                <p className="text-[11px] text-amber-800 leading-relaxed">
+                  Gói chuẩn hóa hợp lệ gồm <strong>{pendingRestore.counts.logs}</strong> bản ghi quan trắc,{' '}
+                  <strong>{pendingRestore.counts.capas}</strong> phiếu CAPA,{' '}
+                  <strong>{pendingRestore.counts.areas}</strong> khu vực,{' '}
+                  <strong>{pendingRestore.counts.equipment}</strong> thiết bị và{' '}
+                  <strong>{pendingRestore.counts.accessPolicies}</strong> tài khoản phân quyền.
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={restoring}
+                    onClick={() => void handleConfirmRestore()}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-50 rounded-md"
+                  >
+                    {restoring ? 'Đang đồng bộ...' : 'Xác nhận khôi phục'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingRestore(null)}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-5 bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-700">
+                Lệnh Git đồng bộ lên GitHub (CLI)
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCopyText(
+                    'git-cli',
+                    'git init && git add . && git commit -m "chore: sync FEC ISO 17025 shared data" && git branch -M main && git push -u origin main'
+                  )
+                }
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline"
+              >
+                {copiedKey === 'git-cli' ? (
+                  <>
+                    <Check className="w-3 h-3" />
+                    Đã sao chép
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    Sao chép lệnh
+                  </>
+                )}
+              </button>
+            </div>
+            <pre className="text-[11px] font-mono text-slate-600 overflow-x-auto leading-relaxed">
+{`git add public/data/fec-shared-data.json .
+git commit -m "sync: FEC ISO 17025 data"
+git push -u origin main`}
+            </pre>
+          </div>
+        </div>
+      </section>
 
       {/* Live Deep-Links Directory Connected to FEC App */}
       <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">

@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Download,
   Edit3,
+  Keyboard,
   Plus,
   Search,
   Trash2,
@@ -20,6 +21,10 @@ import {
   validatePersonnelDraft,
 } from '../domain/catalogData';
 import { CATEGORY_LABELS, LAB_TYPE_LABELS } from '../domain/isoRules';
+import {
+  applyVietnameseTelexStep,
+  stripVietnameseDiacritics,
+} from '../domain/vietnameseTelex';
 import {
   AirZoneType,
   ChemPressureZone,
@@ -93,6 +98,9 @@ export function DataCatalogView({
   // Area form state
   const [editingAreaId, setEditingAreaId] = useState<string | undefined>(undefined);
   const [areaCode, setAreaCode] = useState<string>('');
+  const [areaCodeTelexEnabled, setAreaCodeTelexEnabled] = useState<boolean>(true);
+  const areaCodeComposingRef = useRef<boolean>(false);
+  const areaCodeInputRef = useRef<HTMLInputElement | null>(null);
   const [areaName, setAreaName] = useState<string>('');
   const [areaLabo, setAreaLabo] = useState<LaboCode>('VSCĐ');
   const [areaLabType, setAreaLabType] = useState<LabType>('micro');
@@ -138,15 +146,25 @@ export function DataCatalogView({
     return { microAreas, chemAreas, validEq, warnEq, activePersonnel };
   }, [areas, equipment, personnel, todayIso]);
 
-  const q = searchTerm.trim().toLowerCase();
+  const q = searchTerm.trim().toLocaleLowerCase('vi-VN');
+  const qAscii = stripVietnameseDiacritics(q);
 
   const filteredAreas = useMemo(() => {
     return areas.filter((a) => {
       if (labFilter !== 'all' && a.labType !== labFilter) return false;
-      if (q && !a.code.toLowerCase().includes(q) && !a.name.toLowerCase().includes(q)) return false;
-      return true;
+      if (!q) return true;
+      const codeLower = a.code.toLocaleLowerCase('vi-VN');
+      const nameLower = a.name.toLocaleLowerCase('vi-VN');
+      if (codeLower.includes(q) || nameLower.includes(q)) return true;
+      if (
+        stripVietnameseDiacritics(codeLower).includes(qAscii) ||
+        stripVietnameseDiacritics(nameLower).includes(qAscii)
+      ) {
+        return true;
+      }
+      return false;
     });
-  }, [areas, labFilter, q]);
+  }, [areas, labFilter, q, qAscii]);
 
   const filteredEquipment = useMemo(() => {
     return equipment.filter((e) => {
@@ -281,6 +299,30 @@ export function DataCatalogView({
     setAreaCategories((prev) =>
       prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
     );
+  };
+
+  const handleAreaCodeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rawNext = e.target.value;
+    const isNativeComposing =
+      areaCodeComposingRef.current ||
+      Boolean((e.nativeEvent as InputEvent & { isComposing?: boolean }).isComposing);
+
+    if (!areaCodeTelexEnabled || isNativeComposing) {
+      setAreaCode(rawNext);
+      return;
+    }
+
+    const caretPos = e.target.selectionStart ?? rawNext.length;
+    const { value, caret } = applyVietnameseTelexStep(areaCode, rawNext, caretPos);
+    setAreaCode(value);
+
+    if (value !== rawNext) {
+      window.requestAnimationFrame(() => {
+        if (areaCodeInputRef.current) {
+          areaCodeInputRef.current.setSelectionRange(caret, caret);
+        }
+      });
+    }
   };
 
   const handleSaveArea = async (e: React.FormEvent) => {
@@ -631,24 +673,54 @@ export function DataCatalogView({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
               <div>
-                <label htmlFor="cat-area-code" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Mã khu vực (ví dụ: PTN-VS-04)
-                </label>
+                <div className="min-h-[24px] flex items-center justify-between gap-2 mb-1.5">
+                  <label htmlFor="cat-area-code" className="block text-xs font-medium text-slate-700">
+                    Mã khu vực
+                  </label>
+                  <button
+                    type="button"
+                    aria-pressed={areaCodeTelexEnabled}
+                    onClick={() => setAreaCodeTelexEnabled((prev) => !prev)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded border transition-colors ${
+                      areaCodeTelexEnabled
+                        ? 'bg-teal-50 border-teal-600 text-teal-800'
+                        : 'bg-white border-slate-300 text-slate-500 hover:text-slate-800'
+                    }`}
+                    title="Bật bộ gõ tiếng Việt Telex trực tiếp trong ô Mã khu vực"
+                  >
+                    <Keyboard className="w-3 h-3" aria-hidden="true" />
+                    <span>{areaCodeTelexEnabled ? 'Tiếng Việt (Telex): Bật' : 'Telex: Tắt'}</span>
+                  </button>
+                </div>
                 <input
+                  ref={areaCodeInputRef}
                   id="cat-area-code"
                   type="text"
+                  lang="vi"
+                  maxLength={40}
                   value={areaCode}
-                  onChange={(e) => setAreaCode(e.target.value)}
-                  placeholder="PTN-VS-04"
+                  onCompositionStart={() => {
+                    areaCodeComposingRef.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    areaCodeComposingRef.current = false;
+                  }}
+                  onChange={handleAreaCodeChange}
+                  placeholder="PTN-VSCĐ-01 hoặc Phòng Cấy 01"
                   className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Hỗ trợ gõ tiếng Việt có dấu (UniKey hoặc Telex: dd→đ, aw→ă, oo→ô, ow→ơ, uw→ư, s/f/r/x/j).
+                </p>
               </div>
               <div>
-                <label htmlFor="cat-area-name" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Tên khu vực / Phòng / Thiết bị
-                </label>
+                <div className="min-h-[24px] flex items-center mb-1.5">
+                  <label htmlFor="cat-area-name" className="block text-xs font-medium text-slate-700">
+                    Tên khu vực / Phòng / Thiết bị
+                  </label>
+                </div>
                 <input
                   id="cat-area-name"
                   type="text"
@@ -659,9 +731,11 @@ export function DataCatalogView({
                 />
               </div>
               <div>
-                <label htmlFor="cat-area-lab" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Labo
-                </label>
+                <div className="min-h-[24px] flex items-center mb-1.5">
+                  <label htmlFor="cat-area-lab" className="block text-xs font-medium text-slate-700">
+                    Labo
+                  </label>
+                </div>
                 <select
                   id="cat-area-lab"
                   value={areaLabo}

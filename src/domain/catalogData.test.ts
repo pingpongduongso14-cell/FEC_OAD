@@ -6,10 +6,15 @@ import {
   evaluateCalibrationStatus,
   generateAreasCsv,
   ISO_STANDARDS_CATALOG,
+  slugifyAreaCodeToAsciiId,
   validateAreaDraft,
   validateEquipmentDraft,
   validatePersonnelDraft,
 } from './catalogData';
+import {
+  applyVietnameseTelexStep,
+  stripVietnameseDiacritics,
+} from './vietnameseTelex';
 import { LAB_AREAS } from './isoRules';
 import {
   SEED_CAPA_TICKETS,
@@ -37,10 +42,10 @@ test('evaluateCalibrationStatus classifies valid, due_soon (<=30d), and expired 
   });
 });
 
-test('validateAreaDraft rejects invalid codes, duplicates, and empty categories', () => {
+test('validateAreaDraft accepts Vietnamese diacritics & spaces, rejects invalid symbols/duplicates, and creates Firestore-safe ASCII IDs', () => {
   const badCode = validateAreaDraft(
     {
-      code: 'PTN VS 99',
+      code: 'PTN@VS#99',
       name: 'Phòng mới',
       labType: 'micro',
       categories: ['temp_rh'],
@@ -51,7 +56,7 @@ test('validateAreaDraft rejects invalid codes, duplicates, and empty categories'
 
   const dup = validateAreaDraft(
     {
-      code: 'PTN-VS-01',
+      code: 'ptn-vs-01',
       name: 'Phòng trùng mã',
       labType: 'micro',
       categories: ['temp_rh'],
@@ -60,23 +65,78 @@ test('validateAreaDraft rejects invalid codes, duplicates, and empty categories'
   );
   assert.equal(dup.ok, false);
 
-  const valid = validateAreaDraft(
+  const vnCode = validateAreaDraft(
     {
-      code: 'ptn-vs-04',
+      code: 'PTN-VSCĐ-04',
       name: 'Phòng Nuôi cấy Nấm men - Mốc',
       labType: 'micro',
+      laboCode: 'VSCĐ',
       categories: ['temp_rh', 'air_micro'],
       tempRhZone: 'micro_testing',
       airZone: 'processing',
     },
     LAB_AREAS
   );
-  assert.equal(valid.ok, true);
-  if (valid.ok) {
-    assert.equal(valid.area.code, 'PTN-VS-04');
-    assert.equal(valid.area.id, 'area-ptn-vs-04');
-    assert.equal(valid.area.tempRhZone, 'micro_testing');
+  assert.equal(vnCode.ok, true);
+  if (vnCode.ok) {
+    assert.equal(vnCode.area.code, 'PTN-VSCĐ-04');
+    assert.equal(vnCode.area.id, 'area-ptn-vscd-04');
+    assert.match(vnCode.area.id, /^[a-zA-Z0-9_-]+$/);
+    assert.equal(vnCode.area.tempRhZone, 'micro_testing');
   }
+
+  const vnSpaced = validateAreaDraft(
+    {
+      code: 'Phòng Cấy 01',
+      name: 'Phòng Cấy vô trùng trung tâm',
+      labType: 'micro',
+      laboCode: 'VSCĐ',
+      categories: ['temp_rh'],
+    },
+    LAB_AREAS
+  );
+  assert.equal(vnSpaced.ok, true);
+  if (vnSpaced.ok) {
+    assert.equal(vnSpaced.area.code, 'Phòng Cấy 01');
+    assert.equal(vnSpaced.area.id, 'area-phong-cay-01');
+    assert.match(vnSpaced.area.id, /^[a-zA-Z0-9_-]+$/);
+
+    // Distinct Vietnamese code that maps to the same ASCII slug must produce a unique ID
+    const sameAsciiSlug = validateAreaDraft(
+      {
+        code: 'Phong Cay 01',
+        name: 'Phòng Cấy phụ trợ',
+        labType: 'micro',
+        categories: ['temp_rh'],
+      },
+      [...LAB_AREAS, vnSpaced.area]
+    );
+    assert.equal(sameAsciiSlug.ok, true);
+    if (sameAsciiSlug.ok) {
+      assert.equal(sameAsciiSlug.area.id, 'area-phong-cay-01-2');
+    }
+  }
+});
+
+test('Vietnamese Telex input engine converts shapes, tones, undo keys, and diacritic stripping cleanly', () => {
+  const typeTelex = (seq: string): string => {
+    let val = '';
+    for (const ch of seq) {
+      val = applyVietnameseTelexStep(val, val + ch, val.length + 1).value;
+    }
+    return val;
+  };
+
+  assert.equal(typeTelex('PTN-VSCDD-01'), 'PTN-VSCĐ-01');
+  assert.equal(typeTelex('Phofng Caays 01'), 'Phòng Cấy 01');
+  assert.equal(typeTelex('KHO-MOOI-TRUOWFNG'), 'KHO-MÔI-TRƯỜNG');
+  assert.equal(typeTelex('KHO-HOAS-01'), 'KHO-HÓA-01');
+  // Undo double-key escape preserves literal ASCII when repeated
+  assert.equal(typeTelex('ddd'), 'dd');
+  // Standard ASCII codes remain intact
+  assert.equal(typeTelex('PTN-VS-04'), 'PTN-VS-04');
+  assert.equal(stripVietnameseDiacritics('Phòng Cấy VSCĐ-01'), 'Phong Cay VSCD-01');
+  assert.equal(slugifyAreaCodeToAsciiId('Phòng Cấy VSCĐ/01'), 'phong-cay-vscd-01');
 });
 
 test('validateEquipmentDraft and validatePersonnelDraft enforce required fields and uniqueness', () => {
