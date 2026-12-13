@@ -30,6 +30,23 @@ export type AirMethod = 'settle_plate' | 'air_sampler' | 'dna_check';
 
 export type ChemPressureZone = 'negative_chem_lab' | 'positive_balance_room';
 
+export type UvZoneType = 'uv_standard' | 'uv_bsc' | 'uv_strict';
+
+export type MassZoneType =
+  | 'analytical_balance'
+  | 'precision_balance'
+  | 'technical_balance'
+  | 'moisture_balance';
+
+export type OvenTempZoneType =
+  | 'incubator_30'
+  | 'incubator_37'
+  | 'incubator_44'
+  | 'drying_oven_105'
+  | 'sterilizing_oven_170'
+  | 'fridge_2_8'
+  | 'freezer_neg20';
+
 export interface CustomTempRhLimits {
   minTempC?: number | null;
   maxTempC: number;
@@ -51,6 +68,23 @@ export interface CustomAirLimits {
   strictLess?: boolean;
 }
 
+export interface CustomUvLimits {
+  minReductionPct: number;
+  maxLampHours?: number | null;
+}
+
+export interface CustomMassLimits {
+  maxTolerance: number;
+  unit: 'g' | 'mg';
+  checkWeightG?: number | null;
+}
+
+export interface CustomOvenTempLimits {
+  targetTempC?: number | null;
+  minTempC: number;
+  maxTempC: number;
+}
+
 export interface LabAreaConfig {
   id: string;
   name: string;
@@ -59,13 +93,21 @@ export interface LabAreaConfig {
   categories: MonitoringCategory[];
   monitorTemperature?: boolean;
   monitorHumidity?: boolean;
+  monitorMass?: boolean;
+  monitorOvenTemp?: boolean;
   tempRhZone?: TempRhZoneType;
   surfaceZone?: SurfaceZoneType;
   airZone?: AirZoneType;
+  uvZone?: UvZoneType;
+  massZone?: MassZoneType;
+  ovenTempZone?: OvenTempZoneType;
   chemPressureZone?: ChemPressureZone;
   customTempRh?: CustomTempRhLimits;
   customSurface?: CustomSurfaceLimits;
   customAir?: CustomAirLimits;
+  customUv?: CustomUvLimits;
+  customMass?: CustomMassLimits;
+  customOvenTemp?: CustomOvenTempLimits;
   code: string;
 }
 
@@ -79,6 +121,8 @@ export interface TempRhInput {
   shift: 'morning' | 'afternoon';
   equipmentCode: string;
   customLimits?: CustomTempRhLimits;
+  monitorTemperature?: boolean;
+  monitorHumidity?: boolean;
 }
 
 export interface EquipmentTempInput {
@@ -296,7 +340,7 @@ export type AppTab =
   | 'sheets'
   | 'access';
 
-export type AccessRole = 'admin' | 'qa_manager' | 'lab_manager' | 'analyst' | 'viewer';
+export type AccessRole = 'admin' | 'lab_manager' | 'qa_manager' | 'labo_head' | 'analyst' | 'viewer';
 
 export interface AccessPolicy {
   id: string;
@@ -310,19 +354,24 @@ export interface AccessPolicy {
   updatedAtIso: string;
 }
 
-export interface EffectivePermissions {
+export type PermissionKey =
+  | 'canRecordLogs'
+  | 'canDeleteLogs'
+  | 'canUpdateCapa'
+  | 'canCloseCapa'
+  | 'canManageCatalog'
+  | 'canExportReports'
+  | 'canSyncSheets'
+  | 'canBackupPublish'
+  | 'canManageAccess';
+
+export type RolePermissionFlags = Record<PermissionKey, boolean>;
+export type RolePermissionsMatrix = Record<AccessRole, RolePermissionFlags>;
+
+export interface EffectivePermissions extends RolePermissionFlags {
   role: AccessRole;
   roleLabel: string;
   allowedLabos: LaboCode[];
-  canRecordLogs: boolean;
-  canDeleteLogs: boolean;
-  canUpdateCapa: boolean;
-  canCloseCapa: boolean;
-  canManageCatalog: boolean;
-  canExportReports: boolean;
-  canSyncSheets: boolean;
-  canBackupPublish: boolean;
-  canManageAccess: boolean;
 }
 
 export interface PublishRecord {
@@ -368,6 +417,7 @@ export interface FecBackupBundle {
     personnel: number;
     accessPolicies: number;
     publishRecords: number;
+    standards?: number;
   };
   data: {
     logs: MonitoringLog[];
@@ -376,6 +426,7 @@ export interface FecBackupBundle {
     areas: LabAreaConfig[];
     equipment: LabEquipmentItem[];
     personnel: LabPersonnelItem[];
+    standards?: CatalogStandardItem[];
     accessPolicies: AccessPolicy[];
     publishRecords: PublishRecord[];
   };

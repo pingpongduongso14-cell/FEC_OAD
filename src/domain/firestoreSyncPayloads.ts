@@ -26,8 +26,9 @@ const VALID_CATEGORIES = new Set<MonitoringCategory>([
 
 const VALID_ROLES = new Set<AccessRole>([
   'admin',
-  'qa_manager',
   'lab_manager',
+  'qa_manager',
+  'labo_head',
   'analyst',
   'viewer',
 ]);
@@ -45,7 +46,8 @@ export type CatalogItemType =
   | 'personnel'
   | 'standard'
   | 'publish_record'
-  | 'sheets_link';
+  | 'sheets_link'
+  | 'role_matrix';
 
 export interface ExistingCloudCatalogMeta {
   ownerId: string;
@@ -154,13 +156,21 @@ export function buildAreaCatalogPayload(area: LabAreaConfig): Record<string, unk
   }
   if (area.monitorTemperature !== undefined) payload.monitorTemperature = area.monitorTemperature;
   if (area.monitorHumidity !== undefined) payload.monitorHumidity = area.monitorHumidity;
+  if (area.monitorMass !== undefined) payload.monitorMass = area.monitorMass;
+  if (area.monitorOvenTemp !== undefined) payload.monitorOvenTemp = area.monitorOvenTemp;
   if (area.tempRhZone) payload.tempRhZone = area.tempRhZone;
   if (area.surfaceZone) payload.surfaceZone = area.surfaceZone;
   if (area.airZone) payload.airZone = area.airZone;
+  if (area.uvZone) payload.uvZone = area.uvZone;
+  if (area.massZone) payload.massZone = area.massZone;
+  if (area.ovenTempZone) payload.ovenTempZone = area.ovenTempZone;
   if (area.chemPressureZone) payload.chemPressureZone = area.chemPressureZone;
   if (area.customTempRh) payload.customTempRh = area.customTempRh;
   if (area.customSurface) payload.customSurface = area.customSurface;
   if (area.customAir) payload.customAir = area.customAir;
+  if (area.customUv) payload.customUv = area.customUv;
+  if (area.customMass) payload.customMass = area.customMass;
+  if (area.customOvenTemp) payload.customOvenTemp = area.customOvenTemp;
   return sanitizeCatalogPayload(payload);
 }
 
@@ -212,6 +222,7 @@ export interface BuildSyncPlanInput {
   areas?: LabAreaConfig[];
   equipment?: LabEquipmentItem[];
   personnel?: LabPersonnelItem[];
+  standards?: CatalogStandardItem[];
   logs?: MonitoringLog[];
   capas?: CapaTicket[];
   accessPolicies?: AccessPolicy[];
@@ -308,6 +319,12 @@ export function buildFirestoreSyncPlan(input: BuildSyncPlanInput): FirestoreSync
   if (input.personnel) {
     for (const per of input.personnel.slice(0, 40)) {
       addCatalogOp(per.id, 'personnel', per.code, per.fullName, buildPersonnelCatalogPayload(per));
+    }
+  }
+
+  if (input.standards) {
+    for (const std of input.standards.slice(0, 60)) {
+      addCatalogOp(std.id, 'standard', std.formCode, std.parameterName, buildStandardCatalogPayload(std));
     }
   }
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Download,
   Edit3,
   Plus,
@@ -13,7 +14,14 @@ import {
   ACTIVE_PERSONNEL_SCOPES,
   EQUIPMENT_KIND_LABELS,
   evaluateCalibrationStatus,
+  findAreaCodeConflict,
+  findDuplicateAreaCodes,
+  findDuplicateEquipmentCodes,
+  findDuplicatePersonnelCodes,
+  findEquipmentCodeConflict,
+  findPersonnelCodeConflict,
   formatAreaCategoryLabels,
+  normalizeAreaCodeKey,
   formatPersonnelResponsibilities,
   formatPersonnelScopeLabel,
   generateAreasCsv,
@@ -45,11 +53,17 @@ import {
   ACTIVE_MONITORING_CATEGORIES,
   CATEGORY_LABELS,
   formatAirLimitsShort,
+  formatMassLimitsShort,
+  formatOvenTempLimitsShort,
   formatSurfaceLimitsShort,
   formatTempRhLimitsShort,
+  formatUvLimitsShort,
   getDefaultAirLimits,
+  getDefaultMassLimits,
+  getDefaultOvenTempLimits,
   getDefaultSurfaceLimits,
   getDefaultTempRhLimits,
+  getDefaultUvLimits,
   LAB_TYPE_LABELS,
 } from '../domain/isoRules';
 import { stripVietnameseDiacritics } from '../domain/vietnameseTelex';
@@ -58,18 +72,24 @@ import {
   CatalogStandardItem,
   ChemPressureZone,
   CustomAirLimits,
+  CustomMassLimits,
+  CustomOvenTempLimits,
   CustomSurfaceLimits,
   CustomTempRhLimits,
+  CustomUvLimits,
   EquipmentKind,
   LabAreaConfig,
   LabEquipmentItem,
   LaboCode,
   LabPersonnelItem,
   LabType,
+  MassZoneType,
   MonitoringCategory,
+  OvenTempZoneType,
   PersonnelRole,
   SurfaceZoneType,
   TempRhZoneType,
+  UvZoneType,
 } from '../domain/types';
 
 export type CatalogTab = 'areas' | 'equipment' | 'standards' | 'personnel';
@@ -89,6 +109,7 @@ interface DataCatalogViewProps {
   onUpsertStandard?: (standard: CatalogStandardItem) => Promise<void>;
   onDeleteStandard?: (standardId: string) => Promise<void>;
   onResetStandards?: () => Promise<void>;
+  canManageCatalog?: boolean;
   onQuickMonitorArea: (category: MonitoringCategory, areaId: string) => void;
 }
 
@@ -129,6 +150,7 @@ export function DataCatalogView({
   onUpsertStandard,
   onDeleteStandard,
   onResetStandards,
+  canManageCatalog = true,
   onQuickMonitorArea,
 }: DataCatalogViewProps) {
   const [activeSubTab, setActiveSubTab] = useState<CatalogTab>(initialSubTab);
@@ -152,9 +174,14 @@ export function DataCatalogView({
   const [areaCategories, setAreaCategories] = useState<MonitoringCategory[]>(['temp_rh']);
   const [areaMonitorTemp, setAreaMonitorTemp] = useState<boolean>(true);
   const [areaMonitorRh, setAreaMonitorRh] = useState<boolean>(true);
+  const [areaMonitorMass, setAreaMonitorMass] = useState<boolean>(false);
+  const [areaMonitorOvenTemp, setAreaMonitorOvenTemp] = useState<boolean>(false);
   const [areaTempZone, setAreaTempZone] = useState<TempRhZoneType>('micro_testing');
   const [areaSurfaceZone, setAreaSurfaceZone] = useState<SurfaceZoneType>('processing');
   const [areaAirZone, setAreaAirZone] = useState<AirZoneType>('processing');
+  const [areaUvZone, setAreaUvZone] = useState<UvZoneType>('uv_standard');
+  const [areaMassZone, setAreaMassZone] = useState<MassZoneType>('technical_balance');
+  const [areaOvenTempZone, setAreaOvenTempZone] = useState<OvenTempZoneType>('incubator_37');
   const [areaPressureZone, setAreaPressureZone] = useState<ChemPressureZone>('negative_chem_lab');
   const [editingTempLimits, setEditingTempLimits] = useState<boolean>(false);
   const [customTempLimits, setCustomTempLimits] = useState<CustomTempRhLimits | null>(null);
@@ -162,6 +189,13 @@ export function DataCatalogView({
   const [customSurfaceLimits, setCustomSurfaceLimits] = useState<CustomSurfaceLimits | null>(null);
   const [editingAirLimits, setEditingAirLimits] = useState<boolean>(false);
   const [customAirLimits, setCustomAirLimits] = useState<CustomAirLimits | null>(null);
+  const [editingUvLimits, setEditingUvLimits] = useState<boolean>(false);
+  const [customUvLimits, setCustomUvLimits] = useState<CustomUvLimits | null>(null);
+  const [editingMassLimits, setEditingMassLimits] = useState<boolean>(false);
+  const [customMassLimits, setCustomMassLimits] = useState<CustomMassLimits | null>(null);
+  const [editingOvenTempLimits, setEditingOvenTempLimits] = useState<boolean>(false);
+  const [customOvenTempLimits, setCustomOvenTempLimits] = useState<CustomOvenTempLimits | null>(null);
+  const [activeSpecializedTab, setActiveSpecializedTab] = useState<'uv' | 'mass' | 'oven'>('uv');
 
   // Equipment form state
   const [editingEqId, setEditingEqId] = useState<string | undefined>(undefined);
@@ -237,18 +271,14 @@ export function DataCatalogView({
   const filteredEquipment = useMemo(() => {
     return equipment.filter((e) => {
       if (labFilter !== 'all' && e.labType !== labFilter) return false;
-      if (
-        q &&
-        !e.code.toLowerCase().includes(q) &&
-        !e.name.toLowerCase().includes(q) &&
-        !e.areaName.toLowerCase().includes(q) &&
-        !e.calibrationCert.toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      return true;
+      if (!q) return true;
+      const fields = [e.code, e.name, e.areaName, e.calibrationCert];
+      return fields.some((val) => {
+        const lower = val.toLocaleLowerCase('vi-VN');
+        return lower.includes(q) || stripVietnameseDiacritics(lower).includes(qAscii);
+      });
     });
-  }, [equipment, labFilter, q]);
+  }, [equipment, labFilter, q, qAscii]);
 
   const filteredStandards = useMemo(() => {
     return standards.filter((s) => {
@@ -272,20 +302,85 @@ export function DataCatalogView({
   const filteredPersonnel = useMemo(() => {
     const matched = personnel.filter((p) => {
       if (!personnelScopeMatchesLabFilter(p, labFilter)) return false;
-      if (
-        q &&
-        !p.code.toLowerCase().includes(q) &&
-        !p.fullName.toLowerCase().includes(q) &&
-        !p.qualification.toLowerCase().includes(q) &&
-        !(PERSONNEL_ROLE_LABELS[p.role] || '').toLowerCase().includes(q) &&
-        !formatPersonnelScopeLabel(p).toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      return true;
+      if (!q) return true;
+      const fields = [
+        p.code,
+        p.fullName,
+        p.qualification,
+        PERSONNEL_ROLE_LABELS[p.role] || '',
+        formatPersonnelScopeLabel(p),
+      ];
+      return fields.some((val) => {
+        const lower = val.toLocaleLowerCase('vi-VN');
+        return lower.includes(q) || stripVietnameseDiacritics(lower).includes(qAscii);
+      });
     });
     return sortPersonnelByCodeAsc(matched);
-  }, [personnel, labFilter, q]);
+  }, [personnel, labFilter, q, qAscii]);
+
+  const duplicateAreaCodes = useMemo(
+    () => findDuplicateAreaCodes(areas),
+    [areas]
+  );
+
+  const duplicateAreaCodeKeys = useMemo(() => {
+    const keys = new Set<string>();
+    duplicateAreaCodes.forEach((items) => {
+      if (items[0]) keys.add(normalizeAreaCodeKey(items[0].code));
+    });
+    return keys;
+  }, [duplicateAreaCodes]);
+
+  const activeAreaCodeConflict = useMemo(
+    () => findAreaCodeConflict(areaCode, areas, editingAreaId),
+    [areaCode, areas, editingAreaId]
+  );
+
+  const assignedAreasByCode = useMemo(() => {
+    const map = new Map<string, LabAreaConfig>();
+    for (const a of areas) {
+      if (a.id === editingAreaId) continue;
+      const key = normalizeAreaCodeKey(a.code);
+      if (!key) continue;
+      if (!map.has(key)) {
+        map.set(key, a);
+      }
+    }
+    return map;
+  }, [areas, editingAreaId]);
+
+  const duplicateEquipmentCodes = useMemo(
+    () => findDuplicateEquipmentCodes(equipment),
+    [equipment]
+  );
+
+  const activeEqCodeConflict = useMemo(
+    () => findEquipmentCodeConflict(eqCode, equipment, editingEqId),
+    [eqCode, equipment, editingEqId]
+  );
+
+  const duplicatePersonnelCodes = useMemo(
+    () => findDuplicatePersonnelCodes(personnel),
+    [personnel]
+  );
+
+  const activePerCodeConflict = useMemo(
+    () => findPersonnelCodeConflict(perCode, personnel, editingPerId),
+    [perCode, personnel, editingPerId]
+  );
+
+  const assignedPersonnelByCode = useMemo(() => {
+    const map = new Map<string, LabPersonnelItem>();
+    for (const p of personnel) {
+      if (p.id === editingPerId) continue;
+      const code = p.code.trim().toUpperCase();
+      if (!code || code === '-') continue;
+      if (!map.has(code)) {
+        map.set(code, p);
+      }
+    }
+    return map;
+  }, [personnel, editingPerId]);
 
   const resetForms = () => {
     setFormError('');
@@ -297,9 +392,14 @@ export function DataCatalogView({
     setAreaCategories(['temp_rh']);
     setAreaMonitorTemp(true);
     setAreaMonitorRh(true);
+    setAreaMonitorMass(false);
+    setAreaMonitorOvenTemp(false);
     setAreaTempZone('micro_testing');
     setAreaSurfaceZone('processing');
     setAreaAirZone('processing');
+    setAreaUvZone('uv_standard');
+    setAreaMassZone('technical_balance');
+    setAreaOvenTempZone('incubator_37');
     setAreaPressureZone('negative_chem_lab');
     setEditingTempLimits(false);
     setCustomTempLimits(null);
@@ -307,6 +407,13 @@ export function DataCatalogView({
     setCustomSurfaceLimits(null);
     setEditingAirLimits(false);
     setCustomAirLimits(null);
+    setEditingUvLimits(false);
+    setCustomUvLimits(null);
+    setEditingMassLimits(false);
+    setCustomMassLimits(null);
+    setEditingOvenTempLimits(false);
+    setCustomOvenTempLimits(null);
+    setActiveSpecializedTab('uv');
 
     setEditingEqId(undefined);
     setEqCode('');
@@ -359,9 +466,14 @@ export function DataCatalogView({
     const hasTempRh = nextCats.includes('temp_rh');
     setAreaMonitorTemp(hasTempRh && area.monitorTemperature !== false);
     setAreaMonitorRh(hasTempRh && area.monitorHumidity !== false);
+    setAreaMonitorMass(Boolean(area.monitorMass));
+    setAreaMonitorOvenTemp(Boolean(area.monitorOvenTemp));
     setAreaTempZone(area.tempRhZone || (area.labType === 'micro' ? 'micro_testing' : 'chem_testing'));
     setAreaSurfaceZone(area.surfaceZone || 'processing');
     setAreaAirZone(area.airZone || 'processing');
+    setAreaUvZone(area.uvZone || 'uv_standard');
+    setAreaMassZone(area.massZone || 'technical_balance');
+    setAreaOvenTempZone(area.ovenTempZone || 'incubator_37');
     setAreaPressureZone(area.chemPressureZone || 'negative_chem_lab');
     setCustomTempLimits(area.customTempRh ? { ...area.customTempRh } : null);
     setEditingTempLimits(Boolean(area.customTempRh));
@@ -369,6 +481,21 @@ export function DataCatalogView({
     setEditingSurfaceLimits(Boolean(area.customSurface));
     setCustomAirLimits(area.customAir ? { ...area.customAir } : null);
     setEditingAirLimits(Boolean(area.customAir));
+    setCustomUvLimits(area.customUv ? { ...area.customUv } : null);
+    setEditingUvLimits(Boolean(area.customUv));
+    setCustomMassLimits(area.customMass ? { ...area.customMass } : null);
+    setEditingMassLimits(Boolean(area.customMass));
+    setCustomOvenTempLimits(area.customOvenTemp ? { ...area.customOvenTemp } : null);
+    setEditingOvenTempLimits(Boolean(area.customOvenTemp));
+    if (nextCats.includes('uv_efficacy')) {
+      setActiveSpecializedTab('uv');
+    } else if (area.monitorMass) {
+      setActiveSpecializedTab('mass');
+    } else if (area.monitorOvenTemp) {
+      setActiveSpecializedTab('oven');
+    } else {
+      setActiveSpecializedTab('uv');
+    }
     setFormOpen(true);
   };
 
@@ -447,9 +574,21 @@ export function DataCatalogView({
   };
 
   const toggleAreaCategory = (cat: MonitoringCategory) => {
-    setAreaCategories((prev) =>
-      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
-    );
+    setAreaCategories((prev) => {
+      const exists = prev.includes(cat);
+      if (!exists && cat === 'uv_efficacy') {
+        setActiveSpecializedTab('uv');
+      }
+      return exists ? prev.filter((c) => c !== cat) : [...prev, cat];
+    });
+  };
+
+  const toggleAreaMassFlag = () => {
+    setAreaMonitorMass((prev) => {
+      const next = !prev;
+      if (next) setActiveSpecializedTab('mass');
+      return next;
+    });
   };
 
   const toggleAreaTempFlag = () => {
@@ -472,6 +611,7 @@ export function DataCatalogView({
 
   const handleAreaCodeSelect = (nextCode: string) => {
     setAreaCode(nextCode);
+    if (formError) setFormError('');
     const inferredLabo = inferLaboFromAreaCode(nextCode);
     if (inferredLabo) {
       const nextLab: LabType = inferredLabo === 'VSCĐ' || inferredLabo === 'SHPT' ? 'micro' : 'chem';
@@ -494,13 +634,21 @@ export function DataCatalogView({
         categories: areaCategories,
         monitorTemperature: areaMonitorTemp,
         monitorHumidity: areaMonitorRh,
+        monitorMass: areaMonitorMass,
+        monitorOvenTemp: areaMonitorOvenTemp,
         tempRhZone: areaTempZone,
         surfaceZone: areaSurfaceZone,
         airZone: areaAirZone,
+        uvZone: areaUvZone,
+        massZone: areaMassZone,
+        ovenTempZone: areaOvenTempZone,
         chemPressureZone: areaPressureZone,
         ...(customTempLimits ? { customTempRh: customTempLimits } : {}),
         ...(customSurfaceLimits ? { customSurface: customSurfaceLimits } : {}),
         ...(customAirLimits ? { customAir: customAirLimits } : {}),
+        ...(customUvLimits ? { customUv: customUvLimits } : {}),
+        ...(customMassLimits ? { customMass: customMassLimits } : {}),
+        ...(customOvenTempLimits ? { customOvenTemp: customOvenTempLimits } : {}),
       },
       areas
     );
@@ -820,7 +968,7 @@ export function DataCatalogView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {activeSubTab === 'standards' && onResetStandards && (
+              {canManageCatalog && activeSubTab === 'standards' && onResetStandards && (
                 <button
                   type="button"
                   onClick={() => void handleResetStandards()}
@@ -839,7 +987,7 @@ export function DataCatalogView({
                 <Download className="w-3.5 h-3.5" />
                 Xuất CSV
               </button>
-              {primaryAddLabel && (
+              {canManageCatalog && primaryAddLabel && (
                 <button
                   type="button"
                   onClick={openAddForm}
@@ -923,19 +1071,44 @@ export function DataCatalogView({
                 <select
                   id="cat-area-code"
                   value={areaCode}
+                  aria-invalid={Boolean(activeAreaCodeConflict)}
                   onChange={(e) => handleAreaCodeSelect(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+                  className={`w-full px-3 py-2 text-sm font-mono bg-white border rounded-md focus:outline-none focus:ring-2 ${
+                    activeAreaCodeConflict
+                      ? 'border-rose-500 text-rose-800 focus:ring-rose-500/20 focus:border-rose-600'
+                      : 'border-slate-300 focus:ring-teal-600/30 focus:border-teal-700'
+                  }`}
                 >
                   <option value="">— Chọn mã khu vực/Thiết bị —</option>
                   {areaCode && !PRESET_AREA_CODES.includes(areaCode) && (
-                    <option value={areaCode}>{areaCode}</option>
-                  )}
-                  {PRESET_AREA_CODES.map((code) => (
-                    <option key={code} value={code}>
-                      {code}
+                    <option value={areaCode}>
+                      {assignedAreasByCode.has(normalizeAreaCodeKey(areaCode))
+                        ? `${areaCode} (Đã dùng: ${assignedAreasByCode.get(normalizeAreaCodeKey(areaCode))?.name})`
+                        : areaCode}
                     </option>
-                  ))}
+                  )}
+                  {PRESET_AREA_CODES.map((code) => {
+                    const owner = assignedAreasByCode.get(normalizeAreaCodeKey(code));
+                    return (
+                      <option key={code} value={code}>
+                        {owner ? `${code} (Đã dùng: ${owner.name})` : code}
+                      </option>
+                    );
+                  })}
                 </select>
+                {activeAreaCodeConflict && (
+                  <p
+                    role="alert"
+                    data-testid="area-code-duplicate-error"
+                    className="mt-1.5 text-[11px] font-medium text-rose-700 flex items-start gap-1"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      Mã Khu vực/Thiết bị &ldquo;{areaCode.trim()}&rdquo; đã bị trùng lắp với{' '}
+                      <strong>{activeAreaCodeConflict.name}</strong>. Vui lòng chọn mã khác.
+                    </span>
+                  </p>
+                )}
               </div>
               <div>
                 <div className="min-h-[24px] flex items-center mb-1.5">
@@ -1027,6 +1200,15 @@ export function DataCatalogView({
                     {AREA_CATEGORY_CHECKBOX_LABELS[cat]}
                   </label>
                 ))}
+                <label className="inline-flex items-center gap-2 text-xs text-slate-800 bg-white border border-slate-200 px-3 py-1.5 rounded-md cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={areaMonitorMass}
+                    onChange={toggleAreaMassFlag}
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
+                  />
+                  Khối lượng
+                </label>
               </div>
             </div>
 
@@ -1192,12 +1374,12 @@ export function DataCatalogView({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="cat-area-surfzone" className="block text-xs font-medium text-slate-700">
-                      Phân vùng Vi sinh bề mặt
+                      Ngưỡng vi sinh bề mặt
                     </label>
                     <button
                       type="button"
                       aria-expanded={editingSurfaceLimits}
-                      aria-label="Chỉnh sửa phân vùng Vi sinh bề mặt"
+                      aria-label="Chỉnh sửa ngưỡng vi sinh bề mặt"
                       onClick={() => {
                         if (!editingSurfaceLimits && !customSurfaceLimits) {
                           setCustomSurfaceLimits(getDefaultSurfaceLimits(areaSurfaceZone));
@@ -1307,12 +1489,12 @@ export function DataCatalogView({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="cat-area-airzone" className="block text-xs font-medium text-slate-700">
-                      Phân vùng Vi sinh không khí
+                      Ngưỡng vi sinh không khí
                     </label>
                     <button
                       type="button"
                       aria-expanded={editingAirLimits}
-                      aria-label="Chỉnh sửa phân vùng Vi sinh không khí"
+                      aria-label="Chỉnh sửa ngưỡng vi sinh không khí"
                       onClick={() => {
                         if (!editingAirLimits && !customAirLimits) {
                           setCustomAirLimits(getDefaultAirLimits(areaAirZone));
@@ -1439,6 +1621,473 @@ export function DataCatalogView({
               )}
             </div>
 
+            {/* Specialized Equipment & Threshold Tabs */}
+            <div
+              data-testid="area-specialized-threshold-tabs"
+              className="bg-white border border-slate-200 rounded-md overflow-hidden"
+            >
+              <div
+                role="tablist"
+                aria-label="Thiết lập ngưỡng chuyên biệt"
+                className="flex flex-wrap items-center gap-1 p-1.5 bg-slate-100 border-b border-slate-200"
+              >
+                {(
+                  [
+                    {
+                      id: 'uv' as const,
+                      label: 'Ngưỡng hiệu năng đèn UV',
+                      enabled: areaCategories.includes('uv_efficacy'),
+                      testId: 'threshold-tab-uv',
+                    },
+                    {
+                      id: 'mass' as const,
+                      label: 'Ngưỡng khối lượng cân kỹ thuật',
+                      enabled: areaMonitorMass,
+                      testId: 'threshold-tab-mass',
+                    },
+                    {
+                      id: 'oven' as const,
+                      label: 'Ngưỡng nhiệt độ tủ ấm/tủ sấy',
+                      enabled: areaMonitorOvenTemp,
+                      testId: 'threshold-tab-oven',
+                    },
+                  ]
+                ).map((tab) => {
+                  const isActive = activeSpecializedTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      data-testid={tab.testId}
+                      aria-selected={isActive}
+                      onClick={() => setActiveSpecializedTab(tab.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                        isActive
+                          ? 'bg-white text-teal-800 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          tab.enabled ? 'bg-emerald-500' : 'bg-slate-300'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div role="tabpanel" className="p-3.5 space-y-3">
+                {activeSpecializedTab === 'uv' && (
+                  <div className="space-y-2.5" data-testid="threshold-panel-uv">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={areaCategories.includes('uv_efficacy')}
+                          onChange={() => toggleAreaCategory('uv_efficacy')}
+                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
+                        />
+                        <span>Áp dụng Ngưỡng hiệu năng đèn UV (BHVS 001/3)</span>
+                      </label>
+                      <button
+                        type="button"
+                        aria-expanded={editingUvLimits}
+                        aria-label="Chỉnh sửa ngưỡng hiệu năng đèn UV"
+                        onClick={() => {
+                          if (!editingUvLimits && !customUvLimits) {
+                            setCustomUvLimits(getDefaultUvLimits(areaUvZone));
+                          }
+                          if (!areaCategories.includes('uv_efficacy')) {
+                            setAreaCategories((prev) =>
+                              prev.includes('uv_efficacy') ? prev : [...prev, 'uv_efficacy']
+                            );
+                          }
+                          setEditingUvLimits((prev) => !prev);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
+                      >
+                        <Edit3 className="w-3 h-3" aria-hidden="true" />
+                        <span>{editingUvLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
+                      </button>
+                    </div>
+                    <div className="max-w-md">
+                      <label htmlFor="cat-area-uvzone" className="sr-only">
+                        Ngưỡng hiệu năng đèn UV
+                      </label>
+                      <select
+                        id="cat-area-uvzone"
+                        value={areaUvZone}
+                        onChange={(e) => {
+                          const nextZone = e.target.value as UvZoneType;
+                          setAreaUvZone(nextZone);
+                          if (!areaCategories.includes('uv_efficacy')) {
+                            setAreaCategories((prev) =>
+                              prev.includes('uv_efficacy') ? prev : [...prev, 'uv_efficacy']
+                            );
+                          }
+                          if (customUvLimits) {
+                            setCustomUvLimits(getDefaultUvLimits(nextZone));
+                          }
+                        }}
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
+                      >
+                        <option value="uv_standard">Đèn UV phòng cấy chuẩn (Giảm ≥ 80% · ≤ 2500 giờ)</option>
+                        <option value="uv_bsc">Đèn UV tủ ATSH cấp II (Giảm ≥ 80% · ≤ 2000 giờ)</option>
+                        <option value="uv_strict">Đèn UV phòng vô trùng nghiêm ngặt (Giảm ≥ 90% · ≤ 1500 giờ)</option>
+                      </select>
+                    </div>
+                    {customUvLimits && !editingUvLimits && (
+                      <div className="text-[11px] font-mono text-teal-800">
+                        Tùy chỉnh: {formatUvLimitsShort(customUvLimits)}
+                      </div>
+                    )}
+                    {editingUvLimits && customUvLimits && (
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5 max-w-md">
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div>
+                            <label htmlFor="cat-uv-minpct" className="block text-[11px] text-slate-600 mb-1">
+                              Tỷ lệ diệt khuẩn min (%)
+                            </label>
+                            <input
+                              id="cat-uv-minpct"
+                              type="number"
+                              min="1"
+                              max="100"
+                              step="1"
+                              value={customUvLimits.minReductionPct}
+                              onChange={(e) =>
+                                setCustomUvLimits({
+                                  ...customUvLimits,
+                                  minReductionPct: Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="cat-uv-hours" className="block text-[11px] text-slate-600 mb-1">
+                              Giới hạn giờ đèn (giờ)
+                            </label>
+                            <input
+                              id="cat-uv-hours"
+                              type="number"
+                              min="1"
+                              step="100"
+                              value={customUvLimits.maxLampHours ?? ''}
+                              onChange={(e) =>
+                                setCustomUvLimits({
+                                  ...customUvLimits,
+                                  maxLampHours: e.target.value === '' ? null : Number(e.target.value),
+                                })
+                              }
+                              placeholder="Không giới hạn"
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex justify-end pt-1 border-t border-slate-200">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCustomUvLimits(null);
+                              setEditingUvLimits(false);
+                            }}
+                            className="text-[11px] text-slate-500 hover:text-slate-800"
+                          >
+                            Khôi phục mặc định
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeSpecializedTab === 'mass' && (
+                  <div className="space-y-2.5" data-testid="threshold-panel-mass">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={areaMonitorMass}
+                          onChange={() => setAreaMonitorMass((prev) => !prev)}
+                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
+                        />
+                        <span>Áp dụng Ngưỡng khối lượng cân kỹ thuật</span>
+                      </label>
+                      <button
+                        type="button"
+                        aria-expanded={editingMassLimits}
+                        aria-label="Chỉnh sửa ngưỡng khối lượng cân kỹ thuật"
+                        onClick={() => {
+                          if (!editingMassLimits && !customMassLimits) {
+                            setCustomMassLimits(getDefaultMassLimits(areaMassZone));
+                          }
+                          if (!areaMonitorMass) {
+                            setAreaMonitorMass(true);
+                          }
+                          setEditingMassLimits((prev) => !prev);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
+                      >
+                        <Edit3 className="w-3 h-3" aria-hidden="true" />
+                        <span>{editingMassLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
+                      </button>
+                    </div>
+                    <div className="max-w-md">
+                      <label htmlFor="cat-area-masszone" className="sr-only">
+                        Ngưỡng khối lượng cân kỹ thuật
+                      </label>
+                      <select
+                        id="cat-area-masszone"
+                        value={areaMassZone}
+                        onChange={(e) => {
+                          const nextZone = e.target.value as MassZoneType;
+                          setAreaMassZone(nextZone);
+                          if (!areaMonitorMass) {
+                            setAreaMonitorMass(true);
+                          }
+                          if (customMassLimits) {
+                            setCustomMassLimits(getDefaultMassLimits(nextZone));
+                          }
+                        }}
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
+                      >
+                        <option value="analytical_balance">Cân phân tích (± 0,2 mg · quả chuẩn 100 g)</option>
+                        <option value="precision_balance">Cân kỹ thuật chính xác (± 2 mg · quả chuẩn 200 g)</option>
+                        <option value="technical_balance">Cân kỹ thuật thông thường (± 0,02 g · quả chuẩn 500 g)</option>
+                        <option value="moisture_balance">Cân sấy ẩm / cân đĩa (± 0,1 g · quả chuẩn 50 g)</option>
+                      </select>
+                    </div>
+                    {customMassLimits && !editingMassLimits && (
+                      <div className="text-[11px] font-mono text-teal-800">
+                        Tùy chỉnh: {formatMassLimitsShort(customMassLimits)}
+                      </div>
+                    )}
+                    {editingMassLimits && customMassLimits && (
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5 max-w-lg">
+                        <div className="grid grid-cols-3 gap-2.5">
+                          <div>
+                            <label htmlFor="cat-mass-tol" className="block text-[11px] text-slate-600 mb-1">
+                              Sai số cho phép (±)
+                            </label>
+                            <input
+                              id="cat-mass-tol"
+                              type="number"
+                              min="0.0001"
+                              step="0.001"
+                              value={customMassLimits.maxTolerance}
+                              onChange={(e) =>
+                                setCustomMassLimits({
+                                  ...customMassLimits,
+                                  maxTolerance: Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="cat-mass-unit" className="block text-[11px] text-slate-600 mb-1">
+                              Đơn vị
+                            </label>
+                            <select
+                              id="cat-mass-unit"
+                              value={customMassLimits.unit}
+                              onChange={(e) =>
+                                setCustomMassLimits({
+                                  ...customMassLimits,
+                                  unit: e.target.value === 'mg' ? 'mg' : 'g',
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            >
+                              <option value="mg">mg</option>
+                              <option value="g">g</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label htmlFor="cat-mass-weight" className="block text-[11px] text-slate-600 mb-1">
+                              Quả chuẩn (g)
+                            </label>
+                            <input
+                              id="cat-mass-weight"
+                              type="number"
+                              min="1"
+                              step="10"
+                              value={customMassLimits.checkWeightG ?? ''}
+                              onChange={(e) =>
+                                setCustomMassLimits({
+                                  ...customMassLimits,
+                                  checkWeightG: e.target.value === '' ? null : Number(e.target.value),
+                                })
+                              }
+                              placeholder="Tùy chọn"
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex justify-end pt-1 border-t border-slate-200">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCustomMassLimits(null);
+                              setEditingMassLimits(false);
+                            }}
+                            className="text-[11px] text-slate-500 hover:text-slate-800"
+                          >
+                            Khôi phục mặc định
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeSpecializedTab === 'oven' && (
+                  <div className="space-y-2.5" data-testid="threshold-panel-oven">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={areaMonitorOvenTemp}
+                          onChange={() => setAreaMonitorOvenTemp((prev) => !prev)}
+                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
+                        />
+                        <span>Áp dụng Ngưỡng nhiệt độ tủ ấm/tủ sấy</span>
+                      </label>
+                      <button
+                        type="button"
+                        aria-expanded={editingOvenTempLimits}
+                        aria-label="Chỉnh sửa ngưỡng nhiệt độ tủ ấm/tủ sấy"
+                        onClick={() => {
+                          if (!editingOvenTempLimits && !customOvenTempLimits) {
+                            setCustomOvenTempLimits(getDefaultOvenTempLimits(areaOvenTempZone));
+                          }
+                          if (!areaMonitorOvenTemp) {
+                            setAreaMonitorOvenTemp(true);
+                          }
+                          setEditingOvenTempLimits((prev) => !prev);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
+                      >
+                        <Edit3 className="w-3 h-3" aria-hidden="true" />
+                        <span>{editingOvenTempLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
+                      </button>
+                    </div>
+                    <div className="max-w-md">
+                      <label htmlFor="cat-area-ovenzone" className="sr-only">
+                        Ngưỡng nhiệt độ tủ ấm/tủ sấy
+                      </label>
+                      <select
+                        id="cat-area-ovenzone"
+                        value={areaOvenTempZone}
+                        onChange={(e) => {
+                          const nextZone = e.target.value as OvenTempZoneType;
+                          setAreaOvenTempZone(nextZone);
+                          if (!areaMonitorOvenTemp) {
+                            setAreaMonitorOvenTemp(true);
+                          }
+                          if (customOvenTempLimits) {
+                            setCustomOvenTempLimits(getDefaultOvenTempLimits(nextZone));
+                          }
+                        }}
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
+                      >
+                        <option value="incubator_30">Tủ ấm 30 °C (30,0 ± 1,0 °C · 29–31 °C)</option>
+                        <option value="incubator_37">Tủ ấm 37 °C (37,0 ± 1,0 °C · 36–38 °C)</option>
+                        <option value="incubator_44">Tủ ấm 44 °C (44,0 ± 0,5 °C · 43,5–44,5 °C)</option>
+                        <option value="drying_oven_105">Tủ sấy 105 °C (105,0 ± 2,0 °C · 103–107 °C)</option>
+                        <option value="sterilizing_oven_170">Tủ sấy tiệt trùng 170 °C (165–175 °C)</option>
+                        <option value="fridge_2_8">Tủ mát bảo quản (2,0–8,0 °C)</option>
+                        <option value="freezer_neg20">Tủ đông sâu (-25,0 đến -15,0 °C)</option>
+                      </select>
+                    </div>
+                    {customOvenTempLimits && !editingOvenTempLimits && (
+                      <div className="text-[11px] font-mono text-teal-800">
+                        Tùy chỉnh: {formatOvenTempLimitsShort(customOvenTempLimits)}
+                      </div>
+                    )}
+                    {editingOvenTempLimits && customOvenTempLimits && (
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5 max-w-lg">
+                        <div className="grid grid-cols-3 gap-2.5">
+                          <div>
+                            <label htmlFor="cat-oven-target" className="block text-[11px] text-slate-600 mb-1">
+                              Mục tiêu (°C)
+                            </label>
+                            <input
+                              id="cat-oven-target"
+                              type="number"
+                              step="0.5"
+                              value={customOvenTempLimits.targetTempC ?? ''}
+                              onChange={(e) =>
+                                setCustomOvenTempLimits({
+                                  ...customOvenTempLimits,
+                                  targetTempC: e.target.value === '' ? null : Number(e.target.value),
+                                })
+                              }
+                              placeholder="Tùy chọn"
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="cat-oven-min" className="block text-[11px] text-slate-600 mb-1">
+                              Nhiệt độ min (°C)
+                            </label>
+                            <input
+                              id="cat-oven-min"
+                              type="number"
+                              step="0.5"
+                              value={customOvenTempLimits.minTempC}
+                              onChange={(e) =>
+                                setCustomOvenTempLimits({
+                                  ...customOvenTempLimits,
+                                  minTempC: Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="cat-oven-max" className="block text-[11px] text-slate-600 mb-1">
+                              Nhiệt độ max (°C)
+                            </label>
+                            <input
+                              id="cat-oven-max"
+                              type="number"
+                              step="0.5"
+                              value={customOvenTempLimits.maxTempC}
+                              onChange={(e) =>
+                                setCustomOvenTempLimits({
+                                  ...customOvenTempLimits,
+                                  maxTempC: Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex justify-end pt-1 border-t border-slate-200">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCustomOvenTempLimits(null);
+                              setEditingOvenTempLimits(false);
+                            }}
+                            className="text-[11px] text-slate-500 hover:text-slate-800"
+                          >
+                            Khôi phục mặc định
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
             {formError && (
               <div role="alert" className="text-xs font-medium text-rose-700">
                 {formError}
@@ -1499,10 +2148,31 @@ export function DataCatalogView({
                   id="cat-eq-code"
                   type="text"
                   value={eqCode}
-                  onChange={(e) => setEqCode(e.target.value)}
+                  aria-invalid={Boolean(activeEqCodeConflict)}
+                  onChange={(e) => {
+                    setEqCode(e.target.value);
+                    if (formError) setFormError('');
+                  }}
                   placeholder="TH-LAB-05"
-                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md"
+                  className={`w-full px-3 py-2 text-sm font-mono bg-white border rounded-md ${
+                    activeEqCodeConflict
+                      ? 'border-rose-500 text-rose-800 focus:outline-none focus:border-rose-600'
+                      : 'border-slate-300'
+                  }`}
                 />
+                {activeEqCodeConflict && (
+                  <p
+                    role="alert"
+                    data-testid="eq-code-duplicate-error"
+                    className="mt-1.5 text-[11px] font-medium text-rose-700 flex items-start gap-1"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      Mã thiết bị &ldquo;{eqCode.trim().toUpperCase()}&rdquo; đã bị trùng lắp với{' '}
+                      <strong>{activeEqCodeConflict.name}</strong>. Vui lòng chọn mã khác.
+                    </span>
+                  </p>
+                )}
               </div>
               <div className="md:col-span-2">
                 <label htmlFor="cat-eq-name" className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -1670,21 +2340,49 @@ export function DataCatalogView({
                 <select
                   id="cat-per-code"
                   value={perCode}
-                  onChange={(e) => setPerCode(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md"
+                  aria-invalid={Boolean(activePerCodeConflict)}
+                  onChange={(e) => {
+                    setPerCode(e.target.value);
+                    if (formError) setFormError('');
+                  }}
+                  className={`w-full px-3 py-2 text-sm font-mono bg-white border rounded-md ${
+                    activePerCodeConflict
+                      ? 'border-rose-500 text-rose-800 focus:outline-none focus:border-rose-600'
+                      : 'border-slate-300'
+                  }`}
                 >
                   <option value="-">— Chưa gán —</option>
                   {perCode &&
                     perCode !== '-' &&
                     !PRESET_PERSONNEL_CODES.includes(perCode) && (
-                      <option value={perCode}>{perCode}</option>
+                      <option value={perCode}>
+                        {assignedPersonnelByCode.has(perCode.trim().toUpperCase())
+                          ? `${perCode} (Đã dùng: ${assignedPersonnelByCode.get(perCode.trim().toUpperCase())?.fullName})`
+                          : perCode}
+                      </option>
                     )}
-                  {PRESET_PERSONNEL_CODES.map((code) => (
-                    <option key={code} value={code}>
-                      {code}
-                    </option>
-                  ))}
+                  {PRESET_PERSONNEL_CODES.map((code) => {
+                    const owner = assignedPersonnelByCode.get(code.toUpperCase());
+                    return (
+                      <option key={code} value={code}>
+                        {owner ? `${code} (Đã dùng: ${owner.fullName})` : code}
+                      </option>
+                    );
+                  })}
                 </select>
+                {activePerCodeConflict && (
+                  <p
+                    role="alert"
+                    data-testid="per-code-duplicate-error"
+                    className="mt-1.5 text-[11px] font-medium text-rose-700 flex items-start gap-1"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      Mã nhân sự &ldquo;{perCode.trim().toUpperCase()}&rdquo; đã bị trùng lắp với{' '}
+                      <strong>{activePerCodeConflict.fullName}</strong>.
+                    </span>
+                  </p>
+                )}
               </div>
               <div>
                 <label htmlFor="cat-per-name" className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -2080,159 +2778,253 @@ export function DataCatalogView({
 
         {/* TAB 1: AREAS & ROOMS */}
         {activeSubTab === 'areas' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse" data-testid="catalog-areas-table">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4 whitespace-nowrap">Mã Khu vực/Thiết bị</th>
-                  <th className="py-3 px-4">Khu vực/Thiết bị</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Labo</th>
-                  <th className="py-3 px-4">Hạng mục kiểm soát áp dụng</th>
-                  <th className="py-3 px-4 whitespace-nowrap text-right">Thao tác</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredAreas.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="py-10 text-center text-sm text-slate-500">
-                      Không tìm thấy khu vực nào phù hợp với bộ lọc.
-                    </td>
+          <div>
+            {duplicateAreaCodes.size > 0 && (
+              <div
+                role="alert"
+                data-testid="area-duplicate-banner"
+                className="px-4 py-3 bg-rose-50 border-b border-rose-200 text-xs text-rose-800 flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold">
+                    Phát hiện {duplicateAreaCodes.size} mã Khu vực/Thiết bị bị trùng lắp:
+                  </span>{' '}
+                  {Array.from(duplicateAreaCodes.entries())
+                    .map(([code, items]) => `${code} (${items.map((a) => a.name).join(', ')})`)
+                    .join(' · ')}
+                  . Vui lòng chỉnh sửa để mỗi Khu vực/Thiết bị có một mã duy nhất.
+                </div>
+              </div>
+            )}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse" data-testid="catalog-areas-table">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                    <th className="py-3 px-4 whitespace-nowrap">Mã Khu vực/Thiết bị</th>
+                    <th className="py-3 px-4">Khu vực/Thiết bị</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Labo</th>
+                    <th className="py-3 px-4">Hạng mục kiểm soát áp dụng</th>
+                    <th className="py-3 px-4 whitespace-nowrap text-right">Thao tác</th>
                   </tr>
-                ) : (
-                  filteredAreas.map((area) => (
-                    <tr key={area.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-800 whitespace-nowrap">
-                        {area.code}
-                      </td>
-                      <td className="py-3 px-4 font-medium text-slate-900">{area.name}</td>
-                      <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
-                        {area.laboCode || LAB_TYPE_LABELS[area.labType]}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-600">
-                        {formatAreaCategoryLabels(area).join(' · ')}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onQuickMonitorArea(
-                                area.categories.find((c) => c !== 'chem_comfort') || 'temp_rh',
-                                area.id
-                              )
-                            }
-                            aria-label={`Đo mới cho ${area.name}`}
-                            className="px-2.5 py-1 text-xs font-medium text-teal-800 border border-teal-200 bg-teal-50/60 hover:bg-teal-100 rounded transition-colors"
-                          >
-                            Đo mới
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openEditArea(area)}
-                            aria-label={`Chỉnh sửa khu vực ${area.code}`}
-                            className="p-1 text-slate-400 hover:text-slate-800 transition-colors"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteArea(area.id)}
-                            disabled={areas.length <= 1}
-                            aria-label={`Xóa khu vực ${area.code}`}
-                            className="p-1 text-slate-400 hover:text-rose-700 disabled:opacity-30 transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {filteredAreas.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-10 text-center text-sm text-slate-500">
+                        Không tìm thấy khu vực nào phù hợp với bộ lọc.
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  ) : (
+                    filteredAreas.map((area) => {
+                      const isDuplicateCode = duplicateAreaCodeKeys.has(
+                        normalizeAreaCodeKey(area.code)
+                      );
+                      return (
+                        <tr
+                          key={area.id}
+                          className={
+                            isDuplicateCode
+                              ? 'bg-rose-50/70 hover:bg-rose-50 transition-colors'
+                              : 'hover:bg-slate-50/70 transition-colors'
+                          }
+                        >
+                          <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-800 whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className={isDuplicateCode ? 'text-rose-700' : ''}>
+                                {area.code}
+                              </span>
+                              {isDuplicateCode && (
+                                <span
+                                  data-testid="area-duplicate-tag"
+                                  className="font-sans text-[10px] font-semibold text-rose-700"
+                                >
+                                  · Trùng mã
+                                </span>
+                              )}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 font-medium text-slate-900">{area.name}</td>
+                          <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                            {area.laboCode || LAB_TYPE_LABELS[area.labType]}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-600">
+                            {formatAreaCategoryLabels(area).join(' · ')}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onQuickMonitorArea(
+                                    area.categories.find((c) => c !== 'chem_comfort') || 'temp_rh',
+                                    area.id
+                                  )
+                                }
+                                aria-label={`Đo mới cho ${area.name}`}
+                                className="px-2.5 py-1 text-xs font-medium text-teal-800 border border-teal-200 bg-teal-50/60 hover:bg-teal-100 rounded transition-colors"
+                              >
+                                Đo mới
+                              </button>
+                              {canManageCatalog && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditArea(area)}
+                                    aria-label={`Chỉnh sửa khu vực ${area.code}`}
+                                    className="p-1 text-slate-400 hover:text-slate-800 transition-colors"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteArea(area.id)}
+                                    disabled={areas.length <= 1}
+                                    aria-label={`Xóa khu vực ${area.code}`}
+                                    className="p-1 text-slate-400 hover:text-rose-700 disabled:opacity-30 transition-colors"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
         {/* TAB 2: EQUIPMENT & CALIBRATION */}
         {activeSubTab === 'equipment' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse" data-testid="catalog-equipment-table">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4 whitespace-nowrap">Mã thiết bị</th>
-                  <th className="py-3 px-4">Tên thiết bị &amp; Phân loại</th>
-                  <th className="py-3 px-4">Khu vực lắp đặt</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Số GCN hiệu chuẩn</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Hạn hiệu chuẩn</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Tình trạng</th>
-                  <th className="py-3 px-4 whitespace-nowrap text-right">Thao tác</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredEquipment.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
-                      Không có thiết bị đo nào khớp với bộ lọc hiện tại.
-                    </td>
+          <div>
+            {duplicateEquipmentCodes.size > 0 && (
+              <div
+                role="alert"
+                data-testid="equipment-duplicate-banner"
+                className="px-4 py-3 bg-rose-50 border-b border-rose-200 text-xs text-rose-800 flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold">
+                    Phát hiện {duplicateEquipmentCodes.size} mã thiết bị đo bị trùng lắp:
+                  </span>{' '}
+                  {Array.from(duplicateEquipmentCodes.entries())
+                    .map(([code, items]) => `${code} (${items.map((e) => e.name).join(', ')})`)
+                    .join(' · ')}
+                  . Vui lòng chỉnh sửa để mỗi thiết bị có một mã duy nhất.
+                </div>
+              </div>
+            )}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse" data-testid="catalog-equipment-table">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                    <th className="py-3 px-4 whitespace-nowrap">Mã thiết bị</th>
+                    <th className="py-3 px-4">Tên thiết bị &amp; Phân loại</th>
+                    <th className="py-3 px-4">Khu vực lắp đặt</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Số GCN hiệu chuẩn</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Hạn hiệu chuẩn</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Tình trạng</th>
+                    <th className="py-3 px-4 whitespace-nowrap text-right">Thao tác</th>
                   </tr>
-                ) : (
-                  filteredEquipment.map((item) => {
-                    const cal = evaluateCalibrationStatus(item.calibrationDueDate, todayIso);
-                    return (
-                      <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-800 whitespace-nowrap">
-                          {item.code}
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-medium text-slate-900">{item.name}</div>
-                          <div className="text-xs text-slate-500 mt-0.5">
-                            {EQUIPMENT_KIND_LABELS[item.equipmentKind]} · {LAB_TYPE_LABELS[item.labType]}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-xs text-slate-700">{item.areaName}</td>
-                        <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
-                          {item.calibrationCert}
-                        </td>
-                        <td className="py-3 px-4 font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap">
-                          {item.calibrationDueDate}
-                        </td>
-                        <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
-                          {cal.status === 'valid' && (
-                            <span className="text-emerald-700">● Còn hạn</span>
-                          )}
-                          {cal.status === 'due_soon' && (
-                            <span className="text-amber-700">▲ Còn {cal.daysRemaining} ngày</span>
-                          )}
-                          {cal.status === 'expired' && (
-                            <span className="text-rose-700">✖ Quá hạn</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => openEditEquipment(item)}
-                              aria-label={`Chỉnh sửa thiết bị ${item.code}`}
-                              className="p-1 text-slate-400 hover:text-slate-800 transition-colors"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteEquipment(item.id)}
-                              aria-label={`Xóa thiết bị ${item.code}`}
-                              className="p-1 text-slate-400 hover:text-rose-700 transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {filteredEquipment.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
+                        Không có thiết bị đo nào khớp với bộ lọc hiện tại.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredEquipment.map((item) => {
+                      const cal = evaluateCalibrationStatus(item.calibrationDueDate, todayIso);
+                      const isDuplicateEqCode = duplicateEquipmentCodes.has(
+                        item.code.trim().toUpperCase()
+                      );
+                      return (
+                        <tr
+                          key={item.id}
+                          className={
+                            isDuplicateEqCode
+                              ? 'bg-rose-50/70 hover:bg-rose-50 transition-colors'
+                              : 'hover:bg-slate-50/70 transition-colors'
+                          }
+                        >
+                          <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-800 whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className={isDuplicateEqCode ? 'text-rose-700' : ''}>
+                                {item.code}
+                              </span>
+                              {isDuplicateEqCode && (
+                                <span
+                                  data-testid="equipment-duplicate-tag"
+                                  className="font-sans text-[10px] font-semibold text-rose-700"
+                                >
+                                  · Trùng mã
+                                </span>
+                              )}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-medium text-slate-900">{item.name}</div>
+                            <div className="text-xs text-slate-500 mt-0.5">
+                              {EQUIPMENT_KIND_LABELS[item.equipmentKind]} · {LAB_TYPE_LABELS[item.labType]}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-700">{item.areaName}</td>
+                          <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
+                            {item.calibrationCert}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap">
+                            {item.calibrationDueDate}
+                          </td>
+                          <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
+                            {cal.status === 'valid' && (
+                              <span className="text-emerald-700">● Còn hạn</span>
+                            )}
+                            {cal.status === 'due_soon' && (
+                              <span className="text-amber-700">▲ Còn {cal.daysRemaining} ngày</span>
+                            )}
+                            {cal.status === 'expired' && (
+                              <span className="text-rose-700">✖ Quá hạn</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            {canManageCatalog ? (
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditEquipment(item)}
+                                  aria-label={`Chỉnh sửa thiết bị ${item.code}`}
+                                  className="p-1 text-slate-400 hover:text-slate-800 transition-colors"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteEquipment(item.id)}
+                                  aria-label={`Xóa thiết bị ${item.code}`}
+                                  className="p-1 text-slate-400 hover:text-rose-700 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-slate-400">Chỉ xem</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
@@ -2272,29 +3064,33 @@ export function DataCatalogView({
                       <td className="py-3.5 px-4 text-xs text-slate-600">{std.frequency}</td>
                       <td className="py-3.5 px-4 text-xs text-slate-600">{std.exceedanceAction}</td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditStandard(std)}
-                            aria-label={`Chỉnh sửa ngưỡng ${std.formCode} — ${std.parameterName}`}
-                            className="p-1.5 text-slate-400 hover:text-teal-700 rounded"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!onDeleteStandard) return;
-                              void onDeleteStandard(std.id);
-                              setStatusNotice(`Đã xóa ngưỡng chuẩn ${std.formCode} — ${std.parameterName}.`);
-                            }}
-                            disabled={standards.length <= 1}
-                            aria-label={`Xóa ngưỡng ${std.formCode} — ${std.parameterName}`}
-                            className="p-1.5 text-slate-400 hover:text-rose-700 disabled:opacity-30 rounded"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        {canManageCatalog ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditStandard(std)}
+                              aria-label={`Chỉnh sửa ngưỡng ${std.formCode} — ${std.parameterName}`}
+                              className="p-1.5 text-slate-400 hover:text-teal-700 rounded"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!onDeleteStandard) return;
+                                void onDeleteStandard(std.id);
+                                setStatusNotice(`Đã xóa ngưỡng chuẩn ${std.formCode} — ${std.parameterName}.`);
+                              }}
+                              disabled={standards.length <= 1}
+                              aria-label={`Xóa ngưỡng ${std.formCode} — ${std.parameterName}`}
+                              className="p-1.5 text-slate-400 hover:text-rose-700 disabled:opacity-30 rounded"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-400">Chỉ xem</span>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -2306,7 +3102,29 @@ export function DataCatalogView({
 
         {/* TAB 4: LAB PERSONNEL */}
         {activeSubTab === 'personnel' && (
-          <div className="overflow-x-auto">
+          <div>
+            {duplicatePersonnelCodes.size > 0 && (
+              <div
+                role="alert"
+                data-testid="personnel-duplicate-banner"
+                className="px-4 py-3 bg-rose-50 border-b border-rose-200 text-xs text-rose-800 flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold">
+                    Phát hiện {duplicatePersonnelCodes.size} mã nhân sự bị trùng lắp:
+                  </span>{' '}
+                  {Array.from(duplicatePersonnelCodes.entries())
+                    .map(
+                      ([code, members]) =>
+                        `${code} (${members.map((m) => m.fullName).join(', ')})`
+                    )
+                    .join(' · ')}
+                  . Vui lòng chỉnh sửa để mỗi cán bộ có một mã nhân sự duy nhất.
+                </div>
+              </div>
+            )}
+            <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse" data-testid="catalog-personnel-table">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
@@ -2329,13 +3147,38 @@ export function DataCatalogView({
                     </td>
                   </tr>
                 ) : (
-                  filteredPersonnel.map((person) => (
-                    <tr key={person.id} className="hover:bg-slate-50/70 transition-colors">
+                  filteredPersonnel.map((person) => {
+                    const normalizedCode = person.code.trim().toUpperCase();
+                    const isDuplicateCode =
+                      normalizedCode !== '' &&
+                      normalizedCode !== '-' &&
+                      duplicatePersonnelCodes.has(normalizedCode);
+                    return (
+                    <tr
+                      key={person.id}
+                      className={
+                        isDuplicateCode
+                          ? 'bg-rose-50/70 hover:bg-rose-50 transition-colors'
+                          : 'hover:bg-slate-50/70 transition-colors'
+                      }
+                    >
                       <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-800 whitespace-nowrap">
                         {person.code === '-' ? (
                           <span className="text-slate-400 font-normal">—</span>
                         ) : (
-                          person.code
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className={isDuplicateCode ? 'text-rose-700' : ''}>
+                              {person.code}
+                            </span>
+                            {isDuplicateCode && (
+                              <span
+                                data-testid="personnel-duplicate-tag"
+                                className="font-sans text-[10px] font-semibold text-rose-700"
+                              >
+                                · Trùng mã
+                              </span>
+                            )}
+                          </span>
                         )}
                       </td>
                       <td className="py-3 px-4 font-medium text-slate-900 whitespace-nowrap">
@@ -2356,30 +3199,36 @@ export function DataCatalogView({
                         )}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openEditPersonnel(person)}
-                            aria-label={`Chỉnh sửa nhân sự ${person.code}`}
-                            className="p-1 text-slate-400 hover:text-slate-800 transition-colors"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeletePersonnel(person.id)}
-                            aria-label={`Xóa nhân sự ${person.code}`}
-                            className="p-1 text-slate-400 hover:text-rose-700 transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        {canManageCatalog ? (
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openEditPersonnel(person)}
+                              aria-label={`Chỉnh sửa nhân sự ${person.code}`}
+                              className="p-1 text-slate-400 hover:text-slate-800 transition-colors"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeletePersonnel(person.id)}
+                              aria-label={`Xóa nhân sự ${person.code}`}
+                              className="p-1 text-slate-400 hover:text-rose-700 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-400">Chỉ xem</span>
+                        )}
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         )}
       </section>

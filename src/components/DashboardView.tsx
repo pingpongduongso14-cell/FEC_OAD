@@ -38,13 +38,15 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
     [capas]
   );
 
-  // Extract Temp & RH trend points sorted chronologically
+  // Extract room Temp & RH trend points sorted chronologically (excluding equipment temperature logs)
   const trendPoints = useMemo(() => {
     return logs
       .filter(
         (l) =>
           l.category === 'temp_rh' &&
-          (chartLabFilter === 'all' || l.labType === chartLabFilter)
+          l.metrics?.mode !== 'equipment_temp' &&
+          (chartLabFilter === 'all' || l.labType === chartLabFilter) &&
+          (typeof l.metrics?.temperatureC === 'number' || typeof l.metrics?.humidityPct === 'number')
       )
       .slice(0, 12)
       .reverse()
@@ -53,8 +55,8 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
         label: l.recordedAt.slice(5, 10),
         time: l.recordedAt.replace('T', ' ').slice(5, 16),
         areaName: l.areaName,
-        temp: Number(l.metrics.temperatureC ?? 22),
-        rh: Number(l.metrics.humidityPct ?? 55),
+        temp: typeof l.metrics?.temperatureC === 'number' ? l.metrics.temperatureC : null,
+        rh: typeof l.metrics?.humidityPct === 'number' ? l.metrics.humidityPct : null,
         status: l.status,
       }));
   }, [logs, chartLabFilter]);
@@ -101,13 +103,28 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
     return padL + (idx / (total - 1)) * plotW;
   };
 
-  const tempPath = trendPoints
-    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${idxToX(i, trendPoints.length).toFixed(1)} ${tempToY(p.temp).toFixed(1)}`)
-    .join(' ');
+  const buildSegmentedPath = (
+    getter: (pt: (typeof trendPoints)[number]) => number | null,
+    toY: (val: number) => number
+  ): string => {
+    const commands: string[] = [];
+    let drawing = false;
+    trendPoints.forEach((pt, i) => {
+      const val = getter(pt);
+      if (val === null) {
+        drawing = false;
+        return;
+      }
+      const x = idxToX(i, trendPoints.length).toFixed(1);
+      const y = toY(val).toFixed(1);
+      commands.push(`${drawing ? 'L' : 'M'} ${x} ${y}`);
+      drawing = true;
+    });
+    return commands.join(' ');
+  };
 
-  const rhPath = trendPoints
-    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${idxToX(i, trendPoints.length).toFixed(1)} ${rhToY(p.rh).toFixed(1)}`)
-    .join(' ');
+  const tempPath = buildSegmentedPath((p) => p.temp, tempToY);
+  const rhPath = buildSegmentedPath((p) => p.rh, rhToY);
 
   const activePoint = hoveredIdx !== null ? trendPoints[hoveredIdx] : trendPoints[trendPoints.length - 1];
 
@@ -325,28 +342,32 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
                 </text>
 
                 {/* Humidity Curve */}
-                <path
-                  d={rhPath}
-                  fill="none"
-                  stroke="#0284c7"
-                  strokeWidth="2"
-                  strokeLinejoin="round"
-                />
+                {rhPath && (
+                  <path
+                    d={rhPath}
+                    fill="none"
+                    stroke="#0284c7"
+                    strokeWidth="2"
+                    strokeLinejoin="round"
+                  />
+                )}
 
                 {/* Temperature Curve */}
-                <path
-                  d={tempPath}
-                  fill="none"
-                  stroke="#0f766e"
-                  strokeWidth="2.2"
-                  strokeLinejoin="round"
-                />
+                {tempPath && (
+                  <path
+                    d={tempPath}
+                    fill="none"
+                    stroke="#0f766e"
+                    strokeWidth="2.2"
+                    strokeLinejoin="round"
+                  />
+                )}
 
                 {/* Interactive data vertices */}
                 {trendPoints.map((pt, i) => {
                   const cx = idxToX(i, trendPoints.length);
-                  const cyT = tempToY(pt.temp);
-                  const cyR = rhToY(pt.rh);
+                  const cyT = pt.temp !== null ? tempToY(pt.temp) : null;
+                  const cyR = pt.rh !== null ? rhToY(pt.rh) : null;
                   const isActive = activePoint?.id === pt.id;
                   return (
                     <g
@@ -365,22 +386,26 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
                           strokeWidth="1"
                         />
                       )}
-                      <circle
-                        cx={cx}
-                        cy={cyR}
-                        r={isActive ? 4.5 : 3.2}
-                        fill={pt.status === 'fail' ? '#be123c' : '#0284c7'}
-                        stroke="#ffffff"
-                        strokeWidth="1.5"
-                      />
-                      <circle
-                        cx={cx}
-                        cy={cyT}
-                        r={isActive ? 4.5 : 3.2}
-                        fill={pt.status === 'fail' ? '#be123c' : '#0f766e'}
-                        stroke="#ffffff"
-                        strokeWidth="1.5"
-                      />
+                      {cyR !== null && (
+                        <circle
+                          cx={cx}
+                          cy={cyR}
+                          r={isActive ? 4.5 : 3.2}
+                          fill={pt.status === 'fail' ? '#be123c' : '#0284c7'}
+                          stroke="#ffffff"
+                          strokeWidth="1.5"
+                        />
+                      )}
+                      {cyT !== null && (
+                        <circle
+                          cx={cx}
+                          cy={cyT}
+                          r={isActive ? 4.5 : 3.2}
+                          fill={pt.status === 'fail' ? '#be123c' : '#0f766e'}
+                          stroke="#ffffff"
+                          strokeWidth="1.5"
+                        />
+                      )}
                       <text
                         x={cx}
                         y={svgH - 10}
@@ -405,8 +430,12 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
                 <span className="font-mono tabular-nums">{activePoint.time}</span>
               </div>
               <div className="flex items-center gap-4 font-mono tabular-nums">
-                <span className="text-teal-700 font-medium">Nhiệt độ: {activePoint.temp.toFixed(1)} °C</span>
-                <span className="text-sky-700 font-medium">Độ ẩm: {activePoint.rh.toFixed(1)} %RH</span>
+                <span className="text-teal-700 font-medium">
+                  Nhiệt độ: {activePoint.temp !== null ? `${activePoint.temp.toFixed(1)} °C` : '—'}
+                </span>
+                <span className="text-sky-700 font-medium">
+                  Độ ẩm: {activePoint.rh !== null ? `${activePoint.rh.toFixed(1)} %RH` : '—'}
+                </span>
                 <span className={activePoint.status === 'pass' ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-semibold'}>
                   {activePoint.status === 'pass' ? '● Đạt' : '✖ Vượt ngưỡng'}
                 </span>

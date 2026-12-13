@@ -3,19 +3,25 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  ACCESS_ROLE_LABELS,
   buildAppDeepLink,
   buildBackupBundle,
   buildGitHubSharedBundle,
   buildSheetsExportPayloads,
   DEFAULT_ACCESS_POLICIES,
   DEFAULT_PUBLISH_RECORDS,
+  DEFAULT_ROLE_PERMISSIONS_MATRIX,
   extractSpreadsheetGid,
   extractSpreadsheetId,
   formatSheetA1Range,
+  isCustomRolePermissionsMatrix,
   normalizeSheetGrid,
   resolveEffectivePermissions,
   resolveGitHubRawJsonUrl,
   resolvePolicyForEmail,
+  sanitizeRolePermissionsMatrix,
+  setRoleMatrixAllPermissions,
+  toggleRoleMatrixPermission,
   validateAccessPolicyDraft,
   validateAndParseBackupJson,
 } from './governanceData';
@@ -37,7 +43,7 @@ import {
   isFirestoreQuotaError,
 } from './firestoreSyncPayloads';
 import { LAB_AREAS } from './isoRules';
-import { DEFAULT_EQUIPMENT_CATALOG, DEFAULT_PERSONNEL_CATALOG } from './catalogData';
+import { DEFAULT_EQUIPMENT_CATALOG, DEFAULT_PERSONNEL_CATALOG, ISO_STANDARDS_CATALOG } from './catalogData';
 import { SEED_CAPA_TICKETS, SEED_MONITORING_LOGS, SEED_SAVED_REPORTS } from './seedData';
 
 test('extractSpreadsheetId & extractSpreadsheetGid parse standard, multi-account /u/N/ URLs, and raw IDs', () => {
@@ -239,6 +245,31 @@ test('RBAC access policy validation and effective permission resolution enforce 
   assert.equal(adminPerms.canSyncSheets, true);
   assert.equal(adminPerms.canCloseCapa, true);
 
+  assert.deepEqual(
+    [
+      ACCESS_ROLE_LABELS.admin,
+      ACCESS_ROLE_LABELS.lab_manager,
+      ACCESS_ROLE_LABELS.qa_manager,
+      ACCESS_ROLE_LABELS.labo_head,
+      ACCESS_ROLE_LABELS.analyst,
+    ],
+    [
+      'Quản trị hệ thống (Admin)',
+      'Trưởng phòng',
+      'Phó trưởng phòng',
+      'Trưởng Labo',
+      'Nhân viên',
+    ]
+  );
+
+  const laboHeadPerms = resolveEffectivePermissions('labo_head', ['VSCĐ', 'SHPT']);
+  assert.equal(laboHeadPerms.roleLabel, 'Trưởng Labo');
+  assert.equal(laboHeadPerms.canRecordLogs, true);
+  assert.equal(laboHeadPerms.canCloseCapa, true);
+  assert.equal(laboHeadPerms.canManageCatalog, true);
+  assert.equal(laboHeadPerms.canManageAccess, false);
+  assert.equal(laboHeadPerms.canDeleteLogs, false);
+
   const viewerPerms = resolveEffectivePermissions('viewer', ['VSCĐ']);
   assert.equal(viewerPerms.canRecordLogs, false);
   assert.equal(viewerPerms.canManageCatalog, false);
@@ -283,10 +314,10 @@ test('RBAC access policy validation and effective permission resolution enforce 
       email: 'KTV.Moi@fec-lab.vn',
       displayName: 'KTV. Nguyễn Hoàng Nam',
       personnelCode: 'nv-vs-04',
-      role: 'analyst',
+      role: 'labo_head',
       allowedLabos: ['VSCĐ', 'SHPT'],
       active: true,
-      notes: 'Cán bộ mới thử việc',
+      notes: 'Trưởng Labo mới bổ nhiệm',
     },
     DEFAULT_ACCESS_POLICIES
   );
@@ -294,12 +325,54 @@ test('RBAC access policy validation and effective permission resolution enforce 
   if (okPolicy.ok) {
     assert.equal(okPolicy.policy.email, 'ktv.moi@fec-lab.vn');
     assert.equal(okPolicy.policy.personnelCode, 'NV-VS-04');
+    assert.equal(okPolicy.policy.role, 'labo_head');
   }
 
   assert.equal(
     buildAppDeepLink('https://fec.example.com/', 'sheets'),
     'https://fec.example.com/?tab=sheets'
   );
+});
+
+test('RolePermissionsMatrix helpers toggle non-admin roles, protect admin from lockout, and apply to effective permissions', () => {
+  assert.equal(isCustomRolePermissionsMatrix(DEFAULT_ROLE_PERMISSIONS_MATRIX), false);
+
+  // Admin cannot be stripped of permissions
+  const attemptAdminToggle = toggleRoleMatrixPermission(
+    DEFAULT_ROLE_PERMISSIONS_MATRIX,
+    'admin',
+    'canManageAccess'
+  );
+  assert.equal(attemptAdminToggle.admin.canManageAccess, true);
+  assert.equal(isCustomRolePermissionsMatrix(attemptAdminToggle), false);
+
+  // Toggling Trưởng Labo canBackupPublish works and flows into resolveEffectivePermissions
+  const toggled = toggleRoleMatrixPermission(
+    DEFAULT_ROLE_PERMISSIONS_MATRIX,
+    'labo_head',
+    'canBackupPublish'
+  );
+  assert.equal(toggled.labo_head.canBackupPublish, true);
+  assert.equal(isCustomRolePermissionsMatrix(toggled), true);
+
+  const customPerms = resolveEffectivePermissions('labo_head', ['VSCĐ', 'SHPT'], toggled);
+  assert.equal(customPerms.canBackupPublish, true);
+  assert.equal(customPerms.canManageAccess, false);
+
+  // Bulk toggle for Nhân viên
+  const analystAllOff = setRoleMatrixAllPermissions(toggled, 'analyst', false);
+  assert.equal(analystAllOff.analyst.canRecordLogs, false);
+  assert.equal(analystAllOff.analyst.canExportReports, false);
+
+  // Sanitizer restores admin full access even from corrupted stored payload
+  const sanitized = sanitizeRolePermissionsMatrix({
+    admin: { canManageAccess: false, canRecordLogs: false },
+    analyst: { canManageCatalog: true },
+  });
+  assert.equal(sanitized.admin.canManageAccess, true);
+  assert.equal(sanitized.admin.canRecordLogs, true);
+  assert.equal(sanitized.analyst.canManageCatalog, true);
+  assert.equal(sanitized.analyst.canRecordLogs, true);
 });
 
 test('resolveGitHubRawJsonUrl converts GitHub blob URLs, allows repo path, and rejects unsafe hosts/schemes', () => {
@@ -684,5 +757,93 @@ test('isFirestoreQuotaError detects resource-exhausted codes and free-tier daily
   assert.equal(isFirestoreQuotaError(new Error('Network error')), false);
   assert.equal(isFirestoreQuotaError(null), false);
 });
+
+test('Sheets export/import preserves split Nhiệt độ / Độ ẩm flags and existing custom limits, and backups preserve standards', () => {
+  const customArea = {
+    ...LAB_AREAS[0],
+    id: 'area-temp-only',
+    code: 'TM-01',
+    name: 'Tủ mát bảo quản VSCĐ',
+    categories: ['temp_rh' as const],
+    monitorTemperature: true,
+    monitorHumidity: false,
+    customTempRh: { minTempC: 2, maxTempC: 8, maxRhPct: 70 },
+  };
+
+  const exported = buildSheetsExportPayloads({
+    logs: [],
+    capas: [],
+    areas: [customArea],
+    equipment: [],
+    personnel: [],
+  });
+  const areaSheet = exported.find((p) => p.sheetName === 'Khu vực')!;
+  assert.equal(areaSheet.values[1][4], 'Nhiệt độ');
+
+  const reimported = parseSpreadsheetToFecData(
+    'Split Check',
+    [{ sheetName: 'Khu vực', grid: normalizeSheetGrid(areaSheet.values) }],
+    {
+      areas: [customArea],
+      equipment: [],
+      personnel: [],
+      logs: [],
+      capas: [],
+      accessPolicies: DEFAULT_ACCESS_POLICIES,
+      ownerId: 'uid-admin',
+    }
+  );
+  const parsedArea = reimported.data.areas?.[0];
+  assert.ok(parsedArea);
+  assert.equal(parsedArea.monitorTemperature, true);
+  assert.equal(parsedArea.monitorHumidity, false);
+  assert.deepEqual(parsedArea.customTempRh, { minTempC: 2, maxTempC: 8, maxRhPct: 70 });
+
+  // Backup round-trip and Firestore sync plan preserve custom standards
+  const customStandards = [
+    ...ISO_STANDARDS_CATALOG.slice(0, 2),
+    {
+      ...ISO_STANDARDS_CATALOG[0],
+      id: 'std-custom-test',
+      formCode: 'BMCL 99/99',
+      parameterName: 'Nhiệt độ tủ mẫu',
+    },
+  ];
+  const bundle = buildBackupBundle({
+    exportedBy: 'Admin',
+    logs: [],
+    capas: [],
+    reports: [],
+    areas: [customArea],
+    equipment: [],
+    personnel: [],
+    standards: customStandards,
+    accessPolicies: DEFAULT_ACCESS_POLICIES,
+    publishRecords: DEFAULT_PUBLISH_RECORDS,
+  });
+  const parsedBundle = validateAndParseBackupJson(JSON.stringify(bundle));
+  assert.equal(parsedBundle.ok, true);
+  if (parsedBundle.ok) {
+    assert.equal(parsedBundle.bundle.counts.standards, 3);
+    assert.equal(parsedBundle.bundle.data.standards?.length, 3);
+  }
+
+  const plan = buildFirestoreSyncPlan({
+    uid: 'uid-admin',
+    userEmail: ADMIN_BOOTSTRAP_EMAIL,
+    registry: {
+      catalog: new Map(),
+      logs: new Map(),
+      capas: new Map(),
+      accessPolicies: new Map(),
+    },
+    standards: customStandards,
+  });
+  const stdOps = plan.phase1Ops.filter(
+    (o) => o.collection === 'catalog_items' && o.data.itemType === 'standard'
+  );
+  assert.equal(stdOps.length, 3);
+});
+
 
 

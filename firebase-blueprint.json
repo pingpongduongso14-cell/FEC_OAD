@@ -329,7 +329,7 @@
         },
         "itemType": {
           "type": "string",
-          "enum": ["area", "equipment", "personnel", "standard", "publish_record", "sheets_link"]
+          "enum": ["area", "equipment", "personnel", "standard", "publish_record", "sheets_link", "role_matrix"]
         },
         "code": {
           "type": "string",
@@ -382,7 +382,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "qa_manager", "lab_manager", "analyst", "viewer"]
+          "enum": ["admin", "lab_manager", "qa_manager", "labo_head", "analyst", "viewer"]
         },
         "allowedLabos": {
           "type": "array"

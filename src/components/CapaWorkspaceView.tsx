@@ -19,6 +19,8 @@ import { CapaStatus, CapaTicket, MonitoringCategory } from '../domain/types';
 interface CapaWorkspaceViewProps {
   capas: CapaTicket[];
   initialCapaId?: string;
+  canUpdateCapa?: boolean;
+  canCloseCapa?: boolean;
   onUpdateCapa: (
     capaId: string,
     patch: Partial<
@@ -59,6 +61,8 @@ function getPresetActions(category: MonitoringCategory, defaultRecommended: stri
 export function CapaWorkspaceView({
   capas,
   initialCapaId,
+  canUpdateCapa = true,
+  canCloseCapa = true,
   onUpdateCapa,
 }: CapaWorkspaceViewProps) {
   const [statusFilter, setStatusFilter] = useState<'all' | CapaStatus>('all');
@@ -123,12 +127,21 @@ export function CapaWorkspaceView({
     setErrorMsg('');
     setSuccessMsg('');
 
+    if (!canUpdateCapa) {
+      setErrorMsg('Vai trò hiện tại ở chế độ chỉ xem, không có quyền cập nhật phiếu CAPA.');
+      return;
+    }
+
     if (activeCapa.status === 'closed') {
       setErrorMsg('Phiếu CAPA đã đóng và khóa theo quy định ISO 17025.');
       return;
     }
 
     if (nextStatus === 'closed') {
+      if (!canCloseCapa) {
+        setErrorMsg('Chỉ Quản trị, QA hoặc Trưởng phòng mới có quyền phê duyệt đóng CAPA.');
+        return;
+      }
       if (!selectedAction.trim()) {
         setErrorMsg('Cần ghi rõ biện pháp khắc phục đã thực hiện trước khi đóng CAPA.');
         return;
@@ -348,7 +361,7 @@ export function CapaWorkspaceView({
               )}
 
               {/* SOP Quick-Pick Corrective Actions */}
-              {activeCapa.status !== 'closed' && (
+              {activeCapa.status !== 'closed' && canUpdateCapa && (
                 <div>
                   <span className="block text-xs font-medium text-slate-700 mb-2">
                     Chọn nhanh phương án khắc phục theo quy trình SOP:
@@ -381,7 +394,7 @@ export function CapaWorkspaceView({
                   <textarea
                     id="capa-rootcause"
                     rows={2}
-                    disabled={activeCapa.status === 'closed'}
+                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
                     value={rootCause}
                     onChange={(e) => setRootCause(e.target.value)}
                     placeholder="Ghi nhận nguyên nhân gây vượt ngưỡng (thiết bị, quy trình vệ sinh, mật độ thao tác...)"
@@ -396,7 +409,7 @@ export function CapaWorkspaceView({
                   <textarea
                     id="capa-action"
                     rows={2}
-                    disabled={activeCapa.status === 'closed'}
+                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
                     value={selectedAction}
                     onChange={(e) => setSelectedAction(e.target.value)}
                     placeholder="Mô tả hành động khắc phục cụ thể đã thực hiện..."
@@ -411,7 +424,7 @@ export function CapaWorkspaceView({
                   <input
                     id="capa-retest"
                     type="text"
-                    disabled={activeCapa.status === 'closed'}
+                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
                     value={retestResult}
                     onChange={(e) => setRetestResult(e.target.value)}
                     placeholder="Ví dụ: Tái kiểm đạt 95.4% diệt khuẩn sau thay bóng UV mới / Độ ẩm kho giảm còn 54.0% RH"
@@ -428,7 +441,7 @@ export function CapaWorkspaceView({
                   </label>
                   <select
                     id="capa-status"
-                    disabled={activeCapa.status === 'closed'}
+                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
                     value={nextStatus}
                     onChange={(e) => setNextStatus(e.target.value as CapaStatus)}
                     className="w-full px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md disabled:bg-slate-50"
@@ -436,7 +449,9 @@ export function CapaWorkspaceView({
                     <option value="open">Mới phát hiện</option>
                     <option value="in_progress">Đang khắc phục</option>
                     <option value="retesting">Chờ tái kiểm</option>
-                    <option value="closed">Đã đóng (Đạt)</option>
+                    <option value="closed" disabled={!canCloseCapa}>
+                      {canCloseCapa ? 'Đã đóng (Đạt)' : 'Đã đóng (Cần quyền QA/Trưởng phòng)'}
+                    </option>
                   </select>
                 </div>
 
@@ -447,7 +462,7 @@ export function CapaWorkspaceView({
                   <input
                     id="capa-assignee"
                     type="text"
-                    disabled={activeCapa.status === 'closed'}
+                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
                     value={assignee}
                     onChange={(e) => setAssignee(e.target.value)}
                     className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md disabled:bg-slate-50"
@@ -461,7 +476,7 @@ export function CapaWorkspaceView({
                   <input
                     id="capa-verifier"
                     type="text"
-                    disabled={activeCapa.status === 'closed'}
+                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
                     value={verifiedBy}
                     onChange={(e) => setVerifiedBy(e.target.value)}
                     placeholder="TS. Vũ Đình Long"
@@ -476,7 +491,7 @@ export function CapaWorkspaceView({
                   <input
                     id="capa-due"
                     type="date"
-                    disabled={activeCapa.status === 'closed'}
+                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
                     className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-md disabled:bg-slate-50"
@@ -503,11 +518,15 @@ export function CapaWorkspaceView({
                   </div>
                   <button
                     type="submit"
-                    disabled={saving}
+                    disabled={saving || !canUpdateCapa}
                     className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap"
                   >
                     <ClipboardCheck className="w-4 h-4" />
-                    {saving ? 'Đang lưu...' : 'Cập nhật phiếu CAPA'}
+                    {!canUpdateCapa
+                      ? 'Chế độ chỉ xem'
+                      : saving
+                      ? 'Đang lưu...'
+                      : 'Cập nhật phiếu CAPA'}
                   </button>
                 </div>
               )}

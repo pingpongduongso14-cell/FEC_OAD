@@ -52,7 +52,11 @@ export function ReportsView({
 }: ReportsViewProps) {
   const [labScope, setLabScope] = useState<'all' | LabType>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | MonitoringCategory>('all');
-  const [periodLabel, setPeriodLabel] = useState<string>('Tháng 12/2026 (ISO 17025/GLP)');
+  const [periodLabel, setPeriodLabel] = useState<string>(() => {
+    const now = new Date();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    return `Tháng ${mm}/${now.getFullYear()} (ISO 17025/GLP)`;
+  });
   const [preparedBy, setPreparedBy] = useState<string>(defaultPreparedBy || 'TS. Vũ Đình Long');
   const [statusNotice, setStatusNotice] = useState<string>('');
   const [archiving, setArchiving] = useState<boolean>(false);
@@ -168,10 +172,10 @@ export function ReportsView({
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
             >
               <option value="all">Tổng hợp tất cả biểu mẫu</option>
-              <option value="temp_rh">4.1 Sổ theo dõi Nhiệt độ - Độ ẩm</option>
-              <option value="surface_micro">4.2 Phiếu Vi sinh bề mặt (BHVS 001/1)</option>
-              <option value="air_micro">4.3 Phiếu Vi sinh không khí (BHVS 001/2)</option>
-              <option value="uv_efficacy">5. Phiếu Hiệu năng đèn UV (BHVS 001/3)</option>
+              <option value="temp_rh">Sổ theo dõi Nhiệt độ - Độ ẩm (BMCL 05/23)</option>
+              <option value="surface_micro">Phiếu Vi sinh bề mặt (BHVS 001/1)</option>
+              <option value="air_micro">Phiếu Vi sinh không khí (BHVS 001/2)</option>
+              <option value="uv_efficacy">Phiếu Hiệu năng đèn UV (BHVS 001/3)</option>
             </select>
           </div>
 
@@ -269,7 +273,7 @@ export function ReportsView({
 
           <div className="text-xs font-mono text-slate-700 sm:text-right shrink-0 space-y-0.5">
             <div>Mã TL: <strong>HDVS 001 - LBH: 08</strong></div>
-            <div>Biểu mẫu: BM-VS/HH-001/0 · BHVS 001/1–3</div>
+            <div>Biểu mẫu: BMCL 05/23 · BHVS 001/1–3</div>
             <div>Ngày ban hành SOP: 18.03.2024</div>
           </div>
         </div>

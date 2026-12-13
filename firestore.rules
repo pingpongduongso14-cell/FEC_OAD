@@ -161,7 +161,7 @@ service cloud.firestore {
         ])
         && isValidId(data.id)
         && isValidId(data.ownerId)
-        && data.itemType in ['area', 'equipment', 'personnel', 'standard', 'publish_record', 'sheets_link']
+        && data.itemType in ['area', 'equipment', 'personnel', 'standard', 'publish_record', 'sheets_link', 'role_matrix']
         && isNonEmptyString(data.code, 40)
         && isNonEmptyString(data.label, 120)
         && data.payload is map
@@ -184,7 +184,7 @@ service cloud.firestore {
         && isNonEmptyString(data.email, 120)
         && isNonEmptyString(data.displayName, 120)
         && isValidString(data.personnelCode, 32)
-        && data.role in ['admin', 'qa_manager', 'lab_manager', 'analyst', 'viewer']
+        && data.role in ['admin', 'lab_manager', 'qa_manager', 'labo_head', 'analyst', 'viewer']
         && data.allowedLabos is list
         && data.allowedLabos.size() >= 1
         && data.allowedLabos.size() <= 4

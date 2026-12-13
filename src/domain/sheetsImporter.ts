@@ -209,7 +209,10 @@ function parsePersonnelRole(raw: string): PersonnelRole {
 function parseAccessRole(raw: string): AccessRole {
   const n = normKey(raw);
   if (n.includes('admin') || n.includes('quan tri')) return 'admin';
-  if (n.includes('qa') || n.includes('chat luong')) return 'qa_manager';
+  if (n.includes('pho truong phong') || n.includes('pho phong') || n.includes('deputy') || n.includes('qa') || n.includes('chat luong')) {
+    return 'qa_manager';
+  }
+  if (n.includes('truong labo') || n.includes('labo head') || n === 'labo_head') return 'labo_head';
   if (n.includes('truong phong') || n.includes('lab manager')) return 'lab_manager';
   if (n.includes('danh gia') || n.includes('chi xem') || n.includes('viewer')) return 'viewer';
   return 'analyst';
@@ -383,6 +386,30 @@ function parseAreasTab(
     };
 
     if (categories.includes('temp_rh')) {
+      if (rawCats) {
+        const normCats = normKey(rawCats);
+        const hasTemp =
+          normCats.includes('nhiet') || normCats.includes('temp');
+        const hasRh =
+          normCats.includes('do am') || normCats.includes('humidity') || normCats.includes('rh');
+        if (hasTemp && !hasRh) {
+          area.monitorTemperature = true;
+          area.monitorHumidity = false;
+        } else if (!hasTemp && hasRh) {
+          area.monitorTemperature = false;
+          area.monitorHumidity = true;
+        } else {
+          area.monitorTemperature = true;
+          area.monitorHumidity = true;
+        }
+      } else {
+        if (existing?.monitorTemperature !== undefined) {
+          area.monitorTemperature = existing.monitorTemperature;
+        }
+        if (existing?.monitorHumidity !== undefined) {
+          area.monitorHumidity = existing.monitorHumidity;
+        }
+      }
       area.tempRhZone =
         existing?.tempRhZone ||
         (labType === 'chem'
@@ -394,6 +421,9 @@ function parseAreasTab(
           : lowerName.includes('kho')
             ? 'storage_media_chem'
             : 'micro_testing');
+      if (existing?.customTempRh) {
+        area.customTempRh = existing.customTempRh;
+      }
     }
     if (categories.includes('surface_micro')) {
       area.surfaceZone =
@@ -403,6 +433,9 @@ function parseAreasTab(
           : lowerName.includes('phu tro') || lowerName.includes('rua')
             ? 'other'
             : 'processing');
+      if (existing?.customSurface) {
+        area.customSurface = existing.customSurface;
+      }
     }
     if (categories.includes('air_micro')) {
       area.airZone =
@@ -412,6 +445,23 @@ function parseAreasTab(
           : lowerName.includes('phu tro') || lowerName.includes('rua')
             ? 'other'
             : 'processing');
+      if (existing?.customAir) {
+        area.customAir = existing.customAir;
+      }
+    }
+    if (categories.includes('uv_efficacy')) {
+      if (existing?.uvZone) area.uvZone = existing.uvZone;
+      if (existing?.customUv) area.customUv = existing.customUv;
+    }
+    if (existing?.monitorMass) {
+      area.monitorMass = existing.monitorMass;
+      if (existing.massZone) area.massZone = existing.massZone;
+      if (existing.customMass) area.customMass = existing.customMass;
+    }
+    if (existing?.monitorOvenTemp) {
+      area.monitorOvenTemp = existing.monitorOvenTemp;
+      if (existing.ovenTempZone) area.ovenTempZone = existing.ovenTempZone;
+      if (existing.customOvenTemp) area.customOvenTemp = existing.customOvenTemp;
     }
     if (categories.includes('chem_comfort')) {
       area.chemPressureZone =

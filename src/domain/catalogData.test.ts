@@ -5,6 +5,12 @@ import {
   DEFAULT_EQUIPMENT_CATALOG,
   DEFAULT_PERSONNEL_CATALOG,
   evaluateCalibrationStatus,
+  findAreaCodeConflict,
+  findDuplicateAreaCodes,
+  findDuplicateEquipmentCodes,
+  findDuplicatePersonnelCodes,
+  findEquipmentCodeConflict,
+  findPersonnelCodeConflict,
   formatAreaCategoryLabels,
   formatPersonnelResponsibilities,
   generateAreasCsv,
@@ -84,6 +90,41 @@ test('validateAreaDraft accepts Vietnamese diacritics & spaces, rejects invalid 
     LAB_AREAS
   );
   assert.equal(dup.ok, false);
+  if (!dup.ok) {
+    assert.match(dup.error, /trùng lắp/i);
+  }
+
+  // findAreaCodeConflict & findDuplicateAreaCodes detect case/space-insensitive duplicates
+  assert.equal(findAreaCodeConflict('  ptn-vs-01 ', LAB_AREAS)?.id, LAB_AREAS[0].id);
+  assert.equal(findAreaCodeConflict('PTN-VS-01', LAB_AREAS, LAB_AREAS[0].id), null);
+  const dupAreasMap = findDuplicateAreaCodes([
+    LAB_AREAS[0],
+    { ...LAB_AREAS[0], id: 'dup-area-2', code: 'ptn-vs-01', name: 'Phòng trùng tên' },
+  ]);
+  assert.equal(dupAreasMap.size, 1);
+  assert.equal(Array.from(dupAreasMap.values())[0].length, 2);
+
+  // findEquipmentCodeConflict & findDuplicateEquipmentCodes detect duplicate equipment codes
+  assert.equal(
+    findEquipmentCodeConflict(
+      ` ${DEFAULT_EQUIPMENT_CATALOG[0].code.toLowerCase()} `,
+      DEFAULT_EQUIPMENT_CATALOG
+    )?.id,
+    DEFAULT_EQUIPMENT_CATALOG[0].id
+  );
+  assert.equal(
+    findEquipmentCodeConflict(
+      DEFAULT_EQUIPMENT_CATALOG[0].code,
+      DEFAULT_EQUIPMENT_CATALOG,
+      DEFAULT_EQUIPMENT_CATALOG[0].id
+    ),
+    null
+  );
+  const dupEqMap = findDuplicateEquipmentCodes([
+    DEFAULT_EQUIPMENT_CATALOG[0],
+    { ...DEFAULT_EQUIPMENT_CATALOG[0], id: 'dup-eq-2', name: 'Thiết bị trùng' },
+  ]);
+  assert.equal(dupEqMap.size, 1);
 
   const vnCode = validateAreaDraft(
     {
@@ -362,22 +403,75 @@ test('validateEquipmentDraft and validatePersonnelDraft enforce required fields 
   );
   assert.equal(firstHcnstp02.ok, true);
   if (firstHcnstp02.ok) {
-    const secondHcnstp02 = validatePersonnelDraft(
+    const withFirst = [...DEFAULT_PERSONNEL_CATALOG, firstHcnstp02.person];
+    // Duplicate code (case-insensitive) must be rejected with clear error
+    const duplicateHcnstp02 = validatePersonnelDraft(
       {
-        code: 'HCNSTP-02',
+        code: 'hcnstp-02',
         fullName: 'KTV. Nguyễn Văn B',
         role: 'staff',
         labScopes: ['SHPT'],
         qualification: 'Giám sát',
         active: true,
       },
-      [...DEFAULT_PERSONNEL_CATALOG, firstHcnstp02.person]
+      withFirst
     );
-    assert.equal(secondHcnstp02.ok, true);
-    if (secondHcnstp02.ok) {
-      assert.equal(secondHcnstp02.person.code, 'HCNSTP-02');
-      assert.notEqual(secondHcnstp02.person.id, firstHcnstp02.person.id);
+    assert.equal(duplicateHcnstp02.ok, false);
+    if (!duplicateHcnstp02.ok) {
+      assert.match(duplicateHcnstp02.error, /HCNSTP-02/);
+      assert.match(duplicateHcnstp02.error, /trùng lắp/i);
+      assert.match(duplicateHcnstp02.error, /Nguyễn Văn A/);
     }
+
+    // Editing the same personnel record with its own code must succeed
+    const selfEdit = validatePersonnelDraft(
+      {
+        id: firstHcnstp02.person.id,
+        code: 'HCNSTP-02',
+        fullName: 'KTV. Nguyễn Văn A (Cập nhật)',
+        role: 'labo_head',
+        labScopes: ['VSCĐ', 'SHPT'],
+        qualification: 'Giám sát',
+        active: true,
+      },
+      withFirst
+    );
+    assert.equal(selfEdit.ok, true);
+
+    // Multiple unassigned ('-') personnel records remain allowed with unique IDs
+    const secondUnassigned = validatePersonnelDraft(
+      {
+        code: '-',
+        fullName: 'KTV. Trần Thị C',
+        role: 'staff',
+        labScopes: ['VSCĐ'],
+        qualification: 'Kiểm soát FEC',
+        active: true,
+      },
+      unassignedPer.ok ? [...withFirst, unassignedPer.person] : withFirst
+    );
+    assert.equal(secondUnassigned.ok, true);
+    if (secondUnassigned.ok && unassignedPer.ok) {
+      assert.notEqual(secondUnassigned.person.id, unassignedPer.person.id);
+    }
+
+    // findDuplicatePersonnelCodes & findPersonnelCodeConflict detect duplicates accurately
+    assert.equal(
+      findPersonnelCodeConflict('HCNSTP-02', withFirst)?.id,
+      firstHcnstp02.person.id
+    );
+    assert.equal(
+      findPersonnelCodeConflict('HCNSTP-02', withFirst, firstHcnstp02.person.id),
+      null
+    );
+    const dupMap = findDuplicatePersonnelCodes([
+      ...withFirst,
+      { ...firstHcnstp02.person, id: 'per-dup-2', fullName: 'KTV. Trùng Mã' },
+      { ...firstHcnstp02.person, id: 'per-u-1', code: '-' },
+      { ...firstHcnstp02.person, id: 'per-u-2', code: '-' },
+    ]);
+    assert.equal(dupMap.size, 1);
+    assert.equal(dupMap.get('HCNSTP-02')?.length, 2);
   }
 
   const sorted = sortPersonnelByCodeAsc([

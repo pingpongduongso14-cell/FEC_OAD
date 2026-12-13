@@ -3,8 +3,11 @@ import {
   CatalogStandardItem,
   ChemPressureZone,
   CustomAirLimits,
+  CustomMassLimits,
+  CustomOvenTempLimits,
   CustomSurfaceLimits,
   CustomTempRhLimits,
+  CustomUvLimits,
   EquipmentCalibrationStatus,
   EquipmentKind,
   LabAreaConfig,
@@ -12,12 +15,15 @@ import {
   LaboCode,
   LabPersonnelItem,
   LabType,
+  MassZoneType,
   MonitoringCategory,
+  OvenTempZoneType,
   PersonnelRole,
   PersonnelScope,
   SurfaceZoneType,
   TempRhZoneType,
   AirZoneType,
+  UvZoneType,
 } from './types';
 import { CATEGORY_LABELS, LAB_TYPE_LABELS, sanitizeString } from './isoRules';
 import { stripVietnameseDiacritics } from './vietnameseTelex';
@@ -484,20 +490,32 @@ export interface NewAreaDraft {
   categories: MonitoringCategory[];
   monitorTemperature?: boolean;
   monitorHumidity?: boolean;
+  monitorMass?: boolean;
+  monitorOvenTemp?: boolean;
   tempRhZone?: TempRhZoneType;
   surfaceZone?: SurfaceZoneType;
   airZone?: AirZoneType;
+  uvZone?: UvZoneType;
+  massZone?: MassZoneType;
+  ovenTempZone?: OvenTempZoneType;
   chemPressureZone?: ChemPressureZone;
   customTempRh?: CustomTempRhLimits;
   customSurface?: CustomSurfaceLimits;
   customAir?: CustomAirLimits;
+  customUv?: CustomUvLimits;
+  customMass?: CustomMassLimits;
+  customOvenTemp?: CustomOvenTempLimits;
 }
 
 export function formatAreaCategoryLabels(
-  area: Pick<LabAreaConfig, 'categories' | 'monitorTemperature' | 'monitorHumidity'>
+  area: Pick<
+    LabAreaConfig,
+    'categories' | 'monitorTemperature' | 'monitorHumidity' | 'monitorMass' | 'monitorOvenTemp'
+  >
 ): string[] {
   const active = area.categories.filter((c) => c !== 'chem_comfort');
   const effectiveCats: MonitoringCategory[] = active.length > 0 ? active : ['temp_rh'];
+  const hasExtraFlag = Boolean(area.monitorMass || area.monitorOvenTemp);
   const labels: string[] = [];
   for (const cat of effectiveCats) {
     if (cat === 'temp_rh') {
@@ -505,12 +523,18 @@ export function formatAreaCategoryLabels(
       const hasRh = area.monitorHumidity !== false;
       if (hasTemp) labels.push('Nhiệt độ');
       if (hasRh) labels.push('Độ ẩm');
-      if (!hasTemp && !hasRh) {
+      if (!hasTemp && !hasRh && !hasExtraFlag && effectiveCats.length === 1) {
         labels.push('Nhiệt độ', 'Độ ẩm');
       }
     } else {
       labels.push(CATEGORY_LABELS[cat]);
     }
+  }
+  if (area.monitorMass) {
+    labels.push('Khối lượng');
+  }
+  if (area.monitorOvenTemp) {
+    labels.push('Nhiệt độ tủ ấm/tủ sấy');
   }
   return labels;
 }
@@ -525,6 +549,45 @@ export function slugifyAreaCodeToAsciiId(code: string): string {
   return ascii || 'khu-vuc';
 }
 
+export function normalizeAreaCodeKey(code: string): string {
+  return sanitizeString(code.replace(/\s+/g, ' '), 40).toLocaleLowerCase('vi-VN');
+}
+
+export function findAreaCodeConflict(
+  code: string,
+  existingAreas: LabAreaConfig[],
+  excludeId?: string
+): LabAreaConfig | null {
+  const normalized = normalizeAreaCodeKey(code);
+  if (!normalized) return null;
+  return (
+    existingAreas.find(
+      (a) => a.id !== excludeId && normalizeAreaCodeKey(a.code) === normalized
+    ) || null
+  );
+}
+
+export function findDuplicateAreaCodes(
+  areas: LabAreaConfig[]
+): Map<string, LabAreaConfig[]> {
+  const grouped = new Map<string, LabAreaConfig[]>();
+  for (const a of areas) {
+    const key = normalizeAreaCodeKey(a.code);
+    if (!key) continue;
+    const list = grouped.get(key) || [];
+    list.push(a);
+    grouped.set(key, list);
+  }
+  const duplicates = new Map<string, LabAreaConfig[]>();
+  grouped.forEach((items) => {
+    if (items.length > 1) {
+      const displayCode = sanitizeString(items[0].code.replace(/\s+/g, ' '), 40);
+      duplicates.set(displayCode, items);
+    }
+  });
+  return duplicates;
+}
+
 export function validateAreaDraft(
   draft: NewAreaDraft,
   existingAreas: LabAreaConfig[]
@@ -536,7 +599,7 @@ export function validateAreaDraft(
     return {
       ok: false,
       error:
-        'Mã khu vực không hợp lệ (tối thiểu 2 ký tự; hỗ trợ chữ tiếng Việt có dấu, số, khoảng trắng, dấu "-", "_", "/", "."; ví dụ: PTN-VSCĐ-01 hoặc Phòng Cấy 01).',
+        'Mã Khu vực/Thiết bị không hợp lệ (tối thiểu 2 ký tự; hỗ trợ chữ tiếng Việt có dấu, số, khoảng trắng, dấu "-", "_", "/", "."; ví dụ: PTN-VSCĐ-01 hoặc Phòng Cấy 01).',
     };
   }
   if (!name || name.length < 3) {
@@ -557,16 +620,25 @@ export function validateAreaDraft(
     )
   );
 
-  if (resolvedCategories.length === 0) {
+  const hasMass = Boolean(draft.monitorMass);
+  const hasOvenTemp = Boolean(draft.monitorOvenTemp);
+
+  if (resolvedCategories.length === 0 && !hasMass && !hasOvenTemp) {
     return { ok: false, error: 'Vui lòng chọn ít nhất một hạng mục kiểm soát áp dụng.' };
   }
 
-  const normalizedCodeKey = code.toLocaleLowerCase('vi-VN');
-  const duplicateCode = existingAreas.find(
-    (a) => a.code.toLocaleLowerCase('vi-VN') === normalizedCodeKey && a.id !== draft.id
-  );
+  const finalCategories: MonitoringCategory[] =
+    resolvedCategories.length > 0 ? resolvedCategories : ['temp_rh'];
+  const shouldStoreExplicitTempRhFlags =
+    (finalCategories.includes('temp_rh') && hasExplicitTempRhFlags) ||
+    resolvedCategories.length === 0;
+
+  const duplicateCode = findAreaCodeConflict(code, existingAreas, draft.id);
   if (duplicateCode) {
-    return { ok: false, error: `Mã khu vực "${code}" đã tồn tại trong danh mục.` };
+    return {
+      ok: false,
+      error: `Mã Khu vực/Thiết bị "${code}" đã bị trùng lắp với "${duplicateCode.name}". Vui lòng chọn mã khác.`,
+    };
   }
 
   let id = draft.id;
@@ -590,16 +662,20 @@ export function validateAreaDraft(
     name,
     labType: draft.labType,
     ...(draft.laboCode ? { laboCode: draft.laboCode } : {}),
-    categories: resolvedCategories,
-    ...(resolvedCategories.includes('temp_rh') && hasExplicitTempRhFlags
+    categories: finalCategories,
+    ...(shouldStoreExplicitTempRhFlags
       ? {
-          monitorTemperature: Boolean(draft.monitorTemperature),
-          monitorHumidity: Boolean(draft.monitorHumidity),
+          monitorTemperature:
+            resolvedCategories.length === 0 ? false : Boolean(draft.monitorTemperature),
+          monitorHumidity:
+            resolvedCategories.length === 0 ? false : Boolean(draft.monitorHumidity),
         }
       : {}),
+    ...(hasMass ? { monitorMass: true } : {}),
+    ...(hasOvenTemp ? { monitorOvenTemp: true } : {}),
   };
 
-  if (area.categories.includes('temp_rh')) {
+  if (resolvedCategories.includes('temp_rh')) {
     area.tempRhZone =
       draft.tempRhZone || (draft.labType === 'micro' ? 'micro_testing' : 'chem_testing');
     if (draft.customTempRh) {
@@ -675,6 +751,76 @@ export function validateAreaDraft(
       };
     }
   }
+  if (area.categories.includes('uv_efficacy')) {
+    area.uvZone = draft.uvZone || 'uv_standard';
+    if (draft.customUv) {
+      const cu = draft.customUv;
+      if (
+        Number.isNaN(cu.minReductionPct) ||
+        cu.minReductionPct <= 0 ||
+        cu.minReductionPct > 100 ||
+        (cu.maxLampHours !== null &&
+          cu.maxLampHours !== undefined &&
+          (Number.isNaN(cu.maxLampHours) || cu.maxLampHours <= 0))
+      ) {
+        return {
+          ok: false,
+          error: 'Ngưỡng hiệu năng đèn UV tùy chỉnh không hợp lệ (tỷ lệ diệt khuẩn từ 1–100%, giờ đèn > 0).',
+        };
+      }
+      area.customUv = {
+        minReductionPct: Number(cu.minReductionPct),
+        maxLampHours: cu.maxLampHours ?? null,
+      };
+    }
+  }
+  if (hasMass) {
+    area.massZone = draft.massZone || 'technical_balance';
+    if (draft.customMass) {
+      const cm = draft.customMass;
+      if (
+        Number.isNaN(cm.maxTolerance) ||
+        cm.maxTolerance <= 0 ||
+        (cm.checkWeightG !== null &&
+          cm.checkWeightG !== undefined &&
+          (Number.isNaN(cm.checkWeightG) || cm.checkWeightG <= 0))
+      ) {
+        return {
+          ok: false,
+          error: 'Ngưỡng khối lượng cân kỹ thuật tùy chỉnh không hợp lệ (sai số và quả cân chuẩn phải > 0).',
+        };
+      }
+      area.customMass = {
+        maxTolerance: Number(cm.maxTolerance),
+        unit: cm.unit === 'mg' ? 'mg' : 'g',
+        checkWeightG: cm.checkWeightG ?? null,
+      };
+    }
+  }
+  if (hasOvenTemp) {
+    area.ovenTempZone = draft.ovenTempZone || 'incubator_37';
+    if (draft.customOvenTemp) {
+      const co = draft.customOvenTemp;
+      if (
+        Number.isNaN(co.minTempC) ||
+        Number.isNaN(co.maxTempC) ||
+        co.minTempC >= co.maxTempC ||
+        (co.targetTempC !== null &&
+          co.targetTempC !== undefined &&
+          Number.isNaN(co.targetTempC))
+      ) {
+        return {
+          ok: false,
+          error: 'Ngưỡng nhiệt độ tủ ấm/tủ sấy tùy chỉnh không hợp lệ (nhiệt độ min phải nhỏ hơn max).',
+        };
+      }
+      area.customOvenTemp = {
+        targetTempC: co.targetTempC ?? null,
+        minTempC: Number(co.minTempC),
+        maxTempC: Number(co.maxTempC),
+      };
+    }
+  }
   if (area.categories.includes('chem_comfort')) {
     area.chemPressureZone = draft.chemPressureZone || 'negative_chem_lab';
   }
@@ -693,6 +839,40 @@ export interface NewEquipmentDraft {
   calibrationCert: string;
   calibrationDueDate: string;
   notes: string;
+}
+
+export function findEquipmentCodeConflict(
+  code: string,
+  existingEquipment: LabEquipmentItem[],
+  excludeId?: string
+): LabEquipmentItem | null {
+  const normalized = sanitizeString(code.toUpperCase(), 32);
+  if (!normalized) return null;
+  return (
+    existingEquipment.find(
+      (e) => e.id !== excludeId && sanitizeString(e.code.toUpperCase(), 32) === normalized
+    ) || null
+  );
+}
+
+export function findDuplicateEquipmentCodes(
+  equipment: LabEquipmentItem[]
+): Map<string, LabEquipmentItem[]> {
+  const grouped = new Map<string, LabEquipmentItem[]>();
+  for (const item of equipment) {
+    const normalized = sanitizeString(item.code.toUpperCase(), 32);
+    if (!normalized) continue;
+    const list = grouped.get(normalized) || [];
+    list.push(item);
+    grouped.set(normalized, list);
+  }
+  const duplicates = new Map<string, LabEquipmentItem[]>();
+  grouped.forEach((items, code) => {
+    if (items.length > 1) {
+      duplicates.set(code, items);
+    }
+  });
+  return duplicates;
 }
 
 export function validateEquipmentDraft(
@@ -717,11 +897,12 @@ export function validateEquipmentDraft(
     return { ok: false, error: 'Vui lòng chọn ngày hết hạn hiệu chuẩn hợp lệ.' };
   }
 
-  const duplicate = existingEquipment.find(
-    (e) => e.code.toUpperCase() === code && e.id !== draft.id
-  );
+  const duplicate = findEquipmentCodeConflict(code, existingEquipment, draft.id);
   if (duplicate) {
-    return { ok: false, error: `Mã thiết bị "${code}" đã tồn tại trong danh mục.` };
+    return {
+      ok: false,
+      error: `Mã thiết bị "${code}" đã bị trùng lắp với "${duplicate.name}". Vui lòng chọn mã khác.`,
+    };
   }
 
   const slug = code.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
@@ -753,6 +934,40 @@ export interface NewPersonnelDraft {
   active: boolean;
 }
 
+export function findPersonnelCodeConflict(
+  code: string,
+  existingPersonnel: LabPersonnelItem[],
+  excludeId?: string
+): LabPersonnelItem | null {
+  const normalized = sanitizeString(code.toUpperCase(), 32);
+  if (!normalized || normalized === '-') return null;
+  return (
+    existingPersonnel.find(
+      (p) => p.id !== excludeId && sanitizeString(p.code.toUpperCase(), 32) === normalized
+    ) || null
+  );
+}
+
+export function findDuplicatePersonnelCodes(
+  personnel: LabPersonnelItem[]
+): Map<string, LabPersonnelItem[]> {
+  const grouped = new Map<string, LabPersonnelItem[]>();
+  for (const p of personnel) {
+    const normalized = sanitizeString(p.code.toUpperCase(), 32);
+    if (!normalized || normalized === '-') continue;
+    const list = grouped.get(normalized) || [];
+    list.push(p);
+    grouped.set(normalized, list);
+  }
+  const duplicates = new Map<string, LabPersonnelItem[]>();
+  grouped.forEach((items, code) => {
+    if (items.length > 1) {
+      duplicates.set(code, items);
+    }
+  });
+  return duplicates;
+}
+
 export function validatePersonnelDraft(
   draft: NewPersonnelDraft,
   existingPersonnel: LabPersonnelItem[]
@@ -768,6 +983,15 @@ export function validatePersonnelDraft(
       error: 'Mã nhân sự không hợp lệ (chỉ gồm chữ in hoa, số, dấu gạch ngang, ví dụ: HCNSTP-01).',
     };
   }
+
+  const duplicate = findPersonnelCodeConflict(code, existingPersonnel, draft.id);
+  if (duplicate) {
+    return {
+      ok: false,
+      error: `Mã nhân sự "${code}" đã bị trùng lắp với cán bộ "${duplicate.fullName}". Vui lòng chọn mã khác.`,
+    };
+  }
+
   if (!fullName || fullName.length < 3) {
     return { ok: false, error: 'Vui lòng nhập họ tên cán bộ tối thiểu 3 ký tự.' };
   }

@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -10,12 +11,20 @@ import {
   GitBranch,
   Globe,
   HardDriveDownload,
+  History,
   RefreshCw,
   RotateCcw,
+  Save,
   Send,
   Trash2,
   Upload,
 } from 'lucide-react';
+import {
+  formatSavedDateTimeVi,
+  SaveCheckpointMetadata,
+  SaveStatus,
+  SaveStorageTarget,
+} from '../domain/dataPersistence';
 import {
   generateAreasCsv,
   generateEquipmentCsv,
@@ -34,6 +43,7 @@ import {
   AccessPolicy,
   AppTab,
   CapaTicket,
+  CatalogStandardItem,
   EffectivePermissions,
   FecBackupBundle,
   LabAreaConfig,
@@ -52,6 +62,7 @@ interface BackupPublishViewProps {
   areas: LabAreaConfig[];
   equipment: LabEquipmentItem[];
   personnel: LabPersonnelItem[];
+  standards?: CatalogStandardItem[];
   accessPolicies: AccessPolicy[];
   publishRecords: PublishRecord[];
   defaultPublisher: string;
@@ -62,6 +73,14 @@ interface BackupPublishViewProps {
   onDeletePublishRecord: (id: string) => Promise<void>;
   onRestoreBackup: (bundle: FecBackupBundle) => Promise<void> | void;
   onResetDemoData: () => void;
+  saveStatus?: SaveStatus;
+  lastSavedAtIso?: string | null;
+  lastSavedTarget?: SaveStorageTarget;
+  lastChangeSummary?: string;
+  saveCheckpoints?: SaveCheckpointMetadata[];
+  onSaveNow?: (customLabel?: string) => Promise<unknown>;
+  onRestoreCheckpoint?: (checkpointId: string) => Promise<void>;
+  onDeleteCheckpoint?: (checkpointId: string) => void;
   onNavigate: (tab: AppTab) => void;
   onNotify: (msg: string) => void;
 }
@@ -123,6 +142,7 @@ export function BackupPublishView({
   areas,
   equipment,
   personnel,
+  standards,
   accessPolicies,
   publishRecords,
   defaultPublisher,
@@ -131,6 +151,14 @@ export function BackupPublishView({
   onDeletePublishRecord,
   onRestoreBackup,
   onResetDemoData,
+  saveStatus = 'saved',
+  lastSavedAtIso = null,
+  lastSavedTarget = 'local',
+  lastChangeSummary = '',
+  saveCheckpoints = [],
+  onSaveNow,
+  onRestoreCheckpoint,
+  onDeleteCheckpoint,
   onNavigate,
   onNotify,
 }: BackupPublishViewProps) {
@@ -153,6 +181,8 @@ export function BackupPublishView({
   const [pubNotes, setPubNotes] = useState('');
   const [pubError, setPubError] = useState<string | null>(null);
   const [savingPublish, setSavingPublish] = useState(false);
+  const [checkpointLabel, setCheckpointLabel] = useState('');
+  const [restoringCheckpointId, setRestoringCheckpointId] = useState<string | null>(null);
 
   const originUrl = useMemo(() => {
     if (typeof window !== 'undefined' && window.location?.origin) {
@@ -180,6 +210,7 @@ export function BackupPublishView({
       areas,
       equipment,
       personnel,
+      standards,
       accessPolicies,
       publishRecords,
     });
@@ -252,6 +283,7 @@ export function BackupPublishView({
       areas,
       equipment,
       personnel,
+      standards,
       accessPolicies,
       publishRecords,
     });
@@ -422,6 +454,129 @@ export function BackupPublishView({
           </div>
         </div>
       </section>
+
+      {/* Auto-Save Status & Quick Restore Checkpoints */}
+      {onSaveNow && (
+        <section
+          data-testid="autosave-checkpoints-section"
+          className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+        >
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <History className="w-4 h-4 text-teal-700" />
+                Tự động lưu & Mốc khôi phục nhanh
+              </h2>
+              <p className="mt-1 text-xs text-slate-500">
+                Mọi điều chỉnh dữ liệu trong ứng dụng đều được tự động lưu ngay lập tức. Bạn có thể
+                tạo mốc lưu thủ công (hoặc nhấn <span className="font-mono text-slate-700">Ctrl+S</span>)
+                và quay lại các mốc gần nhất khi cần.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <input
+                type="text"
+                value={checkpointLabel}
+                onChange={(e) => setCheckpointLabel(e.target.value)}
+                placeholder="Nhãn mốc lưu (tùy chọn)..."
+                className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-700 w-48"
+              />
+              <button
+                type="button"
+                data-testid="backup-save-now-btn"
+                disabled={saveStatus === 'saving'}
+                onClick={async () => {
+                  await onSaveNow(checkpointLabel.trim() || undefined);
+                  setCheckpointLabel('');
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {saveStatus === 'saving' ? 'Đang lưu...' : 'Lưu mốc hiện tại'}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-md px-3.5 py-2.5">
+            <span className="flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span>
+                Lần lưu gần nhất:{' '}
+                <strong className="font-mono text-slate-900">
+                  {lastSavedAtIso ? formatSavedDateTimeVi(lastSavedAtIso) : 'Chưa có'}
+                </strong>
+              </span>
+            </span>
+            <span className="text-[11px] text-slate-500">
+              Nơi lưu:{' '}
+              <strong className="text-slate-800">
+                {lastSavedTarget === 'cloud' ? 'Cloud Firestore & Cục bộ' : 'Bộ nhớ cục bộ trình duyệt'}
+              </strong>
+              {lastChangeSummary ? ` · ${lastChangeSummary}` : ''}
+            </span>
+          </div>
+
+          {saveCheckpoints.length > 0 && (
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-md">
+              {saveCheckpoints.map((cp, idx) => (
+                <div
+                  key={cp.id}
+                  data-testid="save-checkpoint-row"
+                  className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-slate-50"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono text-[11px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded">
+                        {formatSavedDateTimeVi(cp.savedAtIso)}
+                      </span>
+                      <span className="text-xs font-medium text-slate-900 truncate">
+                        {cp.label}
+                      </span>
+                      {idx === 0 && (
+                        <span className="text-[10px] font-semibold text-teal-700">Mới nhất</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono">
+                      {cp.counts.logs} quan trắc · {cp.counts.capas} CAPA · {cp.counts.areas} khu vực ·{' '}
+                      {cp.counts.standards} ngưỡng chuẩn · {cp.counts.equipment} thiết bị
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onRestoreCheckpoint && permissions.canBackupPublish && (
+                      <button
+                        type="button"
+                        disabled={restoringCheckpointId === cp.id || idx === 0}
+                        onClick={async () => {
+                          setRestoringCheckpointId(cp.id);
+                          try {
+                            await onRestoreCheckpoint(cp.id);
+                          } finally {
+                            setRestoringCheckpointId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded disabled:opacity-40"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        {restoringCheckpointId === cp.id ? 'Đang khôi phục...' : 'Khôi phục'}
+                      </button>
+                    )}
+                    {onDeleteCheckpoint && permissions.canBackupPublish && saveCheckpoints.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteCheckpoint(cp.id)}
+                        aria-label={`Xóa mốc lưu ${cp.label}`}
+                        className="p-1.5 text-slate-400 hover:text-rose-700 rounded"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         {/* Left Column: Backup & Restore */}

@@ -5,19 +5,25 @@ import {
   ChemComfortInput,
   ComplianceSummary,
   CustomAirLimits,
+  CustomMassLimits,
+  CustomOvenTempLimits,
   CustomSurfaceLimits,
   CustomTempRhLimits,
+  CustomUvLimits,
   EquipmentTempInput,
   EvaluationResult,
   LabAreaConfig,
   LabType,
+  MassZoneType,
   MonitoringCategory,
   MonitoringLog,
+  OvenTempZoneType,
   SurfaceMicroInput,
   SurfaceZoneType,
   TempRhInput,
   TempRhZoneType,
   UvEfficacyInput,
+  UvZoneType,
 } from './types';
 
 export const LAB_AREAS: LabAreaConfig[] = [
@@ -191,6 +197,46 @@ export function getDefaultAirLimits(zone: AirZoneType): CustomAirLimits {
   return { settleMaxTpc: 15, samplerMaxTpc: 30, maxMold: 5, strictLess: false };
 }
 
+export function getDefaultUvLimits(zone: UvZoneType): CustomUvLimits {
+  if (zone === 'uv_strict') return { minReductionPct: 90, maxLampHours: 1500 };
+  if (zone === 'uv_bsc') return { minReductionPct: 80, maxLampHours: 2000 };
+  return { minReductionPct: 80, maxLampHours: 2500 };
+}
+
+export function getDefaultMassLimits(zone: MassZoneType): CustomMassLimits {
+  switch (zone) {
+    case 'analytical_balance':
+      return { maxTolerance: 0.2, unit: 'mg', checkWeightG: 100 };
+    case 'precision_balance':
+      return { maxTolerance: 2, unit: 'mg', checkWeightG: 200 };
+    case 'moisture_balance':
+      return { maxTolerance: 0.1, unit: 'g', checkWeightG: 50 };
+    case 'technical_balance':
+    default:
+      return { maxTolerance: 0.02, unit: 'g', checkWeightG: 500 };
+  }
+}
+
+export function getDefaultOvenTempLimits(zone: OvenTempZoneType): CustomOvenTempLimits {
+  switch (zone) {
+    case 'incubator_30':
+      return { targetTempC: 30, minTempC: 29, maxTempC: 31 };
+    case 'incubator_44':
+      return { targetTempC: 44, minTempC: 43.5, maxTempC: 44.5 };
+    case 'drying_oven_105':
+      return { targetTempC: 105, minTempC: 103, maxTempC: 107 };
+    case 'sterilizing_oven_170':
+      return { targetTempC: 170, minTempC: 165, maxTempC: 175 };
+    case 'fridge_2_8':
+      return { targetTempC: 5, minTempC: 2, maxTempC: 8 };
+    case 'freezer_neg20':
+      return { targetTempC: -20, minTempC: -25, maxTempC: -15 };
+    case 'incubator_37':
+    default:
+      return { targetTempC: 37, minTempC: 36, maxTempC: 38 };
+  }
+}
+
 export function formatTempRhLimitsShort(limits: CustomTempRhLimits): string {
   const tempPart =
     limits.minTempC !== null && limits.minTempC !== undefined
@@ -220,56 +266,87 @@ export function formatAirLimitsShort(limits: CustomAirLimits): string {
   return `${op} ${limits.settleMaxTpc} lắng / ${op} ${limits.samplerMaxTpc} m³ · Nấm ${op} ${limits.maxMold}`;
 }
 
+export function formatUvLimitsShort(limits: CustomUvLimits): string {
+  const hrsPart =
+    limits.maxLampHours !== null && limits.maxLampHours !== undefined
+      ? ` · ≤ ${limits.maxLampHours} giờ`
+      : '';
+  return `Giảm ≥ ${limits.minReductionPct}%${hrsPart}`;
+}
+
+export function formatMassLimitsShort(limits: CustomMassLimits): string {
+  const weightPart =
+    limits.checkWeightG !== null && limits.checkWeightG !== undefined
+      ? ` · Quả chuẩn ${limits.checkWeightG} g`
+      : '';
+  return `± ${limits.maxTolerance} ${limits.unit}${weightPart}`;
+}
+
+export function formatOvenTempLimitsShort(limits: CustomOvenTempLimits): string {
+  const targetPart =
+    limits.targetTempC !== null && limits.targetTempC !== undefined
+      ? `Đặt ${limits.targetTempC} °C · `
+      : '';
+  return `${targetPart}${limits.minTempC}–${limits.maxTempC} °C`;
+}
+
 /**
  * 4.1. NHIỆT ĐỘ & ĐỘ ẨM (HDVS 001 - LBH: 08 & ISO 17025/GLP Hóa)
  */
 export function evaluateTempRh(input: TempRhInput): EvaluationResult {
   const violations: string[] = [];
   const recommendedActions: string[] = [];
-  let thresholdText = '';
+  let tempThresholdText = '';
+  let rhThresholdText = '';
   const formCode = 'BMCL 05/23';
   let severity: 'high' | 'critical' = 'high';
 
+  const checkTemp = input.monitorTemperature !== false;
+  const checkRh = input.monitorHumidity !== false;
+
   if (input.customLimits) {
     const lim = input.customLimits;
-    const tempRangeText =
+    tempThresholdText =
       lim.minTempC !== null && lim.minTempC !== undefined
         ? `${lim.minTempC.toFixed(1).replace('.', ',')}–${lim.maxTempC.toFixed(1).replace('.', ',')} °C`
         : `≤ ${lim.maxTempC.toFixed(1).replace('.', ',')} °C`;
     const rhOp = lim.maxRhStrict ? '<' : '≤';
-    const rhRangeText =
+    rhThresholdText =
       lim.minRhPct !== null && lim.minRhPct !== undefined
         ? `Độ ẩm ${lim.minRhPct.toFixed(1).replace('.', ',')}–${lim.maxRhPct.toFixed(1).replace('.', ',')} %RH`
         : `Độ ẩm ${rhOp} ${lim.maxRhPct.toFixed(1).replace('.', ',')} %RH`;
-    thresholdText = `${tempRangeText}; ${rhRangeText}`;
 
-    const belowMinT =
-      lim.minTempC !== null && lim.minTempC !== undefined && input.temperatureC < lim.minTempC;
-    const aboveMaxT = input.temperatureC > lim.maxTempC;
-    if (belowMinT || aboveMaxT) {
-      violations.push(
-        `Nhiệt độ ${input.temperatureC.toFixed(1)} °C ngoài ngưỡng ${
-          lim.minTempC !== null && lim.minTempC !== undefined
-            ? `${lim.minTempC}–${lim.maxTempC} °C`
-            : `≤ ${lim.maxTempC} °C`
-        }`
-      );
+    if (checkTemp) {
+      const belowMinT =
+        lim.minTempC !== null && lim.minTempC !== undefined && input.temperatureC < lim.minTempC;
+      const aboveMaxT = input.temperatureC > lim.maxTempC;
+      if (belowMinT || aboveMaxT) {
+        violations.push(
+          `Nhiệt độ ${input.temperatureC.toFixed(1)} °C ngoài ngưỡng ${
+            lim.minTempC !== null && lim.minTempC !== undefined
+              ? `${lim.minTempC}–${lim.maxTempC} °C`
+              : `≤ ${lim.maxTempC} °C`
+          }`
+        );
+      }
     }
 
-    const belowMinRh =
-      lim.minRhPct !== null && lim.minRhPct !== undefined && input.humidityPct < lim.minRhPct;
-    const aboveMaxRh = lim.maxRhStrict
-      ? input.humidityPct >= lim.maxRhPct
-      : input.humidityPct > lim.maxRhPct;
-    if (belowMinRh || aboveMaxRh) {
-      violations.push(
-        `Độ ẩm ${input.humidityPct.toFixed(1)} %RH ngoài ngưỡng ${
-          lim.minRhPct !== null && lim.minRhPct !== undefined
-            ? `${lim.minRhPct}–${lim.maxRhPct}%`
-            : `${rhOp} ${lim.maxRhPct}%`
-        }`
-      );
-      if (lim.maxRhStrict) severity = 'critical';
+    if (checkRh) {
+      const belowMinRh =
+        lim.minRhPct !== null && lim.minRhPct !== undefined && input.humidityPct < lim.minRhPct;
+      const aboveMaxRh = lim.maxRhStrict
+        ? input.humidityPct >= lim.maxRhPct
+        : input.humidityPct > lim.maxRhPct;
+      if (belowMinRh || aboveMaxRh) {
+        violations.push(
+          `Độ ẩm ${input.humidityPct.toFixed(1)} %RH ngoài ngưỡng ${
+            lim.minRhPct !== null && lim.minRhPct !== undefined
+              ? `${lim.minRhPct}–${lim.maxRhPct}%`
+              : `${rhOp} ${lim.maxRhPct}%`
+          }`
+        );
+        if (lim.maxRhStrict) severity = 'critical';
+      }
     }
 
     if (violations.length > 0) {
@@ -279,11 +356,12 @@ export function evaluateTempRh(input: TempRhInput): EvaluationResult {
     }
   } else switch (input.zoneType) {
     case 'micro_testing': {
-      thresholdText = '18,0–27,0 °C; Độ ẩm ≤ 70,0 %RH';
-      if (input.temperatureC < 18 || input.temperatureC > 27) {
+      tempThresholdText = '18,0–27,0 °C';
+      rhThresholdText = 'Độ ẩm ≤ 70,0 %RH';
+      if (checkTemp && (input.temperatureC < 18 || input.temperatureC > 27)) {
         violations.push(`Nhiệt độ ${input.temperatureC.toFixed(1)} °C ngoài ngưỡng 18–27 °C`);
       }
-      if (input.humidityPct > 70) {
+      if (checkRh && input.humidityPct > 70) {
         violations.push(`Độ ẩm ${input.humidityPct.toFixed(1)} %RH vượt ngưỡng ≤ 70%`);
         recommendedActions.push(
           'RH > 70% (khu vực thử nghiệm): Tăng cường kiểm tra TPC & nấm mốc theo HDVS 001, bật máy hút ẩm bổ sung'
@@ -297,12 +375,13 @@ export function evaluateTempRh(input: TempRhInput): EvaluationResult {
       break;
     }
     case 'storage_media_chem': {
-      thresholdText = '≤ 25,0 °C; Độ ẩm < 60,0 %RH';
-      if (input.temperatureC > 25) {
+      tempThresholdText = '≤ 25,0 °C';
+      rhThresholdText = 'Độ ẩm < 60,0 %RH';
+      if (checkTemp && input.temperatureC > 25) {
         violations.push(`Nhiệt độ kho ${input.temperatureC.toFixed(1)} °C vượt ngưỡng ≤ 25 °C`);
       }
       // HDVS 001 specifies strictly < 60% RH
-      if (input.humidityPct >= 60) {
+      if (checkRh && input.humidityPct >= 60) {
         violations.push(`Độ ẩm kho ${input.humidityPct.toFixed(1)} %RH không đạt (< 60%)`);
         severity = 'critical';
         recommendedActions.push(
@@ -317,12 +396,13 @@ export function evaluateTempRh(input: TempRhInput): EvaluationResult {
       break;
     }
     case 'chem_balance_instrument': {
-      thresholdText = '20,0–25,0 °C; Độ ẩm 35,0–60,0 %RH';
-      if (input.temperatureC < 20 || input.temperatureC > 25) {
+      tempThresholdText = '20,0–25,0 °C';
+      rhThresholdText = 'Độ ẩm 35,0–60,0 %RH';
+      if (checkTemp && (input.temperatureC < 20 || input.temperatureC > 25)) {
         violations.push(`Nhiệt độ phòng cân/thiết bị ${input.temperatureC.toFixed(1)} °C ngoài ngưỡng 20–25 °C`);
         severity = 'critical';
       }
-      if (input.humidityPct < 35 || input.humidityPct > 60) {
+      if (checkRh && (input.humidityPct < 35 || input.humidityPct > 60)) {
         violations.push(`Độ ẩm phòng cân/thiết bị ${input.humidityPct.toFixed(1)} %RH ngoài ngưỡng 35–60%`);
       }
       if (violations.length > 0) {
@@ -333,11 +413,12 @@ export function evaluateTempRh(input: TempRhInput): EvaluationResult {
       break;
     }
     case 'chem_storage': {
-      thresholdText = '15,0–25,0 °C; Độ ẩm < 60,0 %RH';
-      if (input.temperatureC < 15 || input.temperatureC > 25) {
+      tempThresholdText = '15,0–25,0 °C';
+      rhThresholdText = 'Độ ẩm < 60,0 %RH';
+      if (checkTemp && (input.temperatureC < 15 || input.temperatureC > 25)) {
         violations.push(`Nhiệt độ kho hóa chất ${input.temperatureC.toFixed(1)} °C ngoài ngưỡng 15–25 °C`);
       }
-      if (input.humidityPct >= 60) {
+      if (checkRh && input.humidityPct >= 60) {
         violations.push(`Độ ẩm kho hóa chất ${input.humidityPct.toFixed(1)} %RH không đạt (< 60%)`);
         severity = 'critical';
       }
@@ -350,11 +431,12 @@ export function evaluateTempRh(input: TempRhInput): EvaluationResult {
     }
     case 'chem_testing':
     default: {
-      thresholdText = '18,0–27,0 °C; Độ ẩm ≤ 70,0 %RH';
-      if (input.temperatureC < 18 || input.temperatureC > 27) {
+      tempThresholdText = '18,0–27,0 °C';
+      rhThresholdText = 'Độ ẩm ≤ 70,0 %RH';
+      if (checkTemp && (input.temperatureC < 18 || input.temperatureC > 27)) {
         violations.push(`Nhiệt độ ${input.temperatureC.toFixed(1)} °C ngoài ngưỡng 18–27 °C`);
       }
-      if (input.humidityPct > 70) {
+      if (checkRh && input.humidityPct > 70) {
         violations.push(`Độ ẩm ${input.humidityPct.toFixed(1)} %RH vượt ngưỡng ≤ 70%`);
       }
       if (violations.length > 0) {
@@ -366,24 +448,43 @@ export function evaluateTempRh(input: TempRhInput): EvaluationResult {
     }
   }
 
+  const thresholdParts: string[] = [];
+  if (checkTemp) thresholdParts.push(tempThresholdText);
+  if (checkRh) thresholdParts.push(rhThresholdText);
+  const thresholdText = thresholdParts.join('; ');
+
   const status = violations.length === 0 ? 'pass' : 'fail';
   const shiftLabel = input.shift === 'morning' ? 'Ca sáng' : 'Ca chiều';
+
+  const summaryParts: string[] = [];
+  if (checkTemp) summaryParts.push(`${input.temperatureC.toFixed(1)} °C`);
+  if (checkRh) summaryParts.push(`${input.humidityPct.toFixed(1)} %RH`);
+
+  const computedMetrics: Record<string, number | string | boolean> = {
+    shift: input.shift,
+    zoneType: input.zoneType,
+    equipmentCode: sanitizeString(input.equipmentCode || 'TH-01', 40),
+  };
+  if (checkTemp) {
+    computedMetrics.temperatureC = Number(input.temperatureC.toFixed(2));
+  }
+  if (checkRh) {
+    computedMetrics.humidityPct = Number(input.humidityPct.toFixed(2));
+  }
+  if (!checkTemp || !checkRh) {
+    computedMetrics.monitorTemperature = checkTemp;
+    computedMetrics.monitorHumidity = checkRh;
+  }
 
   return {
     status,
     formCode,
-    summaryText: `${input.temperatureC.toFixed(1)} °C · ${input.humidityPct.toFixed(1)} %RH (${shiftLabel})`,
+    summaryText: `${summaryParts.join(' · ')} (${shiftLabel})`,
     thresholdText,
     violationDetails: violations.join('; '),
     recommendedActions,
     severity,
-    computedMetrics: {
-      temperatureC: Number(input.temperatureC.toFixed(2)),
-      humidityPct: Number(input.humidityPct.toFixed(2)),
-      shift: input.shift,
-      zoneType: input.zoneType,
-      equipmentCode: sanitizeString(input.equipmentCode || 'TH-01', 40),
-    },
+    computedMetrics,
   };
 }
 
@@ -955,7 +1056,8 @@ export function generateHtmlReport(
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
 
   const logRows = logs
     .map(

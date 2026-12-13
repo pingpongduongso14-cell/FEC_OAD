@@ -48,6 +48,7 @@ interface MonitoringEntryViewProps {
   onDeleteLogsByCategory?: (
     category: MonitoringCategory
   ) => Promise<{ deletedLogs: number; deletedCapas: number }>;
+  canRecordLogs?: boolean;
   canDeleteLogs?: boolean;
   onOpenCapa: (capaId: string) => void;
   onOpenCatalog?: (subTab?: 'areas' | 'equipment') => void;
@@ -70,6 +71,7 @@ export function MonitoringEntryView({
   onRecordLog,
   onDeleteLog,
   onDeleteLogsByCategory,
+  canRecordLogs = true,
   canDeleteLogs = true,
   onOpenCapa,
   onOpenCatalog,
@@ -214,9 +216,14 @@ export function MonitoringEntryView({
       });
     }
     if (activeTab === 'temp_rh') {
+      const checkTemp = activeArea.monitorTemperature !== false;
+      const checkRh = activeArea.monitorHumidity !== false;
       const t = Number(tempStr);
       const r = Number(rhStr);
-      if (tempStr.trim() === '' || rhStr.trim() === '' || Number.isNaN(t) || Number.isNaN(r)) {
+      if (
+        (checkTemp && (tempStr.trim() === '' || Number.isNaN(t))) ||
+        (checkRh && (rhStr.trim() === '' || Number.isNaN(r)))
+      ) {
         return null;
       }
       return evaluateTempRh({
@@ -224,11 +231,13 @@ export function MonitoringEntryView({
         areaName: activeArea.name,
         labType: activeArea.labType,
         zoneType: activeArea.tempRhZone || 'micro_testing',
-        temperatureC: t,
-        humidityPct: r,
+        temperatureC: checkTemp ? t : 22,
+        humidityPct: checkRh ? r : 50,
         shift,
         equipmentCode,
         customLimits: activeArea.customTempRh,
+        monitorTemperature: checkTemp,
+        monitorHumidity: checkRh,
       });
     }
     if (category === 'surface_micro') {
@@ -356,6 +365,10 @@ export function MonitoringEntryView({
     setFormError('');
     setSubmitBanner(null);
 
+    if (!canRecordLogs) {
+      setFormError('Vai trò hiện tại ở chế độ chỉ xem, không có quyền lưu hồ sơ kiểm soát.');
+      return;
+    }
     if (!recordedBy.trim()) {
       setFormError('Vui lòng nhập tên nhân viên thực hiện đo kiểm.');
       return;
@@ -669,32 +682,36 @@ export function MonitoringEntryView({
         {/* Protocol-specific Numeric Inputs */}
         {activeTab === 'temp_rh' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div>
-              <label htmlFor="in-temp" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Nhiệt độ thực đo (°C)
-              </label>
-              <input
-                id="in-temp"
-                type="number"
-                step="0.1"
-                value={tempStr}
-                onChange={(e) => setTempStr(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
-              />
-            </div>
-            <div>
-              <label htmlFor="in-rh" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Độ ẩm tương đối (%RH)
-              </label>
-              <input
-                id="in-rh"
-                type="number"
-                step="0.1"
-                value={rhStr}
-                onChange={(e) => setRhStr(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
-              />
-            </div>
+            {activeArea?.monitorTemperature !== false && (
+              <div>
+                <label htmlFor="in-temp" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Nhiệt độ thực đo (°C)
+                </label>
+                <input
+                  id="in-temp"
+                  type="number"
+                  step="0.1"
+                  value={tempStr}
+                  onChange={(e) => setTempStr(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+                />
+              </div>
+            )}
+            {activeArea?.monitorHumidity !== false && (
+              <div>
+                <label htmlFor="in-rh" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Độ ẩm tương đối (%RH)
+                </label>
+                <input
+                  id="in-rh"
+                  type="number"
+                  step="0.1"
+                  value={rhStr}
+                  onChange={(e) => setRhStr(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+                />
+              </div>
+            )}
             <div>
               <label htmlFor="in-shift" className="block text-xs font-medium text-slate-700 mb-1.5">
                 Ca theo dõi hàng ngày
@@ -1198,10 +1215,13 @@ export function MonitoringEntryView({
         <div className="flex items-center justify-end gap-3 pt-2">
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || !canRecordLogs}
+            title={!canRecordLogs ? 'Vai trò hiện tại ở chế độ chỉ xem' : undefined}
             className="px-5 py-2.5 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap"
           >
-            {submitting
+            {!canRecordLogs
+              ? 'Chế độ chỉ xem (Không có quyền lưu)'
+              : submitting
               ? 'Đang lưu hồ sơ...'
               : liveEval?.status === 'fail'
               ? 'Lưu hồ sơ & Tạo cảnh báo CAPA'

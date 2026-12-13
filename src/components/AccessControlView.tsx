@@ -5,17 +5,25 @@ import {
   Edit3,
   Lock,
   Plus,
+  RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Unlock,
   UserCheck,
   Users,
+  X,
 } from 'lucide-react';
 import {
   ACCESS_ROLE_DESCRIPTIONS,
   ACCESS_ROLE_LABELS,
   ALL_LABO_CODES,
+  DEFAULT_ROLE_PERMISSIONS_MATRIX,
+  isCustomRolePermissionsMatrix,
+  PERMISSION_MATRIX_COLUMNS,
   resolveEffectivePermissions,
+  setRoleMatrixAllPermissions,
+  toggleRoleMatrixPermission,
   validateAccessPolicyDraft,
 } from '../domain/governanceData';
 import { resolvePersonnelLabScopes } from '../domain/catalogData';
@@ -26,6 +34,8 @@ import {
   EffectivePermissions,
   LaboCode,
   LabPersonnelItem,
+  PermissionKey,
+  RolePermissionsMatrix,
 } from '../domain/types';
 
 interface AccessControlViewProps {
@@ -33,30 +43,36 @@ interface AccessControlViewProps {
   currentUserName: string | null;
   isCloudMode: boolean;
   accessPolicies: AccessPolicy[];
+  rolePermissionsMatrix: RolePermissionsMatrix;
   personnel: LabPersonnelItem[];
   activeRoleOverride: AccessRole | null;
   effectivePermissions: EffectivePermissions;
   onSetRoleOverride: (role: AccessRole | null) => void;
   onUpsertPolicy: (policy: AccessPolicy) => Promise<void>;
   onDeletePolicy: (policyId: string) => Promise<void>;
+  onUpdateRoleMatrix: (matrix: RolePermissionsMatrix) => Promise<void>;
+  onResetRoleMatrix: () => Promise<void>;
   onSignInGoogle: () => Promise<unknown>;
   onNavigate: (tab: AppTab) => void;
   onNotify: (msg: string) => void;
 }
 
-const ROLE_ORDER: AccessRole[] = ['admin', 'qa_manager', 'lab_manager', 'analyst', 'viewer'];
+const ROLE_ORDER: AccessRole[] = ['admin', 'lab_manager', 'qa_manager', 'labo_head', 'analyst'];
 
 export function AccessControlView({
   currentUserEmail,
   currentUserName,
   isCloudMode,
   accessPolicies,
+  rolePermissionsMatrix,
   personnel,
   activeRoleOverride,
   effectivePermissions,
   onSetRoleOverride,
   onUpsertPolicy,
   onDeletePolicy,
+  onUpdateRoleMatrix,
+  onResetRoleMatrix,
   onSignInGoogle,
   onNavigate,
   onNotify,
@@ -74,6 +90,77 @@ export function AccessControlView({
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Interactive RBAC Matrix editing state
+  const [isEditingMatrix, setIsEditingMatrix] = useState(false);
+  const [focusedEditRole, setFocusedEditRole] = useState<AccessRole | null>(null);
+  const [draftMatrix, setDraftMatrix] = useState<RolePermissionsMatrix>(rolePermissionsMatrix);
+  const [savingMatrix, setSavingMatrix] = useState(false);
+
+  const isCustomMatrix = useMemo(
+    () => isCustomRolePermissionsMatrix(rolePermissionsMatrix),
+    [rolePermissionsMatrix]
+  );
+
+  const startEditingMatrix = (focusRole?: AccessRole) => {
+    if (!effectivePermissions.canManageAccess) {
+      onNotify('Chỉ Quản trị hệ thống mới có quyền điều chỉnh ma trận phân quyền.');
+      return;
+    }
+    setDraftMatrix(rolePermissionsMatrix);
+    setFocusedEditRole(focusRole ?? null);
+    setIsEditingMatrix(true);
+  };
+
+  const cancelEditingMatrix = () => {
+    setIsEditingMatrix(false);
+    setFocusedEditRole(null);
+    setDraftMatrix(rolePermissionsMatrix);
+  };
+
+  const handleToggleDraftPermission = (targetRole: AccessRole, key: PermissionKey) => {
+    if (targetRole === 'admin') return;
+    setDraftMatrix((prev) => toggleRoleMatrixPermission(prev, targetRole, key));
+  };
+
+  const handleToggleRowAll = (targetRole: AccessRole) => {
+    if (targetRole === 'admin') return;
+    const currentFlags = draftMatrix[targetRole];
+    const allEnabled = PERMISSION_MATRIX_COLUMNS.every((col) => currentFlags[col.key]);
+    setDraftMatrix((prev) => setRoleMatrixAllPermissions(prev, targetRole, !allEnabled));
+  };
+
+  const handleSaveMatrix = async () => {
+    setSavingMatrix(true);
+    try {
+      await onUpdateRoleMatrix(draftMatrix);
+      setIsEditingMatrix(false);
+      setFocusedEditRole(null);
+      onNotify('Đã lưu thay đổi Ma trận phân quyền chức năng.');
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : 'Không thể lưu ma trận phân quyền.');
+    } finally {
+      setSavingMatrix(false);
+    }
+  };
+
+  const handleResetMatrix = async () => {
+    if (isEditingMatrix) {
+      setDraftMatrix(DEFAULT_ROLE_PERMISSIONS_MATRIX);
+      onNotify('Đã nạp lại cấu hình mặc định trong bản nháp — nhấn Lưu phân quyền để áp dụng.');
+      return;
+    }
+    setSavingMatrix(true);
+    try {
+      await onResetRoleMatrix();
+      setDraftMatrix(DEFAULT_ROLE_PERMISSIONS_MATRIX);
+      onNotify('Đã khôi phục Ma trận phân quyền chức năng về cấu hình mặc định.');
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : 'Không thể khôi phục ma trận phân quyền.');
+    } finally {
+      setSavingMatrix(false);
+    }
+  };
 
   const filteredPolicies = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -107,7 +194,7 @@ export function AccessControlView({
       setRole('lab_manager');
       setAllowedLabos(scopeLabos);
     } else if (found.role === 'labo_head') {
-      setRole('lab_manager');
+      setRole('labo_head');
       setAllowedLabos(scopeLabos);
     } else {
       setRole('analyst');
@@ -280,18 +367,18 @@ export function AccessControlView({
           <div className="mt-1 text-[11px] text-teal-700">{activeCount} đang hoạt động</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs font-medium text-slate-500">Quản trị & QA / Trưởng phòng</div>
+          <div className="text-xs font-medium text-slate-500">Quản trị & Lãnh đạo / Trưởng Labo</div>
           <div className="mt-1.5 font-mono text-2xl font-bold text-slate-900 tabular-nums">
             {
               accessPolicies.filter((p) =>
-                ['admin', 'qa_manager', 'lab_manager'].includes(p.role)
+                ['admin', 'lab_manager', 'qa_manager', 'labo_head'].includes(p.role)
               ).length
             }
           </div>
           <div className="mt-1 text-[11px] text-slate-500">Có quyền phê duyệt & đóng CAPA</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs font-medium text-slate-500">Kỹ thuật viên thử nghiệm</div>
+          <div className="text-xs font-medium text-slate-500">Nhân viên thử nghiệm</div>
           <div className="mt-1.5 font-mono text-2xl font-bold text-slate-900 tabular-nums">
             {accessPolicies.filter((p) => p.role === 'analyst').length}
           </div>
@@ -534,8 +621,10 @@ export function AccessControlView({
               </div>
 
               <div>
-                <span className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Phạm vi Labo được phép thao tác
+                <span className="block text-xs font-medium text-slate-700 mb-1.5 leading-snug">
+                  Phạm vi thao tác
+                  <br />
+                  Labo
                 </span>
                 <div className="grid grid-cols-4 gap-2">
                   {ALL_LABO_CODES.map((code) => {
@@ -609,16 +698,227 @@ export function AccessControlView({
 
       {/* RBAC Matrix Table Linked to FEC Modules */}
       <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              Ma trận phân quyền chức năng trên ứng dụng FEC (ISO/IEC 17025)
-            </h3>
-            <p className="text-xs text-slate-500">
-              Quy định rõ quyền hạn từng vai trò trên toàn bộ các phân hệ của ứng dụng.
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Ma trận phân quyền chức năng trên ứng dụng FEC
+              </h3>
+              {isCustomMatrix && !isEditingMatrix && (
+                <span className="text-[11px] font-medium text-teal-700 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded">
+                  Đã tùy chỉnh
+                </span>
+              )}
+              {isEditingMatrix && (
+                <span className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                  Đang chỉnh sửa
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {isEditingMatrix
+                ? 'Nhấp vào từng ô chức năng để bật/tắt quyền cho từng vai trò, sau đó nhấn Lưu phân quyền.'
+                : 'Quy định rõ quyền hạn từng vai trò trên toàn bộ các phân hệ của ứng dụng.'}
             </p>
           </div>
-          <div className="flex items-center gap-3 text-xs">
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!isEditingMatrix ? (
+              <>
+                {isCustomMatrix && effectivePermissions.canManageAccess && (
+                  <button
+                    type="button"
+                    data-testid="reset-role-matrix-btn"
+                    disabled={savingMatrix}
+                    onClick={() => void handleResetMatrix()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Khôi phục mặc định
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="edit-role-matrix-btn"
+                  disabled={!effectivePermissions.canManageAccess}
+                  title={
+                    effectivePermissions.canManageAccess
+                      ? 'Mở chế độ chỉnh sửa ma trận phân quyền chức năng'
+                      : 'Chỉ Quản trị hệ thống mới có quyền điều chỉnh phân quyền'
+                  }
+                  onClick={() => startEditingMatrix()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50 transition-colors"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  Thay đổi phân quyền
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  data-testid="reset-role-matrix-btn"
+                  disabled={savingMatrix}
+                  onClick={() => void handleResetMatrix()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Mặc định
+                </button>
+                <button
+                  type="button"
+                  data-testid="cancel-role-matrix-btn"
+                  disabled={savingMatrix}
+                  onClick={cancelEditingMatrix}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  data-testid="save-role-matrix-btn"
+                  disabled={savingMatrix}
+                  onClick={() => void handleSaveMatrix()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50 transition-colors"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  {savingMatrix ? 'Đang lưu...' : 'Lưu phân quyền'}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 text-slate-500">
+                <th className="py-2 pr-3 font-medium">Vai trò</th>
+                {PERMISSION_MATRIX_COLUMNS.map((col) => (
+                  <th key={col.key} className="py-2 px-2 text-center font-medium">
+                    {col.label}
+                  </th>
+                ))}
+                <th className="py-2 pl-2 text-right font-medium whitespace-nowrap">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {ROLE_ORDER.map((r) => {
+                const displayMatrix = isEditingMatrix ? draftMatrix : rolePermissionsMatrix;
+                const perms = resolveEffectivePermissions(r, ALL_LABO_CODES, displayMatrix);
+                const savedPerms = resolveEffectivePermissions(
+                  r,
+                  ALL_LABO_CODES,
+                  rolePermissionsMatrix
+                );
+                const isCurrent = effectivePermissions.role === r;
+                const isAdminRow = r === 'admin';
+                const isFocused = isEditingMatrix && focusedEditRole === r;
+                const allRowEnabled = PERMISSION_MATRIX_COLUMNS.every((col) => perms[col.key]);
+
+                return (
+                  <tr
+                    key={r}
+                    className={
+                      isFocused
+                        ? 'bg-amber-50/70'
+                        : isCurrent
+                        ? 'bg-teal-50/60'
+                        : 'hover:bg-slate-50'
+                    }
+                  >
+                    <td className="py-2.5 pr-3 font-semibold text-slate-900 whitespace-nowrap">
+                      {ACCESS_ROLE_LABELS[r]}
+                      {isCurrent && (
+                        <span className="ml-2 text-[10px] font-mono text-teal-800 uppercase">
+                          (Đang áp dụng)
+                        </span>
+                      )}
+                    </td>
+                    {PERMISSION_MATRIX_COLUMNS.map((col) => {
+                      const allowed = perms[col.key];
+                      const changed = isEditingMatrix && allowed !== savedPerms[col.key];
+                      return (
+                        <td key={col.key} className="py-2.5 px-2 text-center">
+                          {isEditingMatrix && !isAdminRow ? (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={allowed}
+                              data-testid={`matrix-cell-${r}-${col.key}`}
+                              aria-label={`${ACCESS_ROLE_LABELS[r]} — ${col.label}: ${
+                                allowed ? 'Đang bật, nhấp để tắt' : 'Đang tắt, nhấp để bật'
+                              }`}
+                              onClick={() => handleToggleDraftPermission(r, col.key)}
+                              className={`w-7 h-7 rounded-md inline-flex items-center justify-center transition-colors ${
+                                allowed
+                                  ? 'bg-teal-700 text-white hover:bg-teal-800'
+                                  : 'bg-white border border-slate-300 text-slate-400 hover:border-teal-600 hover:text-teal-700'
+                              } ${changed ? 'ring-2 ring-amber-400 ring-offset-1' : ''}`}
+                            >
+                              {allowed ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <span className="text-xs leading-none">—</span>
+                              )}
+                            </button>
+                          ) : allowed ? (
+                            <Check
+                              className="w-4 h-4 text-teal-700 inline-block"
+                              aria-label="Được phép"
+                            />
+                          ) : (
+                            <span className="text-slate-300" aria-label="Không được phép">
+                              —
+                            </span>
+                          )}
+                        </td>
+                      );
+                    })}
+                    <td className="py-2.5 pl-2 text-right whitespace-nowrap">
+                      {isAdminRow ? (
+                        <span
+                          className="inline-flex items-center gap-1 text-[11px] text-slate-400"
+                          title="Vai trò Quản trị hệ thống luôn giữ toàn quyền để tránh khóa hệ thống"
+                        >
+                          <Lock className="w-3 h-3" />
+                          Toàn quyền
+                        </span>
+                      ) : isEditingMatrix ? (
+                        <button
+                          type="button"
+                          data-testid={`matrix-row-toggle-${r}`}
+                          onClick={() => handleToggleRowAll(r)}
+                          className="px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded transition-colors"
+                        >
+                          {allRowEnabled ? 'Bỏ chọn hết' : 'Chọn tất cả'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid={`edit-role-row-${r}`}
+                          disabled={!effectivePermissions.canManageAccess}
+                          onClick={() => startEditingMatrix(r)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 hover:text-teal-800 hover:bg-teal-50 border border-slate-200 hover:border-teal-200 rounded transition-colors disabled:opacity-40"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          Điều chỉnh
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <span className="text-[11px] text-slate-500">
+            Vai trò Quản trị hệ thống (Admin) luôn giữ toàn quyền để đảm bảo không khóa hệ thống.
+          </span>
+          <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
               onClick={() => onNavigate('monitoring')}
@@ -641,71 +941,6 @@ export function AccessControlView({
               Mở Sao lưu & Xuất bản
             </button>
           </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 text-slate-500">
-                <th className="py-2 pr-3 font-medium">Vai trò</th>
-                <th className="py-2 px-2 text-center font-medium">Ghi nhận đo</th>
-                <th className="py-2 px-2 text-center font-medium">Xóa bản ghi</th>
-                <th className="py-2 px-2 text-center font-medium">Cập nhật CAPA</th>
-                <th className="py-2 px-2 text-center font-medium">Đóng CAPA</th>
-                <th className="py-2 px-2 text-center font-medium">Danh mục</th>
-                <th className="py-2 px-2 text-center font-medium">Báo cáo</th>
-                <th className="py-2 px-2 text-center font-medium">Google Sheets</th>
-                <th className="py-2 px-2 text-center font-medium">Sao lưu & Xuất bản</th>
-                <th className="py-2 pl-2 text-center font-medium">Phân quyền</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {ROLE_ORDER.map((r) => {
-                const perms = resolveEffectivePermissions(r);
-                const isCurrent = effectivePermissions.role === r;
-                const cells = [
-                  perms.canRecordLogs,
-                  perms.canDeleteLogs,
-                  perms.canUpdateCapa,
-                  perms.canCloseCapa,
-                  perms.canManageCatalog,
-                  perms.canExportReports,
-                  perms.canSyncSheets,
-                  perms.canBackupPublish,
-                  perms.canManageAccess,
-                ];
-                return (
-                  <tr
-                    key={r}
-                    className={isCurrent ? 'bg-teal-50/60' : 'hover:bg-slate-50'}
-                  >
-                    <td className="py-2.5 pr-3 font-semibold text-slate-900 whitespace-nowrap">
-                      {ACCESS_ROLE_LABELS[r]}
-                      {isCurrent && (
-                        <span className="ml-2 text-[10px] font-mono text-teal-800 uppercase">
-                          (Đang áp dụng)
-                        </span>
-                      )}
-                    </td>
-                    {cells.map((allowed, idx) => (
-                      <td key={idx} className="py-2.5 px-2 text-center">
-                        {allowed ? (
-                          <Check
-                            className="w-4 h-4 text-teal-700 inline-block"
-                            aria-label="Được phép"
-                          />
-                        ) : (
-                          <span className="text-slate-300" aria-label="Không được phép">
-                            —
-                          </span>
-                        )}
-                      </td>
-                    ))}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
         </div>
       </section>
     </div>

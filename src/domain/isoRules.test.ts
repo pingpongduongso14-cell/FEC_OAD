@@ -266,3 +266,44 @@ test('Temp/RH and Equipment Temp use BMCL 05/23 and evaluateEquipmentTemp valida
   assert.ok(eqFail.violationDetails.includes('9.5 °C'));
   assert.ok(eqFail.recommendedActions.length > 0);
 });
+
+test('evaluateTempRh respects independent monitorTemperature and monitorHumidity flags', () => {
+  // Temperature-only area: high humidity value must be ignored and omitted from summary/metrics
+  const tempOnly = evaluateTempRh({
+    areaId: 'eq-fridge',
+    areaName: 'Tủ mát mẫu',
+    labType: 'micro',
+    zoneType: 'micro_testing',
+    temperatureC: 23.0,
+    humidityPct: 95.0,
+    shift: 'morning',
+    equipmentCode: 'TH-01',
+    monitorTemperature: true,
+    monitorHumidity: false,
+  });
+  assert.equal(tempOnly.status, 'pass');
+  assert.equal(tempOnly.summaryText, '23.0 °C (Ca sáng)');
+  assert.equal(tempOnly.thresholdText, '18,0–27,0 °C');
+  assert.equal('temperatureC' in tempOnly.computedMetrics, true);
+  assert.equal('humidityPct' in tempOnly.computedMetrics, false);
+
+  // Humidity-only area: out-of-range temperature must be ignored and omitted from summary/metrics
+  const rhOnly = evaluateTempRh({
+    areaId: 'room-rh',
+    areaName: 'Kho khô',
+    labType: 'micro',
+    zoneType: 'storage_media_chem',
+    temperatureC: 40.0,
+    humidityPct: 62.0,
+    shift: 'afternoon',
+    equipmentCode: 'TH-02',
+    monitorTemperature: false,
+    monitorHumidity: true,
+  });
+  assert.equal(rhOnly.status, 'fail');
+  assert.equal(rhOnly.summaryText, '62.0 %RH (Ca chiều)');
+  assert.equal(rhOnly.thresholdText, 'Độ ẩm < 60,0 %RH');
+  assert.equal('temperatureC' in rhOnly.computedMetrics, false);
+  assert.equal('humidityPct' in rhOnly.computedMetrics, true);
+});
+

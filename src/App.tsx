@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
+  Check,
   ClipboardList,
   Cloud,
   Database,
@@ -11,6 +12,7 @@ import {
   FolderKanban,
   HardDriveDownload,
   LayoutDashboard,
+  Loader2,
   Lock,
   LogIn,
   LogOut,
@@ -18,6 +20,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -33,6 +36,7 @@ import { MonitoringEntryView } from './components/MonitoringEntryView';
 import { ReportsView } from './components/ReportsView';
 import { SopFlowchartView } from './components/SopFlowchartView';
 import { AppTab, MonitoringCategory } from './domain/types';
+import { formatSavedTimeVi } from './domain/dataPersistence';
 import { FIRESTORE_PRICING_URL, FIRESTORE_UPGRADE_URL } from './lib/firebase';
 import { LabStoreProvider, useLabStore } from './lib/labStore';
 
@@ -89,6 +93,7 @@ function LabComfortShell() {
     personnel,
     standards,
     accessPolicies,
+    rolePermissionsMatrix,
     publishRecords,
     sheetsConfig,
     activeRoleOverride,
@@ -115,6 +120,8 @@ function LabComfortShell() {
     resetStandardsToDefault,
     upsertAccessPolicy,
     deleteAccessPolicy,
+    updateRolePermissionsMatrix,
+    resetRolePermissionsMatrix,
     addPublishRecord,
     deletePublishRecord,
     updateSheetsConfig,
@@ -125,6 +132,15 @@ function LabComfortShell() {
     resetLocalDemoData,
     clearSyncNotice,
     showNotice,
+    saveStatus,
+    lastSavedAtIso,
+    lastSavedTarget,
+    lastChangeSummary,
+    hasPendingCloudChanges,
+    saveCheckpoints,
+    saveAllChangesNow,
+    restoreFromCheckpoint,
+    deleteCheckpoint,
   } = useLabStore();
 
   const [activeTab, setActiveTab] = useState<AppTab>(() => readInitialTabFromUrl());
@@ -133,6 +149,31 @@ function LabComfortShell() {
   const [monAreaId, setMonAreaId] = useState<string | undefined>(undefined);
   const [selectedCapaId, setSelectedCapaId] = useState<string | undefined>(undefined);
   const [catalogSubTab, setCatalogSubTab] = useState<CatalogTab>('areas');
+  const [justSavedPulse, setJustSavedPulse] = useState<boolean>(false);
+
+  const savedTimeShort = useMemo(() => formatSavedTimeVi(lastSavedAtIso), [lastSavedAtIso]);
+
+  // Brief confirmation indicator whenever a save completes
+  useEffect(() => {
+    if (!lastSavedAtIso || saveStatus !== 'saved') return;
+    setJustSavedPulse(true);
+    const timer = window.setTimeout(() => setJustSavedPulse(false), 2400);
+    return () => window.clearTimeout(timer);
+  }, [lastSavedAtIso, saveStatus]);
+
+  // Keyboard shortcut Ctrl+S / Cmd+S to trigger immediate save
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (saveStatus !== 'saving') {
+          void saveAllChangesNow('Lưu nhanh (Ctrl+S)');
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [saveStatus, saveAllChangesNow]);
 
   const openCapaCount = useMemo(
     () => capas.filter((c) => c.status !== 'closed').length,
@@ -271,6 +312,19 @@ function LabComfortShell() {
             <p className="text-[11px] text-slate-500 truncate">
               {effectivePermissions.roleLabel}
             </p>
+            <p
+              data-testid="sidebar-save-time"
+              className="text-[11px] text-teal-700 font-medium truncate"
+              title={lastChangeSummary}
+            >
+              {saveStatus === 'saving'
+                ? 'Đang lưu thay đổi...'
+                : saveStatus === 'error'
+                  ? 'Lỗi lưu trữ cục bộ'
+                  : savedTimeShort
+                    ? `${lastSavedTarget === 'cloud' ? 'Đã lưu Cloud' : 'Tự động lưu'} · ${savedTimeShort}`
+                    : 'Tự động lưu đang bật'}
+            </p>
           </div>
 
           {user ? (
@@ -358,7 +412,23 @@ function LabComfortShell() {
               </nav>
             </div>
 
-            <div className="p-4 border-t border-slate-200 shrink-0">
+            <div className="p-4 border-t border-slate-200 space-y-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  void saveAllChangesNow();
+                  setMobileMenuOpen(false);
+                }}
+                disabled={saveStatus === 'saving'}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {saveStatus === 'saving'
+                  ? 'Đang lưu...'
+                  : savedTimeShort
+                    ? `Lưu dữ liệu (${savedTimeShort})`
+                    : 'Lưu dữ liệu ngay'}
+              </button>
               {user ? (
                 <button
                   type="button"
@@ -401,7 +471,7 @@ function LabComfortShell() {
             </h1>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {activeRoleOverride && (
               <button
                 type="button"
@@ -414,6 +484,46 @@ function LabComfortShell() {
             )}
             <button
               type="button"
+              data-testid="save-data-btn"
+              onClick={() => void saveAllChangesNow()}
+              disabled={saveStatus === 'saving'}
+              title={
+                savedTimeShort
+                  ? `Lưu dữ liệu ngay (Ctrl+S) · Lần lưu gần nhất: ${savedTimeShort} (${lastChangeSummary})`
+                  : 'Lưu toàn bộ dữ liệu ngay (Ctrl+S)'
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                saveStatus === 'error'
+                  ? 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100'
+                  : hasPendingCloudChanges && isCloudMode
+                    ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                    : justSavedPulse
+                      ? 'bg-teal-50 border-teal-300 text-teal-800 hover:bg-teal-100'
+                      : 'bg-white border-slate-300 text-slate-700 hover:border-teal-700 hover:text-teal-800'
+              }`}
+            >
+              {saveStatus === 'saving' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : justSavedPulse && !hasPendingCloudChanges ? (
+                <Check className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              ) : (
+                <Save className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline">
+                {saveStatus === 'saving'
+                  ? 'Đang lưu...'
+                  : hasPendingCloudChanges && isCloudMode
+                    ? 'Lưu lên Cloud'
+                    : justSavedPulse && savedTimeShort
+                      ? `Đã lưu ${savedTimeShort}`
+                      : 'Lưu dữ liệu'}
+              </span>
+              <span className="sm:hidden">
+                {saveStatus === 'saving' ? 'Lưu...' : 'Lưu'}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => handleNavigate('monitoring', { category: 'temp_rh' })}
               disabled={!effectivePermissions.canRecordLogs}
               title={
@@ -421,10 +531,11 @@ function LabComfortShell() {
                   ? 'Mở biểu mẫu ghi nhận đo mới'
                   : 'Vai trò hiện tại ở chế độ chỉ xem'
               }
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
-              Ghi nhận đo mới
+              <span className="hidden sm:inline">Ghi nhận đo mới</span>
+              <span className="sm:hidden">Ghi nhận</span>
             </button>
           </div>
         </header>
@@ -541,6 +652,7 @@ function LabComfortShell() {
                   onRecordLog={recordMonitoringLog}
                   onDeleteLog={deleteLog}
                   onDeleteLogsByCategory={deleteLogsByCategory}
+                  canRecordLogs={effectivePermissions.canRecordLogs}
                   canDeleteLogs={effectivePermissions.canDeleteLogs}
                   onOpenCapa={(capaId) => handleNavigate('capa', { capaId })}
                   onOpenCatalog={(subTab) =>
@@ -552,6 +664,8 @@ function LabComfortShell() {
                 <CapaWorkspaceView
                   capas={capas}
                   initialCapaId={selectedCapaId}
+                  canUpdateCapa={effectivePermissions.canUpdateCapa}
+                  canCloseCapa={effectivePermissions.canCloseCapa}
                   onUpdateCapa={updateCapaTicket}
                 />
               )}
@@ -580,6 +694,7 @@ function LabComfortShell() {
                   onUpsertStandard={upsertStandard}
                   onDeleteStandard={deleteStandard}
                   onResetStandards={resetStandardsToDefault}
+                  canManageCatalog={effectivePermissions.canManageCatalog}
                   onQuickMonitorArea={(cat, areaId) =>
                     handleNavigate('monitoring', { category: cat, areaId })
                   }
@@ -598,6 +713,7 @@ function LabComfortShell() {
                   areas={areas}
                   equipment={equipment}
                   personnel={personnel}
+                  standards={standards}
                   accessPolicies={accessPolicies}
                   publishRecords={publishRecords}
                   defaultPublisher={defaultAnalyst}
@@ -606,6 +722,14 @@ function LabComfortShell() {
                   onDeletePublishRecord={deletePublishRecord}
                   onRestoreBackup={restoreFromBackupBundle}
                   onResetDemoData={resetLocalDemoData}
+                  saveStatus={saveStatus}
+                  lastSavedAtIso={lastSavedAtIso}
+                  lastSavedTarget={lastSavedTarget}
+                  lastChangeSummary={lastChangeSummary}
+                  saveCheckpoints={saveCheckpoints}
+                  onSaveNow={saveAllChangesNow}
+                  onRestoreCheckpoint={restoreFromCheckpoint}
+                  onDeleteCheckpoint={deleteCheckpoint}
                   onNavigate={handleNavigate}
                   onNotify={showNotice}
                 />
@@ -637,12 +761,15 @@ function LabComfortShell() {
                   currentUserName={user?.displayName || null}
                   isCloudMode={isCloudMode}
                   accessPolicies={accessPolicies}
+                  rolePermissionsMatrix={rolePermissionsMatrix}
                   personnel={personnel}
                   activeRoleOverride={activeRoleOverride}
                   effectivePermissions={effectivePermissions}
                   onSetRoleOverride={setActiveRoleOverride}
                   onUpsertPolicy={upsertAccessPolicy}
                   onDeletePolicy={deleteAccessPolicy}
+                  onUpdateRoleMatrix={updateRolePermissionsMatrix}
+                  onResetRoleMatrix={resetRolePermissionsMatrix}
                   onSignInGoogle={signInWithGoogle}
                   onNavigate={handleNavigate}
                   onNotify={showNotice}

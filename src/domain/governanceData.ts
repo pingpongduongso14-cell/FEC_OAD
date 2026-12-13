@@ -2,6 +2,7 @@ import {
   AccessPolicy,
   AccessRole,
   CapaTicket,
+  CatalogStandardItem,
   EffectivePermissions,
   FecBackupBundle,
   LabAreaConfig,
@@ -9,12 +10,16 @@ import {
   LaboCode,
   LabPersonnelItem,
   MonitoringLog,
+  PermissionKey,
   PublishRecord,
+  RolePermissionFlags,
+  RolePermissionsMatrix,
   SavedReport,
 } from './types';
 import { CATEGORY_LABELS, LAB_TYPE_LABELS, sanitizeString } from './isoRules';
 import {
   EQUIPMENT_KIND_LABELS,
+  formatAreaCategoryLabels,
   formatPersonnelScopeLabel,
   PERSONNEL_ROLE_LABELS,
 } from './catalogData';
@@ -23,17 +28,19 @@ export const ALL_LABO_CODES: LaboCode[] = ['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'];
 
 export const ACCESS_ROLE_LABELS: Record<AccessRole, string> = {
   admin: 'Quản trị hệ thống (Admin)',
-  qa_manager: 'Quản lý Chất lượng (QA)',
-  lab_manager: 'Trưởng phòng Thử nghiệm',
-  analyst: 'Kỹ thuật viên thử nghiệm',
+  lab_manager: 'Trưởng phòng',
+  qa_manager: 'Phó trưởng phòng',
+  labo_head: 'Trưởng Labo',
+  analyst: 'Nhân viên',
   viewer: 'Đánh giá viên (Chỉ xem)',
 };
 
 export const ACCESS_ROLE_DESCRIPTIONS: Record<AccessRole, string> = {
   admin: 'Toàn quyền quản trị hệ thống, phân quyền đăng nhập, sao lưu/xuất bản, Google Sheets và mở khóa CAPA.',
-  qa_manager: 'Giám sát tuân thủ toàn phòng, phê duyệt đóng CAPA, xuất báo cáo và đồng bộ Google Sheets.',
-  lab_manager: 'Quản lý Danh mục dữ liệu, ghi nhận đo, xử lý & đóng CAPA và sao lưu hồ sơ định kỳ.',
-  analyst: 'Ghi nhận số liệu quan trắc theo phạm vi Labo được phân công và cập nhật tiến độ xử lý CAPA.',
+  lab_manager: 'Quản lý toàn diện phòng thử nghiệm, Danh mục dữ liệu, ghi nhận/xóa bản ghi, phê duyệt & đóng CAPA và sao lưu hồ sơ.',
+  qa_manager: 'Giám sát tuân thủ và chất lượng toàn phòng, quản lý Danh mục, phê duyệt đóng CAPA, xuất báo cáo và đồng bộ Google Sheets.',
+  labo_head: 'Điều hành chuyên môn Labo được phân công, quản lý Danh mục, ghi nhận số liệu, xử lý & đóng CAPA và đồng bộ Google Sheets.',
+  analyst: 'Ghi nhận số liệu quan trắc theo phạm vi Labo được phân công, xuất báo cáo và cập nhật tiến độ xử lý CAPA.',
   viewer: 'Chỉ xem Dashboard, lịch sử quan trắc, báo cáo và quy trình phục vụ đánh giá nội bộ / ISO 17025.',
 };
 
@@ -93,10 +100,10 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     email: 'thuha.shpt@fec-lab.vn',
     displayName: 'ThS. Lê Thu Hà',
     personnelCode: 'NV-VS-02',
-    role: 'analyst',
+    role: 'labo_head',
     allowedLabos: ['VSCĐ', 'SHPT'],
     active: true,
-    notes: 'Phụ trách phòng SHPT và tủ ATSH cấp II.',
+    notes: 'Trưởng Labo phụ trách phòng SHPT và tủ ATSH cấp II.',
     updatedAtIso: '2026-12-10T08:00:00.000Z',
   },
   {
@@ -104,10 +111,10 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     email: 'quocbao.hh@fec-lab.vn',
     displayName: 'KS. Trần Quốc Bảo',
     personnelCode: 'NV-HH-01',
-    role: 'analyst',
+    role: 'labo_head',
     allowedLabos: ['HCCĐ', 'PTTP'],
     active: true,
-    notes: 'Phụ trách phòng Cân/HPLC, tủ hút khí độc và kho CRM.',
+    notes: 'Trưởng Labo phụ trách phòng Cân/HPLC, tủ hút khí độc và kho CRM.',
     updatedAtIso: '2026-12-10T08:00:00.000Z',
   },
 ];
@@ -133,99 +140,193 @@ export const DEFAULT_PUBLISH_RECORDS: PublishRecord[] = [
   },
 ];
 
+export const PERMISSION_MATRIX_COLUMNS: { key: PermissionKey; label: string }[] = [
+  { key: 'canRecordLogs', label: 'Ghi nhận đo' },
+  { key: 'canDeleteLogs', label: 'Xóa bản ghi' },
+  { key: 'canUpdateCapa', label: 'Cập nhật CAPA' },
+  { key: 'canCloseCapa', label: 'Đóng CAPA' },
+  { key: 'canManageCatalog', label: 'Danh mục' },
+  { key: 'canExportReports', label: 'Báo cáo' },
+  { key: 'canSyncSheets', label: 'Google Sheets' },
+  { key: 'canBackupPublish', label: 'Sao lưu & Xuất bản' },
+  { key: 'canManageAccess', label: 'Phân quyền' },
+];
+
+export const DEFAULT_ROLE_PERMISSIONS_MATRIX: RolePermissionsMatrix = {
+  admin: {
+    canRecordLogs: true,
+    canDeleteLogs: true,
+    canUpdateCapa: true,
+    canCloseCapa: true,
+    canManageCatalog: true,
+    canExportReports: true,
+    canSyncSheets: true,
+    canBackupPublish: true,
+    canManageAccess: true,
+  },
+  lab_manager: {
+    canRecordLogs: true,
+    canDeleteLogs: true,
+    canUpdateCapa: true,
+    canCloseCapa: true,
+    canManageCatalog: true,
+    canExportReports: true,
+    canSyncSheets: true,
+    canBackupPublish: true,
+    canManageAccess: false,
+  },
+  qa_manager: {
+    canRecordLogs: true,
+    canDeleteLogs: false,
+    canUpdateCapa: true,
+    canCloseCapa: true,
+    canManageCatalog: true,
+    canExportReports: true,
+    canSyncSheets: true,
+    canBackupPublish: true,
+    canManageAccess: false,
+  },
+  labo_head: {
+    canRecordLogs: true,
+    canDeleteLogs: false,
+    canUpdateCapa: true,
+    canCloseCapa: true,
+    canManageCatalog: true,
+    canExportReports: true,
+    canSyncSheets: true,
+    canBackupPublish: false,
+    canManageAccess: false,
+  },
+  analyst: {
+    canRecordLogs: true,
+    canDeleteLogs: false,
+    canUpdateCapa: true,
+    canCloseCapa: false,
+    canManageCatalog: false,
+    canExportReports: true,
+    canSyncSheets: false,
+    canBackupPublish: false,
+    canManageAccess: false,
+  },
+  viewer: {
+    canRecordLogs: false,
+    canDeleteLogs: false,
+    canUpdateCapa: false,
+    canCloseCapa: false,
+    canManageCatalog: false,
+    canExportReports: true,
+    canSyncSheets: false,
+    canBackupPublish: false,
+    canManageAccess: false,
+  },
+};
+
+const ALL_ACCESS_ROLES: AccessRole[] = [
+  'admin',
+  'lab_manager',
+  'qa_manager',
+  'labo_head',
+  'analyst',
+  'viewer',
+];
+
+export function sanitizeRolePermissionsMatrix(raw?: unknown): RolePermissionsMatrix {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const result = {} as RolePermissionsMatrix;
+
+  for (const role of ALL_ACCESS_ROLES) {
+    const defaults = DEFAULT_ROLE_PERMISSIONS_MATRIX[role];
+    // Protect system Admin from accidental lockout by preserving full access
+    if (role === 'admin') {
+      result.admin = { ...defaults };
+      continue;
+    }
+    const rawRole = source[role];
+    const roleObj =
+      rawRole && typeof rawRole === 'object' ? (rawRole as Record<string, unknown>) : {};
+    const flags = {} as RolePermissionFlags;
+    for (const col of PERMISSION_MATRIX_COLUMNS) {
+      flags[col.key] =
+        typeof roleObj[col.key] === 'boolean' ? (roleObj[col.key] as boolean) : defaults[col.key];
+    }
+    result[role] = flags;
+  }
+
+  return result;
+}
+
+export function toggleRoleMatrixPermission(
+  matrix: RolePermissionsMatrix,
+  role: AccessRole,
+  key: PermissionKey
+): RolePermissionsMatrix {
+  if (role === 'admin') return matrix;
+  const safe = sanitizeRolePermissionsMatrix(matrix);
+  return {
+    ...safe,
+    [role]: {
+      ...safe[role],
+      [key]: !safe[role][key],
+    },
+  };
+}
+
+export function setRoleMatrixAllPermissions(
+  matrix: RolePermissionsMatrix,
+  role: AccessRole,
+  enabled: boolean
+): RolePermissionsMatrix {
+  if (role === 'admin') return matrix;
+  const safe = sanitizeRolePermissionsMatrix(matrix);
+  const nextFlags = {} as RolePermissionFlags;
+  for (const col of PERMISSION_MATRIX_COLUMNS) {
+    nextFlags[col.key] = enabled;
+  }
+  return {
+    ...safe,
+    [role]: nextFlags,
+  };
+}
+
+export function isCustomRolePermissionsMatrix(matrix: RolePermissionsMatrix): boolean {
+  const safe = sanitizeRolePermissionsMatrix(matrix);
+  for (const role of ALL_ACCESS_ROLES) {
+    for (const col of PERMISSION_MATRIX_COLUMNS) {
+      if (safe[role][col.key] !== DEFAULT_ROLE_PERMISSIONS_MATRIX[role][col.key]) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function resolveEffectivePermissions(
   role: AccessRole,
-  allowedLabos: LaboCode[] = ALL_LABO_CODES
+  allowedLabos: LaboCode[] = ALL_LABO_CODES,
+  roleMatrix: RolePermissionsMatrix = DEFAULT_ROLE_PERMISSIONS_MATRIX
 ): EffectivePermissions {
   const safeLabos = allowedLabos.length > 0 ? allowedLabos : ALL_LABO_CODES;
   const roleLabel = ACCESS_ROLE_LABELS[role];
-  switch (role) {
-    case 'admin':
-      return {
-        role,
-        roleLabel,
-        allowedLabos: ALL_LABO_CODES,
-        canRecordLogs: true,
-        canDeleteLogs: true,
-        canUpdateCapa: true,
-        canCloseCapa: true,
-        canManageCatalog: true,
-        canExportReports: true,
-        canSyncSheets: true,
-        canBackupPublish: true,
-        canManageAccess: true,
-      };
-    case 'qa_manager':
-      return {
-        role,
-        roleLabel,
-        allowedLabos: safeLabos,
-        canRecordLogs: true,
-        canDeleteLogs: false,
-        canUpdateCapa: true,
-        canCloseCapa: true,
-        canManageCatalog: true,
-        canExportReports: true,
-        canSyncSheets: true,
-        canBackupPublish: true,
-        canManageAccess: false,
-      };
-    case 'lab_manager':
-      return {
-        role,
-        roleLabel,
-        allowedLabos: safeLabos,
-        canRecordLogs: true,
-        canDeleteLogs: true,
-        canUpdateCapa: true,
-        canCloseCapa: true,
-        canManageCatalog: true,
-        canExportReports: true,
-        canSyncSheets: true,
-        canBackupPublish: true,
-        canManageAccess: false,
-      };
-    case 'analyst':
-      return {
-        role,
-        roleLabel,
-        allowedLabos: safeLabos,
-        canRecordLogs: true,
-        canDeleteLogs: false,
-        canUpdateCapa: true,
-        canCloseCapa: false,
-        canManageCatalog: false,
-        canExportReports: true,
-        canSyncSheets: false,
-        canBackupPublish: false,
-        canManageAccess: false,
-      };
-    case 'viewer':
-      return {
-        role,
-        roleLabel,
-        allowedLabos: safeLabos,
-        canRecordLogs: false,
-        canDeleteLogs: false,
-        canUpdateCapa: false,
-        canCloseCapa: false,
-        canManageCatalog: false,
-        canExportReports: true,
-        canSyncSheets: false,
-        canBackupPublish: false,
-        canManageAccess: false,
-      };
-  }
+  const safeMatrix = sanitizeRolePermissionsMatrix(roleMatrix);
+  const flags = safeMatrix[role] || DEFAULT_ROLE_PERMISSIONS_MATRIX[role];
+
+  return {
+    role,
+    roleLabel,
+    allowedLabos: role === 'admin' ? ALL_LABO_CODES : safeLabos,
+    ...flags,
+  };
 }
 
 export function resolvePolicyForEmail(
   email: string | null | undefined,
-  policies: AccessPolicy[]
+  policies: AccessPolicy[],
+  roleMatrix: RolePermissionsMatrix = DEFAULT_ROLE_PERMISSIONS_MATRIX
 ): { policy: AccessPolicy | null; permissions: EffectivePermissions; isLocked: boolean } {
   if (!email) {
     return {
       policy: null,
-      permissions: resolveEffectivePermissions('admin', ALL_LABO_CODES),
+      permissions: resolveEffectivePermissions('admin', ALL_LABO_CODES, roleMatrix),
       isLocked: false,
     };
   }
@@ -235,26 +336,26 @@ export function resolvePolicyForEmail(
     if (normalized === 'pingpongduongso14@gmail.com') {
       return {
         policy: null,
-        permissions: resolveEffectivePermissions('admin', ALL_LABO_CODES),
+        permissions: resolveEffectivePermissions('admin', ALL_LABO_CODES, roleMatrix),
         isLocked: false,
       };
     }
     return {
       policy: null,
-      permissions: resolveEffectivePermissions('analyst', ALL_LABO_CODES),
+      permissions: resolveEffectivePermissions('analyst', ALL_LABO_CODES, roleMatrix),
       isLocked: false,
     };
   }
   if (!matched.active) {
     return {
       policy: matched,
-      permissions: resolveEffectivePermissions('viewer', matched.allowedLabos),
+      permissions: resolveEffectivePermissions('viewer', matched.allowedLabos, roleMatrix),
       isLocked: true,
     };
   }
   return {
     policy: matched,
-    permissions: resolveEffectivePermissions(matched.role, matched.allowedLabos),
+    permissions: resolveEffectivePermissions(matched.role, matched.allowedLabos, roleMatrix),
     isLocked: false,
   };
 }
@@ -484,7 +585,7 @@ export function buildSheetsExportPayloads(params: {
       a.name,
       a.laboCode || (a.labType === 'micro' ? 'VSCĐ' : 'HCCĐ'),
       LAB_TYPE_LABELS[a.labType],
-      a.categories.map((c) => CATEGORY_LABELS[c]).join(' | '),
+      formatAreaCategoryLabels(a).join(' | '),
     ]),
   ];
 
@@ -540,6 +641,7 @@ export function buildBackupBundle(params: {
   areas: LabAreaConfig[];
   equipment: LabEquipmentItem[];
   personnel: LabPersonnelItem[];
+  standards?: CatalogStandardItem[];
   accessPolicies: AccessPolicy[];
   publishRecords: PublishRecord[];
 }): FecBackupBundle {
@@ -555,6 +657,7 @@ export function buildBackupBundle(params: {
       areas: params.areas.length,
       equipment: params.equipment.length,
       personnel: params.personnel.length,
+      ...(params.standards ? { standards: params.standards.length } : {}),
       accessPolicies: params.accessPolicies.length,
       publishRecords: params.publishRecords.length,
     },
@@ -565,6 +668,7 @@ export function buildBackupBundle(params: {
       areas: params.areas,
       equipment: params.equipment,
       personnel: params.personnel,
+      ...(params.standards ? { standards: params.standards } : {}),
       accessPolicies: params.accessPolicies,
       publishRecords: params.publishRecords,
     },
@@ -607,6 +711,7 @@ export function validateAndParseBackupJson(
     const publishRecords = Array.isArray(d.publishRecords)
       ? d.publishRecords
       : DEFAULT_PUBLISH_RECORDS;
+    const standards = Array.isArray(d.standards) ? d.standards : undefined;
 
     return {
       ok: true,
@@ -625,6 +730,7 @@ export function validateAndParseBackupJson(
           areas: d.areas.length,
           equipment: d.equipment.length,
           personnel: d.personnel.length,
+          ...(standards ? { standards: standards.length } : {}),
           accessPolicies: accessPolicies.length,
           publishRecords: publishRecords.length,
         },
@@ -635,6 +741,7 @@ export function validateAndParseBackupJson(
           areas: d.areas,
           equipment: d.equipment,
           personnel: d.personnel,
+          ...(standards ? { standards } : {}),
           accessPolicies,
           publishRecords,
         },
@@ -722,6 +829,7 @@ export function buildGitHubSharedBundle(params: {
   areas: LabAreaConfig[];
   equipment: LabEquipmentItem[];
   personnel: LabPersonnelItem[];
+  standards?: CatalogStandardItem[];
   accessPolicies: AccessPolicy[];
   publishRecords: PublishRecord[];
 }): FecBackupBundle {
