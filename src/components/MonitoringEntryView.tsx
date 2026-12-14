@@ -13,7 +13,6 @@ import {
 import {
   CATEGORY_LABELS,
   evaluateAirMicro,
-  evaluateEquipmentTemp,
   evaluateSurfaceMicro,
   evaluateTempRh,
   evaluateUvEfficacy,
@@ -76,13 +75,11 @@ export function MonitoringEntryView({
   onOpenCapa,
   onOpenCatalog,
 }: MonitoringEntryViewProps) {
-  type ProtocolTabId = 'temp_rh' | 'surface_micro' | 'air_micro' | 'uv_efficacy' | 'equip_temp';
-  const safeInitialCategory: MonitoringCategory =
+  type ProtocolTabId = 'temp_rh' | 'surface_micro' | 'air_micro' | 'uv_efficacy';
+  const safeInitialCategory: ProtocolTabId =
     initialCategory === 'chem_comfort' ? 'temp_rh' : initialCategory;
-  const [activeTab, setActiveTab] = useState<ProtocolTabId>(
-    safeInitialCategory as ProtocolTabId
-  );
-  const category: MonitoringCategory = activeTab === 'equip_temp' ? 'temp_rh' : activeTab;
+  const [activeTab, setActiveTab] = useState<ProtocolTabId>(safeInitialCategory);
+  const category: MonitoringCategory = activeTab;
   const [recordedAt, setRecordedAt] = useState<string>(getLocalDatetimeNow);
   const [recordedBy, setRecordedBy] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
@@ -143,14 +140,6 @@ export function MonitoringEntryView({
   const [shift, setShift] = useState<'morning' | 'afternoon'>('morning');
   const [equipmentCode, setEquipmentCode] = useState<string>('TH-LAB-01');
 
-  // Equipment Temperature state (Nhiệt độ thiết bị)
-  const [equipPreset, setEquipPreset] = useState<string>('fridge_2_8');
-  const [equipTempStr, setEquipTempStr] = useState<string>('4.5');
-  const [equipMinStr, setEquipMinStr] = useState<string>('2.0');
-  const [equipMaxStr, setEquipMaxStr] = useState<string>('8.0');
-  const [equipShift, setEquipShift] = useState<'morning' | 'afternoon'>('morning');
-  const [equipCodeStr, setEquipCodeStr] = useState<string>('TM-VS-01');
-
   // Protocol 4.2: Surface Micro state
   const [surfaceMethod, setSurfaceMethod] = useState<SurfaceMethod>('contact_plate');
   const [samplePointsStr, setSamplePointsStr] = useState<string>('3');
@@ -180,8 +169,6 @@ export function MonitoringEntryView({
     if (resolvedTarget.recommendedEquipmentCode) {
       if (activeTab === 'temp_rh') {
         setEquipmentCode(resolvedTarget.recommendedEquipmentCode);
-      } else if (activeTab === 'equip_temp') {
-        setEquipCodeStr(resolvedTarget.recommendedEquipmentCode);
       } else if (activeTab === 'uv_efficacy') {
         setUvLampCode(resolvedTarget.recommendedEquipmentCode);
       }
@@ -191,30 +178,6 @@ export function MonitoringEntryView({
   // Live evaluation preview
   const liveEval = useMemo<EvaluationResult | null>(() => {
     if (!activeArea) return null;
-    if (activeTab === 'equip_temp') {
-      const t = Number(equipTempStr);
-      const minT = Number(equipMinStr);
-      const maxT = Number(equipMaxStr);
-      if (
-        equipTempStr.trim() === '' ||
-        equipMinStr.trim() === '' ||
-        equipMaxStr.trim() === '' ||
-        Number.isNaN(t) ||
-        Number.isNaN(minT) ||
-        Number.isNaN(maxT)
-      ) {
-        return null;
-      }
-      return evaluateEquipmentTemp({
-        areaId: activeArea.id,
-        areaName: activeArea.name,
-        equipmentCode: equipCodeStr,
-        temperatureC: t,
-        minTempC: minT,
-        maxTempC: maxT,
-        shift: equipShift,
-      });
-    }
     if (activeTab === 'temp_rh') {
       const checkTemp = activeArea.monitorTemperature !== false;
       const checkRh = activeArea.monitorHumidity !== false;
@@ -335,11 +298,6 @@ export function MonitoringEntryView({
     rhStr,
     shift,
     equipmentCode,
-    equipTempStr,
-    equipMinStr,
-    equipMaxStr,
-    equipShift,
-    equipCodeStr,
     surfaceMethod,
     samplePointsStr,
     surfaceTpcStr,
@@ -478,7 +436,6 @@ export function MonitoringEntryView({
     { id: 'surface_micro', label: 'Vi sinh bề mặt', code: 'BHVS 001/1', storageCategory: 'surface_micro' },
     { id: 'air_micro', label: 'Vi sinh không khí', code: 'BHVS 001/2', storageCategory: 'air_micro' },
     { id: 'uv_efficacy', label: 'Hiệu năng đèn UV', code: 'BHVS 001/3', storageCategory: 'uv_efficacy' },
-    { id: 'equip_temp', label: 'Nhiệt độ thiết bị', code: 'BMCL 05/23', storageCategory: 'temp_rh' },
   ];
 
   const logbookCategoryOptions: { id: MonitoringCategory; label: string; code: string }[] = [
@@ -490,24 +447,6 @@ export function MonitoringEntryView({
 
   const activeProtocolTab =
     protocolTabs.find((tab) => tab.id === activeTab) || protocolTabs[0];
-
-  const applyEquipTempPreset = (presetKey: string) => {
-    setEquipPreset(presetKey);
-    const presets: Record<string, { min: string; max: string; sample: string }> = {
-      fridge_2_8: { min: '2.0', max: '8.0', sample: '4.5' },
-      freezer_m20: { min: '-25.0', max: '-15.0', sample: '-20.0' },
-      incubator_30: { min: '29.0', max: '31.0', sample: '30.0' },
-      incubator_37: { min: '36.0', max: '38.0', sample: '37.0' },
-      incubator_41_5: { min: '40.5', max: '42.5', sample: '41.5' },
-      oven_160_180: { min: '160.0', max: '180.0', sample: '170.0' },
-    };
-    const match = presets[presetKey];
-    if (match) {
-      setEquipMinStr(match.min);
-      setEquipMaxStr(match.max);
-      setEquipTempStr(match.sample);
-    }
-  };
 
   return (
     <div className="space-y-8">
@@ -747,113 +686,6 @@ export function MonitoringEntryView({
                     </option>
                   ))}
               </datalist>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'equip_temp' && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              <div>
-                <label htmlFor="in-eq-preset" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Dải nhiệt độ thiết bị
-                </label>
-                <select
-                  id="in-eq-preset"
-                  value={equipPreset}
-                  onChange={(e) => applyEquipTempPreset(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
-                >
-                  <option value="fridge_2_8">Tủ mát / Bảo quản (2,0–8,0 °C)</option>
-                  <option value="freezer_m20">Tủ đông (-25,0 đến -15,0 °C)</option>
-                  <option value="incubator_30">Tủ ấm 30 °C (29,0–31,0 °C)</option>
-                  <option value="incubator_37">Tủ ấm 37 °C (36,0–38,0 °C)</option>
-                  <option value="incubator_41_5">Tủ ấm 41,5 °C (40,5–42,5 °C)</option>
-                  <option value="oven_160_180">Tủ sấy (160,0–180,0 °C)</option>
-                  <option value="custom">Tùy chỉnh ngưỡng (°C)</option>
-                </select>
-              </div>
-              <div>
-                <label htmlFor="in-eq-code" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Mã thiết bị kiểm soát
-                </label>
-                <input
-                  id="in-eq-code"
-                  type="text"
-                  list="catalog-all-equip-list"
-                  value={equipCodeStr}
-                  onChange={(e) => setEquipCodeStr(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
-                />
-                <datalist id="catalog-all-equip-list">
-                  {equipment.map((e) => (
-                    <option key={e.id} value={e.code}>
-                      {e.name}
-                    </option>
-                  ))}
-                </datalist>
-              </div>
-              <div>
-                <label htmlFor="in-eq-shift" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Ca theo dõi hàng ngày
-                </label>
-                <select
-                  id="in-eq-shift"
-                  value={equipShift}
-                  onChange={(e) => setEquipShift(e.target.value as 'morning' | 'afternoon')}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
-                >
-                  <option value="morning">Ca sáng (08:00)</option>
-                  <option value="afternoon">Ca chiều (14:00)</option>
-                </select>
-              </div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <label htmlFor="in-eq-temp" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Nhiệt độ thực đo (°C)
-                </label>
-                <input
-                  id="in-eq-temp"
-                  type="number"
-                  step="0.1"
-                  value={equipTempStr}
-                  onChange={(e) => setEquipTempStr(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
-                />
-              </div>
-              <div>
-                <label htmlFor="in-eq-min" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Ngưỡng min (°C)
-                </label>
-                <input
-                  id="in-eq-min"
-                  type="number"
-                  step="0.1"
-                  value={equipMinStr}
-                  onChange={(e) => {
-                    setEquipMinStr(e.target.value);
-                    setEquipPreset('custom');
-                  }}
-                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
-                />
-              </div>
-              <div>
-                <label htmlFor="in-eq-max" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Ngưỡng max (°C)
-                </label>
-                <input
-                  id="in-eq-max"
-                  type="number"
-                  step="0.1"
-                  value={equipMaxStr}
-                  onChange={(e) => {
-                    setEquipMaxStr(e.target.value);
-                    setEquipPreset('custom');
-                  }}
-                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
-                />
-              </div>
             </div>
           </div>
         )}

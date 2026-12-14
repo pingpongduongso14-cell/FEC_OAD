@@ -58,7 +58,7 @@ const TAB_TITLES: Record<AppTab, string> = {
   capa: 'Cảnh báo & Khắc phục Vượt ngưỡng (CAPA)',
   reports: 'Báo cáo Tuân thủ Tự động ISO 17025/GLP',
   catalog: 'Danh mục Dữ liệu chuẩn (Master Data)',
-  sop: 'Lưu đồ Quy trình HDVS 001 & Chuẩn GLP',
+  sop: 'Lưu đồ Hướng dẫn Kiểm soát điều kiện và tiện nghi',
   backup: 'Sao lưu & Xuất bản Ứng dụng',
   sheets: 'Đồng bộ Google Sheets',
   access: 'Phân quyền Đăng nhập & Vai trò (RBAC)',
@@ -127,7 +127,6 @@ function LabComfortShell() {
     updateSheetsConfig,
     applySheetsImport,
     restoreFromBackupBundle,
-    seedCloudDemoData,
     retryCloudSync,
     resetLocalDemoData,
     clearSyncNotice,
@@ -141,6 +140,16 @@ function LabComfortShell() {
     saveAllChangesNow,
     restoreFromCheckpoint,
     deleteCheckpoint,
+    cloudAutoBackupConfig,
+    updateCloudAutoBackupConfig,
+    cloudBackupStatus,
+    lastCloudBackupAtIso,
+    cloudBackupError,
+    cloudBackupHistory,
+    pendingLocalSnapshotMeta,
+    dismissPendingLocalSnapshot,
+    getCloudOverwritePreview,
+    overwriteCloudNow,
   } = useLabStore();
 
   const [activeTab, setActiveTab] = useState<AppTab>(() => readInitialTabFromUrl());
@@ -317,35 +326,22 @@ function LabComfortShell() {
               className="text-[11px] text-teal-700 font-medium truncate"
               title={lastChangeSummary}
             >
-              {saveStatus === 'saving'
-                ? 'Đang lưu thay đổi...'
-                : saveStatus === 'error'
-                  ? 'Lỗi lưu trữ cục bộ'
-                  : savedTimeShort
-                    ? `${lastSavedTarget === 'cloud' ? 'Đã lưu Cloud' : 'Tự động lưu'} · ${savedTimeShort}`
-                    : 'Tự động lưu đang bật'}
+              {isCloudMode && cloudBackupStatus === 'backing_up'
+                ? 'Đang sao lưu Google Cloud...'
+                : isCloudMode && cloudBackupStatus === 'scheduled'
+                  ? 'Chờ tự động sao lưu Cloud...'
+                  : saveStatus === 'saving'
+                    ? 'Đang lưu thay đổi...'
+                    : saveStatus === 'error'
+                      ? 'Lỗi lưu trữ cục bộ'
+                      : savedTimeShort
+                        ? `${lastSavedTarget === 'cloud' ? 'Đã lưu Cloud' : 'Tự động lưu'} · ${savedTimeShort}`
+                        : 'Tự động lưu đang bật'}
             </p>
           </div>
 
           {user ? (
             <div className="flex flex-col gap-1.5">
-              {isCloudMode && logs.length === 0 && (
-                <button
-                  type="button"
-                  onClick={seedCloudDemoData}
-                  className="w-full px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md transition-colors"
-                >
-                  Nạp dữ liệu mẫu lên Cloud
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={retryCloudSync}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50/70 border border-teal-200 hover:bg-teal-100 rounded-md transition-colors"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                {quotaExceeded ? 'Thử kết nối lại Cloud' : 'Làm mới từ Cloud'}
-              </button>
               <button
                 type="button"
                 onClick={signOutUser}
@@ -730,6 +726,21 @@ function LabComfortShell() {
                   onSaveNow={saveAllChangesNow}
                   onRestoreCheckpoint={restoreFromCheckpoint}
                   onDeleteCheckpoint={deleteCheckpoint}
+                  isCloudMode={isCloudMode}
+                  quotaExceeded={quotaExceeded}
+                  cloudUserEmail={user?.email || null}
+                  cloudAutoBackupConfig={cloudAutoBackupConfig}
+                  cloudBackupStatus={cloudBackupStatus}
+                  lastCloudBackupAtIso={lastCloudBackupAtIso}
+                  cloudBackupError={cloudBackupError}
+                  cloudBackupHistory={cloudBackupHistory}
+                  pendingLocalSnapshotMeta={pendingLocalSnapshotMeta}
+                  onUpdateCloudAutoBackupConfig={updateCloudAutoBackupConfig}
+                  onGetCloudOverwritePreview={getCloudOverwritePreview}
+                  onOverwriteCloudNow={overwriteCloudNow}
+                  onDismissPendingLocalSnapshot={dismissPendingLocalSnapshot}
+                  onSignInGoogle={signInWithGoogle}
+                  onRetryCloudSync={retryCloudSync}
                   onNavigate={handleNavigate}
                   onNotify={showNotice}
                 />

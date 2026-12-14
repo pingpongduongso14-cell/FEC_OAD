@@ -12,6 +12,17 @@ import {
   SheetsLinkConfig,
 } from './types';
 
+export interface DeletedDefaultIds {
+  areas: string[];
+  equipment: string[];
+  personnel: string[];
+  standards: string[];
+  publishRecords: string[];
+  accessPolicies: string[];
+}
+
+export type DeletedDefaultBucket = keyof DeletedDefaultIds;
+
 export interface PersistedLabDataset {
   logs: MonitoringLog[];
   capas: CapaTicket[];
@@ -24,6 +35,7 @@ export interface PersistedLabDataset {
   rolePermissionsMatrix?: RolePermissionsMatrix;
   publishRecords: PublishRecord[];
   sheetsConfig: SheetsLinkConfig | null;
+  deletedDefaultIds?: DeletedDefaultIds;
 }
 
 export interface DatasetCounts {
@@ -121,6 +133,7 @@ export function computeDatasetFingerprint(data: PersistedLabDataset): string {
     rolePermissionsMatrix: data.rolePermissionsMatrix,
     publishRecords: data.publishRecords,
     sheetsConfig: data.sheetsConfig,
+    ...(data.deletedDefaultIds ? { deletedDefaultIds: data.deletedDefaultIds } : {}),
   });
 
   let h1 = 0x811c9dc5;
@@ -278,3 +291,218 @@ export function formatSavedDateTimeVi(isoString: string | null): string {
   const ss = String(date.getSeconds()).padStart(2, '0');
   return `${dd}/${mo} ${hh}:${mm}:${ss}`;
 }
+
+export type CloudAutoBackupDebounceSeconds = 5 | 15 | 30 | 60;
+
+export interface CloudAutoBackupConfig {
+  enabled: boolean;
+  overwriteOnSync: boolean;
+  debounceSeconds: CloudAutoBackupDebounceSeconds;
+}
+
+export type CloudBackupTrigger = 'auto' | 'manual_overwrite' | 'signin_push';
+
+export interface CloudBackupHistoryEntry {
+  id: string;
+  executedAtIso: string;
+  trigger: CloudBackupTrigger;
+  mode: 'overwrite' | 'merge';
+  status: 'success' | 'error';
+  creates: number;
+  updates: number;
+  deletes: number;
+  summary: string;
+}
+
+export const DEFAULT_CLOUD_AUTO_BACKUP_CONFIG: CloudAutoBackupConfig = {
+  enabled: true,
+  overwriteOnSync: true,
+  debounceSeconds: 15,
+};
+
+const VALID_DEBOUNCE_SECONDS = new Set<CloudAutoBackupDebounceSeconds>([5, 15, 30, 60]);
+
+export function parseCloudAutoBackupConfig(raw: string | null): CloudAutoBackupConfig {
+  if (!raw) return { ...DEFAULT_CLOUD_AUTO_BACKUP_CONFIG };
+  try {
+    const parsed = JSON.parse(raw) as Partial<CloudAutoBackupConfig>;
+    if (!parsed || typeof parsed !== 'object') {
+      return { ...DEFAULT_CLOUD_AUTO_BACKUP_CONFIG };
+    }
+    const rawDebounce = Number(parsed.debounceSeconds) as CloudAutoBackupDebounceSeconds;
+    return {
+      enabled:
+        typeof parsed.enabled === 'boolean'
+          ? parsed.enabled
+          : DEFAULT_CLOUD_AUTO_BACKUP_CONFIG.enabled,
+      overwriteOnSync:
+        typeof parsed.overwriteOnSync === 'boolean'
+          ? parsed.overwriteOnSync
+          : DEFAULT_CLOUD_AUTO_BACKUP_CONFIG.overwriteOnSync,
+      debounceSeconds: VALID_DEBOUNCE_SECONDS.has(rawDebounce)
+        ? rawDebounce
+        : DEFAULT_CLOUD_AUTO_BACKUP_CONFIG.debounceSeconds,
+    };
+  } catch {
+    return { ...DEFAULT_CLOUD_AUTO_BACKUP_CONFIG };
+  }
+}
+
+export function parseCloudBackupHistory(raw: string | null): CloudBackupHistoryEntry[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is CloudBackupHistoryEntry =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof item.id === 'string' &&
+          typeof item.executedAtIso === 'string' &&
+          typeof item.summary === 'string'
+      )
+      .slice(0, 12);
+  } catch {
+    return [];
+  }
+}
+
+export function appendCloudBackupHistory(
+  existing: CloudBackupHistoryEntry[],
+  next: CloudBackupHistoryEntry,
+  maxCount = 8
+): CloudBackupHistoryEntry[] {
+  const safeMax = Math.max(1, maxCount);
+  return [next, ...existing.filter((item) => item.id !== next.id)].slice(0, safeMax);
+}
+
+export const EMPTY_DELETED_DEFAULT_IDS: DeletedDefaultIds = {
+  areas: [],
+  equipment: [],
+  personnel: [],
+  standards: [],
+  publishRecords: [],
+  accessPolicies: [],
+};
+
+const DELETED_BUCKETS: DeletedDefaultBucket[] = [
+  'areas',
+  'equipment',
+  'personnel',
+  'standards',
+  'publishRecords',
+  'accessPolicies',
+];
+
+function sanitizeIdList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 100) break;
+  }
+  return out.sort();
+}
+
+export function sanitizeDeletedDefaultIds(raw: unknown): DeletedDefaultIds {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...EMPTY_DELETED_DEFAULT_IDS };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    areas: sanitizeIdList(obj.areas),
+    equipment: sanitizeIdList(obj.equipment),
+    personnel: sanitizeIdList(obj.personnel),
+    standards: sanitizeIdList(obj.standards),
+    publishRecords: sanitizeIdList(obj.publishRecords),
+    accessPolicies: sanitizeIdList(obj.accessPolicies),
+  };
+}
+
+export function hasAnyDeletedDefaultIds(ids: DeletedDefaultIds): boolean {
+  return DELETED_BUCKETS.some((bucket) => ids[bucket].length > 0);
+}
+
+export function addDeletedDefaultId(
+  current: DeletedDefaultIds,
+  bucket: DeletedDefaultBucket,
+  id: string
+): DeletedDefaultIds {
+  const trimmed = id.trim();
+  if (!trimmed || current[bucket].includes(trimmed)) return current;
+  return {
+    ...current,
+    [bucket]: [...current[bucket], trimmed].sort(),
+  };
+}
+
+export function removeDeletedDefaultId(
+  current: DeletedDefaultIds,
+  bucket: DeletedDefaultBucket,
+  id: string
+): DeletedDefaultIds {
+  if (!current[bucket].includes(id)) return current;
+  return {
+    ...current,
+    [bucket]: current[bucket].filter((item) => item !== id),
+  };
+}
+
+export function mergeDeletedDefaultIds(
+  a: DeletedDefaultIds,
+  b: DeletedDefaultIds
+): DeletedDefaultIds {
+  return {
+    areas: sanitizeIdList([...a.areas, ...b.areas]),
+    equipment: sanitizeIdList([...a.equipment, ...b.equipment]),
+    personnel: sanitizeIdList([...a.personnel, ...b.personnel]),
+    standards: sanitizeIdList([...a.standards, ...b.standards]),
+    publishRecords: sanitizeIdList([...a.publishRecords, ...b.publishRecords]),
+    accessPolicies: sanitizeIdList([...a.accessPolicies, ...b.accessPolicies]),
+  };
+}
+
+export function filterOutDeletedDefaults<T extends { id: string }>(
+  defaults: T[],
+  deletedIds: string[]
+): T[] {
+  if (!deletedIds || deletedIds.length === 0) return defaults;
+  const blocked = new Set(deletedIds);
+  return defaults.filter((item) => !blocked.has(item.id));
+}
+
+export function computeDeletedDefaultIdsFromDataset(
+  dataset: Pick<
+    PersistedLabDataset,
+    'areas' | 'equipment' | 'personnel' | 'standards' | 'publishRecords' | 'accessPolicies'
+  >,
+  defaults: Pick<
+    PersistedLabDataset,
+    'areas' | 'equipment' | 'personnel' | 'standards' | 'publishRecords' | 'accessPolicies'
+  >
+): DeletedDefaultIds {
+  const diffMissing = <T extends { id: string }>(defList: T[], curList: T[]): string[] => {
+    const present = new Set(curList.map((item) => item.id));
+    return defList
+      .map((item) => item.id)
+      .filter((id) => !present.has(id))
+      .sort();
+  };
+
+  return {
+    areas: diffMissing(defaults.areas, dataset.areas),
+    equipment: diffMissing(defaults.equipment, dataset.equipment),
+    personnel: diffMissing(defaults.personnel, dataset.personnel),
+    standards: diffMissing(defaults.standards, dataset.standards),
+    publishRecords: diffMissing(defaults.publishRecords, dataset.publishRecords),
+    accessPolicies: diffMissing(defaults.accessPolicies, dataset.accessPolicies),
+  };
+}
+
+

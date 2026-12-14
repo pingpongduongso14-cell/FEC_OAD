@@ -1,8 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Check,
   Clock,
+  Cloud,
+  CloudOff,
+  CloudUpload,
   Copy,
   Download,
   ExternalLink,
@@ -12,6 +16,7 @@ import {
   Globe,
   HardDriveDownload,
   History,
+  LogIn,
   RefreshCw,
   RotateCcw,
   Save,
@@ -20,11 +25,16 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  CloudAutoBackupConfig,
+  CloudAutoBackupDebounceSeconds,
+  CloudBackupHistoryEntry,
   formatSavedDateTimeVi,
   SaveCheckpointMetadata,
   SaveStatus,
   SaveStorageTarget,
 } from '../domain/dataPersistence';
+import { FirestoreSyncPlanSummary } from '../domain/firestoreSyncPayloads';
+import { CloudBackupStatus, PendingLocalSnapshotMeta } from '../lib/labStore';
 import {
   generateAreasCsv,
   generateEquipmentCsv,
@@ -81,6 +91,29 @@ interface BackupPublishViewProps {
   onSaveNow?: (customLabel?: string) => Promise<unknown>;
   onRestoreCheckpoint?: (checkpointId: string) => Promise<void>;
   onDeleteCheckpoint?: (checkpointId: string) => void;
+  // Google Cloud auto-backup & overwrite props
+  isCloudMode?: boolean;
+  quotaExceeded?: boolean;
+  cloudUserEmail?: string | null;
+  cloudAutoBackupConfig?: CloudAutoBackupConfig;
+  cloudBackupStatus?: CloudBackupStatus;
+  lastCloudBackupAtIso?: string | null;
+  cloudBackupError?: string | null;
+  cloudBackupHistory?: CloudBackupHistoryEntry[];
+  pendingLocalSnapshotMeta?: PendingLocalSnapshotMeta | null;
+  onUpdateCloudAutoBackupConfig?: (patch: Partial<CloudAutoBackupConfig>) => void;
+  onGetCloudOverwritePreview?: (options?: {
+    overwrite?: boolean;
+    usePreSignInLocal?: boolean;
+  }) => FirestoreSyncPlanSummary | null;
+  onOverwriteCloudNow?: (options?: {
+    overwrite?: boolean;
+    usePreSignInLocal?: boolean;
+    customLabel?: string;
+  }) => Promise<{ ok: boolean; summary: string; stats: FirestoreSyncPlanSummary }>;
+  onDismissPendingLocalSnapshot?: () => void;
+  onSignInGoogle?: () => Promise<unknown>;
+  onRetryCloudSync?: () => void;
   onNavigate: (tab: AppTab) => void;
   onNotify: (msg: string) => void;
 }
@@ -159,6 +192,21 @@ export function BackupPublishView({
   onSaveNow,
   onRestoreCheckpoint,
   onDeleteCheckpoint,
+  isCloudMode = false,
+  quotaExceeded = false,
+  cloudUserEmail = null,
+  cloudAutoBackupConfig,
+  cloudBackupStatus = 'offline',
+  lastCloudBackupAtIso = null,
+  cloudBackupError = null,
+  cloudBackupHistory = [],
+  pendingLocalSnapshotMeta = null,
+  onUpdateCloudAutoBackupConfig,
+  onGetCloudOverwritePreview,
+  onOverwriteCloudNow,
+  onDismissPendingLocalSnapshot,
+  onSignInGoogle,
+  onRetryCloudSync,
   onNavigate,
   onNotify,
 }: BackupPublishViewProps) {
@@ -183,6 +231,42 @@ export function BackupPublishView({
   const [savingPublish, setSavingPublish] = useState(false);
   const [checkpointLabel, setCheckpointLabel] = useState('');
   const [restoringCheckpointId, setRestoringCheckpointId] = useState<string | null>(null);
+  const [confirmOverwriteMode, setConfirmOverwriteMode] = useState<
+    null | 'current' | 'pre_signin_local'
+  >(null);
+  const [cloudActionBusy, setCloudActionBusy] = useState(false);
+
+  const overwritePreview = useMemo(() => {
+    if (!confirmOverwriteMode || !onGetCloudOverwritePreview) return null;
+    return onGetCloudOverwritePreview({
+      overwrite: true,
+      usePreSignInLocal: confirmOverwriteMode === 'pre_signin_local',
+    });
+  }, [confirmOverwriteMode, onGetCloudOverwritePreview]);
+
+  const handleConfirmCloudOverwrite = async () => {
+    if (!onOverwriteCloudNow || !confirmOverwriteMode) return;
+    setCloudActionBusy(true);
+    try {
+      await onOverwriteCloudNow({
+        overwrite: true,
+        usePreSignInLocal: confirmOverwriteMode === 'pre_signin_local',
+      });
+      setConfirmOverwriteMode(null);
+    } finally {
+      setCloudActionBusy(false);
+    }
+  };
+
+  const handleMergeCloudBackup = async () => {
+    if (!onOverwriteCloudNow) return;
+    setCloudActionBusy(true);
+    try {
+      await onOverwriteCloudNow({ overwrite: false, customLabel: 'Sao lưu bổ sung Google Cloud' });
+    } finally {
+      setCloudActionBusy(false);
+    }
+  };
 
   const originUrl = useMemo(() => {
     if (typeof window !== 'undefined' && window.location?.origin) {
@@ -454,6 +538,320 @@ export function BackupPublishView({
           </div>
         </div>
       </section>
+
+      {/* Google Cloud Automatic Backup & Overwrite Control Panel */}
+      {cloudAutoBackupConfig && onUpdateCloudAutoBackupConfig && (
+        <section
+          data-testid="google-cloud-autobackup-section"
+          className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+        >
+          <div className="flex flex-col md:flex-row md:items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <CloudUpload className="w-4 h-4 text-teal-700" />
+                Tự động sao lưu & Ghi đè dữ liệu lên Google Cloud
+              </h2>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Tự động đẩy toàn bộ sổ quan trắc, phiếu CAPA, danh mục khu vực, thiết bị, nhân sự,
+                ngưỡng kiểm soát, báo cáo và phân quyền lên cơ sở dữ liệu Google Cloud (Firestore).
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isCloudMode && cloudUserEmail ? (
+                <div
+                  data-testid="cloud-connection-status"
+                  className="flex items-center gap-2 px-3 py-1.5 bg-teal-50 border border-teal-200 rounded-md text-xs text-teal-900"
+                >
+                  <Cloud className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                  <span className="font-medium truncate max-w-[220px]">{cloudUserEmail}</span>
+                </div>
+              ) : quotaExceeded ? (
+                <button
+                  type="button"
+                  onClick={onRetryCloudSync}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Thử kết nối lại Cloud
+                </button>
+              ) : (
+                onSignInGoogle && (
+                  <button
+                    type="button"
+                    data-testid="cloud-signin-btn"
+                    onClick={() => void onSignInGoogle()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md transition-colors"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    Đăng nhập Google Cloud
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+
+          {/* Pre-sign-in local edits prompt */}
+          {isCloudMode && pendingLocalSnapshotMeta && (
+            <div
+              data-testid="pending-local-snapshot-banner"
+              className="p-3.5 bg-amber-50 border border-amber-200 rounded-md flex flex-col md:flex-row md:items-center justify-between gap-3"
+            >
+              <div className="space-y-0.5 text-xs text-amber-950">
+                <p className="font-semibold flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  Phát hiện bản chỉnh sửa cục bộ trước khi đăng nhập Google Cloud
+                </p>
+                <p className="text-amber-900 font-mono text-[11px]">
+                  Lưu lúc {formatSavedDateTimeVi(pendingLocalSnapshotMeta.savedAtIso)} ·{' '}
+                  {pendingLocalSnapshotMeta.counts.logs} quan trắc ·{' '}
+                  {pendingLocalSnapshotMeta.counts.areas} khu vực ·{' '}
+                  {pendingLocalSnapshotMeta.counts.standards} ngưỡng chuẩn
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfirmOverwriteMode('pre_signin_local')}
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md transition-colors"
+                >
+                  Ghi đè Cloud bằng bản cục bộ
+                </button>
+                {onDismissPendingLocalSnapshot && (
+                  <button
+                    type="button"
+                    onClick={onDismissPendingLocalSnapshot}
+                    className="px-2.5 py-1.5 text-xs font-medium text-amber-900 hover:text-amber-950"
+                  >
+                    Bỏ qua
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Settings Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            <label className="flex items-start justify-between gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-md cursor-pointer hover:border-slate-300 transition-colors">
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-slate-900">
+                  Tự động sao lưu Google Cloud
+                </div>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Tự động đẩy thay đổi mới lên Firestore sau khoảng trễ ngắn và bỏ qua khi không có
+                  thay đổi.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                data-testid="toggle-cloud-autobackup"
+                checked={cloudAutoBackupConfig.enabled}
+                onChange={(e) => onUpdateCloudAutoBackupConfig({ enabled: e.target.checked })}
+                className="mt-0.5 h-4 w-4 accent-teal-700 rounded cursor-pointer shrink-0"
+              />
+            </label>
+
+            <label className="flex items-start justify-between gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-md cursor-pointer hover:border-slate-300 transition-colors">
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-slate-900">
+                  Ghi đè toàn phần (xóa bản thừa)
+                </div>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Ghi đè dữ liệu Cloud trùng khớp 100% với bản hiện tại và tự động dọn các bản ghi
+                  đã xóa.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                data-testid="toggle-cloud-overwrite"
+                checked={cloudAutoBackupConfig.overwriteOnSync}
+                onChange={(e) =>
+                  onUpdateCloudAutoBackupConfig({ overwriteOnSync: e.target.checked })
+                }
+                className="mt-0.5 h-4 w-4 accent-teal-700 rounded cursor-pointer shrink-0"
+              />
+            </label>
+
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-1.5">
+              <label
+                htmlFor="cloud-debounce-select"
+                className="block text-xs font-semibold text-slate-900"
+              >
+                Độ trễ tự động sao lưu
+              </label>
+              <select
+                id="cloud-debounce-select"
+                data-testid="select-cloud-debounce"
+                value={cloudAutoBackupConfig.debounceSeconds}
+                onChange={(e) =>
+                  onUpdateCloudAutoBackupConfig({
+                    debounceSeconds: Number(e.target.value) as CloudAutoBackupDebounceSeconds,
+                  })
+                }
+                disabled={!cloudAutoBackupConfig.enabled}
+                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-700 disabled:opacity-50"
+              >
+                <option value={5}>Sau 5 giây ngừng chỉnh sửa</option>
+                <option value={15}>Sau 15 giây (khuyên dùng)</option>
+                <option value={30}>Sau 30 giây</option>
+                <option value={60}>Sau 60 giây</option>
+              </select>
+              <p className="text-[11px] text-slate-500">
+                Gộp nhiều chỉnh sửa liên tiếp thành 1 đợt ghi để tối ưu hạn mức Cloud.
+              </p>
+            </div>
+          </div>
+
+          {/* Live Status & Manual Overwrite Actions */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-1">
+            <div className="text-xs text-slate-600 space-y-0.5">
+              <div className="flex items-center gap-2">
+                {isCloudMode ? (
+                  <Cloud className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                ) : (
+                  <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                )}
+                <span data-testid="cloud-backup-status-text" className="font-medium text-slate-800">
+                  {!isCloudMode
+                    ? quotaExceeded
+                      ? 'Tạm ngưng đồng bộ do hết hạn mức Firestore trong ngày'
+                      : 'Chưa đăng nhập Google Cloud — cấu hình sẽ tự động kích hoạt ngay sau khi đăng nhập'
+                    : cloudBackupStatus === 'backing_up'
+                      ? 'Đang sao lưu & ghi đè dữ liệu lên Google Cloud...'
+                      : cloudBackupStatus === 'scheduled'
+                        ? `Đã lên lịch tự động sao lưu sau ${cloudAutoBackupConfig.debounceSeconds} giây...`
+                        : cloudBackupStatus === 'error'
+                          ? 'Sao lưu Google Cloud gặp lỗi'
+                          : lastCloudBackupAtIso
+                            ? `Đã sao lưu Google Cloud gần nhất lúc ${formatSavedDateTimeVi(lastCloudBackupAtIso)}`
+                            : 'Đã kết nối Google Cloud — sẵn sàng sao lưu'}
+                </span>
+              </div>
+              {cloudBackupError && (
+                <p className="text-[11px] text-rose-700 pl-5">{cloudBackupError}</p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="cloud-merge-now-btn"
+                disabled={!isCloudMode || cloudActionBusy || cloudBackupStatus === 'backing_up'}
+                onClick={() => void handleMergeCloudBackup()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-md transition-colors"
+              >
+                <CloudUpload className="w-3.5 h-3.5" />
+                Sao lưu bổ sung (gộp)
+              </button>
+              <button
+                type="button"
+                data-testid="cloud-overwrite-now-btn"
+                disabled={!isCloudMode || cloudActionBusy || cloudBackupStatus === 'backing_up'}
+                onClick={() => setConfirmOverwriteMode('current')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md transition-colors"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${cloudActionBusy || cloudBackupStatus === 'backing_up' ? 'animate-spin' : ''}`}
+                />
+                Sao lưu & Ghi đè lên Google Cloud
+              </button>
+            </div>
+          </div>
+
+          {/* Inline Overwrite Confirmation Preview */}
+          {confirmOverwriteMode && (
+            <div
+              data-testid="cloud-overwrite-confirm-box"
+              className="p-4 bg-amber-50 border border-amber-300 rounded-md space-y-3"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-1 text-xs text-amber-950">
+                  <p className="font-semibold">
+                    {confirmOverwriteMode === 'pre_signin_local'
+                      ? 'Xác nhận ghi đè Google Cloud bằng dữ liệu cục bộ trước khi đăng nhập?'
+                      : 'Xác nhận sao lưu & ghi đè toàn bộ dữ liệu hiện tại lên Google Cloud?'}
+                  </p>
+                  <p className="text-amber-900 leading-relaxed">
+                    Thao tác này sẽ cập nhật toàn bộ dữ liệu hiện có lên Firestore và xóa vĩnh viễn
+                    các bản ghi thừa trên Google Cloud không còn trong bộ dữ liệu đích.
+                  </p>
+                  {overwritePreview && (
+                    <div className="pt-1 font-mono text-[11px] text-amber-950 flex flex-wrap gap-x-4 gap-y-1">
+                      <span>Tạo mới: +{overwritePreview.creates}</span>
+                      <span>Ghi đè / Cập nhật: {overwritePreview.updates}</span>
+                      <span className="font-semibold text-rose-800">
+                        Xóa bản thừa trên Cloud: {overwritePreview.deletes}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                <button
+                  type="button"
+                  data-testid="cloud-overwrite-confirm-btn"
+                  disabled={cloudActionBusy}
+                  onClick={() => void handleConfirmCloudOverwrite()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-50 rounded-md transition-colors"
+                >
+                  <CloudUpload className="w-3.5 h-3.5" />
+                  {cloudActionBusy ? 'Đang ghi đè lên Cloud...' : 'Xác nhận ghi đè ngay'}
+                </button>
+                <button
+                  type="button"
+                  disabled={cloudActionBusy}
+                  onClick={() => setConfirmOverwriteMode(null)}
+                  className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-md transition-colors"
+                >
+                  Hủy
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Recent Cloud Backup History */}
+          {cloudBackupHistory.length > 0 && (
+            <div className="border border-slate-200 rounded-md divide-y divide-slate-100">
+              <div className="px-3.5 py-2 bg-slate-50 text-[11px] font-semibold text-slate-600 flex items-center justify-between">
+                <span>Lịch sử sao lưu Google Cloud gần đây</span>
+                <span className="font-mono text-slate-500">{cloudBackupHistory.length} lượt</span>
+              </div>
+              {cloudBackupHistory.slice(0, 5).map((entry) => (
+                <div
+                  key={entry.id}
+                  data-testid="cloud-backup-history-row"
+                  className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                    <span className="font-mono text-[11px] font-semibold text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded shrink-0">
+                      {formatSavedDateTimeVi(entry.executedAtIso)}
+                    </span>
+                    <span
+                      className={`text-[11px] font-semibold shrink-0 ${
+                        entry.status === 'success' ? 'text-teal-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {entry.trigger === 'auto'
+                        ? 'Tự động'
+                        : entry.trigger === 'signin_push'
+                          ? 'Đẩy cục bộ'
+                          : 'Thủ công'}{' '}
+                      · {entry.mode === 'overwrite' ? 'Ghi đè' : 'Bổ sung'}
+                    </span>
+                    <span className="text-slate-600 truncate">{entry.summary}</span>
+                  </div>
+                  {entry.status === 'success' && (
+                    <span className="font-mono text-[11px] text-slate-500 shrink-0 tabular-nums">
+                      +{entry.creates} / ~{entry.updates} / -{entry.deletes}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Auto-Save Status & Quick Restore Checkpoints */}
       {onSaveNow && (

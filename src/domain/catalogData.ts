@@ -25,7 +25,7 @@ import {
   AirZoneType,
   UvZoneType,
 } from './types';
-import { CATEGORY_LABELS, LAB_TYPE_LABELS, sanitizeString } from './isoRules';
+import { CATEGORY_LABELS, getDefaultTempRhLimits, LAB_TYPE_LABELS, sanitizeString } from './isoRules';
 import { stripVietnameseDiacritics } from './vietnameseTelex';
 
 export const EQUIPMENT_KIND_LABELS: Record<EquipmentKind, string> = {
@@ -166,6 +166,21 @@ export const PRESET_PERSONNEL_CODES: string[] = Array.from(
   { length: 20 },
   (_, i) => `HCNSTP-${String(i + 1).padStart(2, '0')}`
 );
+
+export function sortAreasByCodeAsc(items: LabAreaConfig[]): LabAreaConfig[] {
+  return [...items].sort((a, b) => {
+    const aCode = (a.code || '').trim();
+    const bCode = (b.code || '').trim();
+    const aUnassigned = !aCode || aCode === '-';
+    const bUnassigned = !bCode || bCode === '-';
+    if (aUnassigned !== bUnassigned) {
+      return aUnassigned ? 1 : -1;
+    }
+    const codeCmp = aCode.localeCompare(bCode, 'vi', { numeric: true, sensitivity: 'base' });
+    if (codeCmp !== 0) return codeCmp;
+    return a.name.localeCompare(b.name, 'vi', { sensitivity: 'base' });
+  });
+}
 
 export function sortPersonnelByCodeAsc(items: LabPersonnelItem[]): LabPersonnelItem[] {
   return [...items].sort((a, b) => {
@@ -1042,8 +1057,7 @@ export const PRESET_STANDARD_LABOS: LaboCode[] = ['VSCĐ', 'SHPT', 'HCCĐ', 'PTT
 export const PRESET_STANDARD_LAB_SCOPES: string[] = ['Sinh học', 'Hóa học'];
 
 export const PRESET_STANDARD_PARAMETERS: string[] = [
-  'Nhiệt độ',
-  'Độ ẩm',
+  'Nhiệt độ & Độ ẩm',
   'TPC',
   'Men-Mốc',
   'E. coli',
@@ -1056,15 +1070,533 @@ export const PRESET_STANDARD_PARAMETERS: string[] = [
   'DNA ngoại nhiễm',
 ];
 
+export type AcceptanceCriteriaGroupId =
+  | 'temp_rh'
+  | 'surface_micro'
+  | 'air_micro'
+  | 'uv_efficacy'
+  | 'distilled_water';
+
+export interface AcceptanceCriteriaPreset {
+  id: string;
+  label: string;
+  value: string;
+}
+
+export interface AcceptanceCriteriaGroup {
+  id: AcceptanceCriteriaGroupId;
+  label: string;
+  options: AcceptanceCriteriaPreset[];
+}
+
+export const PRESET_ACCEPTANCE_CRITERIA_GROUPS: AcceptanceCriteriaGroup[] = [
+  {
+    id: 'temp_rh',
+    label: 'Nhiệt độ & Độ ẩm',
+    options: [
+      {
+        id: 'temp-lab-18-27',
+        label: 'Lab Sinh (18,0–27,0 °C)',
+        value: 'Nhiệt độ: 18,0–27,0 °C',
+      },
+      {
+        id: 'temp-area-10-30',
+        label: 'Lưu và bảo quản môi trường nuôi cấy chưa pha chế (10,0–30,0 °C)',
+        value: 'Nhiệt độ: 10,0–30,0 °C',
+      },
+      {
+        id: 'temp-balance-hplc',
+        label: 'Khu vực cân Lab Hóa (20,0–25,0 °C)',
+        value: 'Nhiệt độ: 20,0–25,0 °C',
+      },
+      {
+        id: 'temp-chem-crm',
+        label: 'Lưu hóa chất & chất chuẩn (15,0–25,0 °C)',
+        value: 'Nhiệt độ: 15,0–25,0 °C',
+      },
+      {
+        id: 'rh-lab-70',
+        label: 'Labo VSCĐ (≤ 70 %RH)',
+        value: 'Độ ẩm: ≤ 70,0 %RH',
+      },
+      {
+        id: 'rh-store-60',
+        label: 'Lưu và bảo quản môi trường nuôi cấy chưa pha chế/Hóa chất (< 60,0 %RH)',
+        value: 'Độ ẩm: < 60,0 %RH',
+      },
+      {
+        id: 'rh-balance-35-60',
+        label: 'Khu vực cân (35,0–60,0 %RH)',
+        value: 'Độ ẩm: 35,0–60,0 %RH',
+      },
+      {
+        id: 'rh-pcr-40-65',
+        label: 'Labo SHPT (40,0–65,0 %RH)',
+        value: 'Độ ẩm: 40,0–65,0 %RH',
+      },
+    ],
+  },
+  {
+    id: 'surface_micro',
+    label: 'Vi sinh bề mặt',
+    options: [
+      {
+        id: 'surf-bsc',
+        label: 'Tủ An toàn sinh học: < 1 CFU/cm² · VSV gây bệnh/DNA: Không có',
+        value: 'Tủ An toàn sinh học: < 1 CFU/cm² · VSV gây bệnh/DNA: Không có',
+      },
+      {
+        id: 'surf-processing',
+        label: 'Khu vực Chuẩn bị mẫu/Cấy mẫu: ≤ 5 CFU/cm² · VSV gây bệnh/DNA: Không có',
+        value: 'Khu vực Chuẩn bị mẫu/Cấy mẫu: ≤ 5 CFU/cm² · VSV gây bệnh/DNA: Không có',
+      },
+      {
+        id: 'surf-other',
+        label: 'Khu vực khác: ≤ 10 CFU/cm² · VSV gây bệnh/DNA: Không có',
+        value: 'Khu vực khác: ≤ 10 CFU/cm² · VSV gây bệnh/DNA: Không có',
+      },
+    ],
+  },
+  {
+    id: 'air_micro',
+    label: 'Vi sinh không khí',
+    options: [
+      {
+        id: 'air-bsc',
+        label: 'Tủ ATSH: Mẫu trắng = 0 · < 1 CFU/30p (lắng) hoặc < 1 CFU/m³',
+        value: 'Mẫu trắng = 0 · Tủ ATSH: < 1 CFU/30p hoặc < 1 CFU/m³',
+      },
+      {
+        id: 'air-processing',
+        label: 'Xử lý/cấy/ly trích: Mẫu trắng = 0 · ≤ 5 CFU/15p / ≤ 10 CFU/m³',
+        value: 'Mẫu trắng = 0 · Xử lý/cấy: ≤ 5 CFU/15p (lắng) / ≤ 10 CFU/m³',
+      },
+      {
+        id: 'air-other',
+        label: 'Khu vực khác: Mẫu trắng = 0 · ≤ 15 CFU/15p / ≤ 30 CFU/m³ (Nấm ≤ 5)',
+        value: 'Mẫu trắng = 0 · Khu vực khác: ≤ 15 CFU/15p / ≤ 30 CFU/m³ (Nấm ≤ 5)',
+      },
+      {
+        id: 'air-dna',
+        label: 'DNA ngoại nhiễm (ống BPW 0,5 mL mở 30 phút): Không được có',
+        value: 'DNA ngoại nhiễm (BPW 30 phút): Không được có',
+      },
+    ],
+  },
+  {
+    id: 'uv_efficacy',
+    label: 'Hiệu năng đèn UV',
+    options: [
+      {
+        id: 'uv-hdvs-80',
+        label: 'Chuẩn HDVS 001 (BHVS 001/3): Tỷ lệ giảm khuẩn lạc ≥ 80,0%',
+        value: 'Tỷ lệ giảm khuẩn lạc [(A - B) / A] × 100% ≥ 80,0%',
+      },
+      {
+        id: 'uv-strict-90',
+        label: 'Khu vực vô trùng nghiêm ngặt: Giảm ≥ 90,0% · Giờ đèn ≤ 1.500 giờ',
+        value: 'Hiệu năng UV ≥ 90,0% · Giờ đèn ≤ 1.500 giờ',
+      },
+      {
+        id: 'uv-bsc-2000',
+        label: 'Đèn UV Tủ ATSH cấp II: Giảm ≥ 80,0% · Giờ đèn ≤ 2.000 giờ',
+        value: 'Hiệu năng UV ≥ 80,0% · Giờ đèn ≤ 2.000 giờ',
+      },
+      {
+        id: 'uv-room-2500',
+        label: 'Đèn UV phòng cấy tiêu chuẩn: Giảm ≥ 80,0% · Giờ đèn ≤ 2.500 giờ',
+        value: 'Hiệu năng UV ≥ 80,0% · Giờ đèn ≤ 2.500 giờ',
+      },
+    ],
+  },
+  {
+    id: 'distilled_water',
+    label: 'Chất lượng nước cất',
+    options: [
+      {
+        id: 'water-iso-type1',
+        label: 'Nước loại I (ISO 3696): Độ dẫn ≤ 0,1 µS/cm (25 °C) · ≥ 18,2 MΩ·cm',
+        value: 'Nước loại I (ISO 3696): Độ dẫn ≤ 0,1 µS/cm (25 °C) · Điện trở suất ≥ 18,2 MΩ·cm',
+      },
+      {
+        id: 'water-iso-type2',
+        label: 'Nước loại II (ISO 3696): Độ dẫn ≤ 1,0 µS/cm (25 °C) · pH 5,0–7,5',
+        value: 'Nước loại II (ISO 3696): Độ dẫn ≤ 1,0 µS/cm (25 °C) · pH 5,0–7,5',
+      },
+      {
+        id: 'water-iso-type3',
+        label: 'Nước loại III / Nước cất thường: Độ dẫn ≤ 5,0 µS/cm (25 °C) · pH 5,0–7,5',
+        value: 'Nước cất loại III (ISO 3696): Độ dẫn ≤ 5,0 µS/cm (25 °C) · pH 5,0–7,5',
+      },
+      {
+        id: 'water-iso-11133',
+        label: 'Nước pha môi trường vi sinh (ISO 11133): Độ dẫn ≤ 25 µS/cm · Vi sinh ≤ 10³ CFU/mL',
+        value: 'Nước cất pha môi trường (ISO 11133): Độ dẫn ≤ 25 µS/cm · Vi sinh ≤ 10³ CFU/mL',
+      },
+    ],
+  },
+];
+
+export function getDefaultAcceptanceGroupForCategory(
+  category: MonitoringCategory
+): AcceptanceCriteriaGroupId {
+  if (category === 'surface_micro') return 'surface_micro';
+  if (category === 'air_micro') return 'air_micro';
+  if (category === 'uv_efficacy') return 'uv_efficacy';
+  if (category === 'chem_comfort') return 'distilled_water';
+  return 'temp_rh';
+}
+
+export function splitAcceptanceCriteriaParts(currentValue: string): string[] {
+  return currentValue
+    .split(/\s*·\s*(?=Nhiệt độ:|Độ ẩm:|Tủ An toàn sinh học:|Tủ ATSH:|Khu vực Chuẩn bị mẫu\/Cấy mẫu:|Xử lý\/cân\/cấy:|Khu vực khác:|Tủ ATSH < 1|Mẫu trắng = 0|DNA ngoại nhiễm|Tỷ lệ giảm khuẩn lạc|Hiệu năng UV|Nước loại |Nước cất )/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+export function hasAcceptanceCriterion(currentValue: string, criterionValue: string): boolean {
+  const target = criterionValue.trim();
+  if (!target) return false;
+  const trimmed = currentValue.trim();
+  if (!trimmed) return false;
+  if (trimmed === target) return true;
+  if (trimmed.includes(target)) return true;
+  return false;
+}
+
+export function toggleAcceptanceCriterion(currentValue: string, criterionValue: string): string {
+  const target = criterionValue.trim();
+  if (!target) return currentValue;
+  const trimmed = currentValue.trim();
+  if (!trimmed) return target;
+
+  if (trimmed === target) {
+    return '';
+  }
+
+  // Remove if already present (handles leading, middle, or trailing occurrence separated by " · ")
+  const idx = trimmed.indexOf(target);
+  if (idx !== -1) {
+    const before = trimmed.slice(0, idx).replace(/\s*[·;]\s*$/, '').trim();
+    const after = trimmed.slice(idx + target.length).replace(/^\s*[·;]\s*/, '').trim();
+    return [before, after].filter(Boolean).join(' · ');
+  }
+
+  return `${trimmed} · ${target}`.slice(0, 300);
+}
+
+
+export function parseStandardParameters(
+  input: string | { parameterName?: string; parameters?: string[] }
+): { selected: string[]; customLabel: string } {
+  const presetLookup = new Map<string, string>(
+    PRESET_STANDARD_PARAMETERS.map((p) => [p.toLocaleLowerCase('vi-VN'), p])
+  );
+  // Map legacy split Nhiệt độ / Độ ẩm tokens to the merged preset
+  presetLookup.set('nhiệt độ', 'Nhiệt độ & Độ ẩm');
+  presetLookup.set('độ ẩm', 'Nhiệt độ & Độ ẩm');
+  presetLookup.set('nhiệt độ và độ ẩm', 'Nhiệt độ & Độ ẩm');
+
+  if (typeof input === 'object' && input !== null && Array.isArray(input.parameters) && input.parameters.length > 0) {
+    const matched = new Set<string>();
+    const extras: string[] = [];
+    for (const raw of input.parameters) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const preset = presetLookup.get(trimmed.toLocaleLowerCase('vi-VN'));
+      if (preset) {
+        matched.add(preset);
+      } else {
+        extras.push(trimmed);
+      }
+    }
+    const ordered = PRESET_STANDARD_PARAMETERS.filter((p) => matched.has(p));
+    return { selected: ordered, customLabel: extras.join(' · ') };
+  }
+
+  const rawText = (typeof input === 'string' ? input : input?.parameterName || '').trim();
+  if (!rawText) return { selected: [], customLabel: '' };
+
+  const tokens = rawText
+    .split(/\s*(?:·|,|\+)\s*/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (tokens.length > 0) {
+    const matched = new Set<string>();
+    const allMatched = tokens.every((tok) => {
+      const preset = presetLookup.get(tok.toLocaleLowerCase('vi-VN'));
+      if (preset) {
+        matched.add(preset);
+        return true;
+      }
+      return false;
+    });
+    if (allMatched && matched.size > 0) {
+      return {
+        selected: PRESET_STANDARD_PARAMETERS.filter((p) => matched.has(p)),
+        customLabel: '',
+      };
+    }
+  }
+
+  return { selected: [], customLabel: rawText };
+}
+
+export function formatStandardParameters(selected: string[], customLabel = ''): string {
+  const uniqueSelected = PRESET_STANDARD_PARAMETERS.filter((p) => selected.includes(p));
+  const extra = customLabel.trim();
+  const parts = [...uniqueSelected];
+  if (extra && !parts.some((p) => p.toLocaleLowerCase('vi-VN') === extra.toLocaleLowerCase('vi-VN'))) {
+    parts.push(extra);
+  }
+  return parts.join(' · ');
+}
+
+export const STANDARD_CATEGORY_SHORT_LABELS: Record<MonitoringCategory, string> = {
+  temp_rh: CATEGORY_LABELS.temp_rh,
+  surface_micro: 'Vi sinh bề mặt',
+  air_micro: 'Vi sinh không khí',
+  uv_efficacy: 'Hiệu năng đèn UV',
+  chem_comfort: CATEGORY_LABELS.chem_comfort,
+};
+
+export function getLabScopeForLabo(labo: LaboCode): 'Sinh học' | 'Hóa học' {
+  return labo === 'HCCĐ' || labo === 'PTTP' ? 'Hóa học' : 'Sinh học';
+}
+
+export function getDefaultLaboForLabScope(labScope: string): LaboCode {
+  return labScope === 'Hóa học' ? 'HCCĐ' : 'VSCĐ';
+}
+
+export function resolveAreaLaboCode(area: LabAreaConfig): LaboCode {
+  if (
+    area.laboCode &&
+    (PRESET_STANDARD_LABOS as readonly string[]).includes(area.laboCode)
+  ) {
+    return area.laboCode;
+  }
+  const inferred = inferLaboFromAreaCode(area.code);
+  if (inferred) return inferred;
+  return area.labType === 'chem' ? 'HCCĐ' : 'VSCĐ';
+}
+
+export function filterAreasByLabo(
+  areas: LabAreaConfig[],
+  laboCode: LaboCode
+): LabAreaConfig[] {
+  return sortAreasByCodeAsc(
+    areas.filter((area) => resolveAreaLaboCode(area) === laboCode)
+  );
+}
+
+export function formatStandardCategories(std: CatalogStandardItem): string[] {
+  const rawList: MonitoringCategory[] =
+    Array.isArray(std.categories) && std.categories.length > 0
+      ? std.categories
+      : [std.category];
+  const unique = Array.from(new Set(rawList));
+  return unique.map(
+    (cat) => STANDARD_CATEGORY_SHORT_LABELS[cat] || CATEGORY_LABELS[cat] || cat
+  );
+}
+
+export function formatStandardAreaSummary(
+  std: CatalogStandardItem,
+  areas: LabAreaConfig[]
+): string[] {
+  if (Array.isArray(std.areaIds) && std.areaIds.length > 0) {
+    const idSet = new Set(std.areaIds);
+    const matched = sortAreasByCodeAsc(areas.filter((a) => idSet.has(a.id)));
+    if (matched.length > 0) {
+      return matched.map((a) => `${a.code} — ${a.name}`);
+    }
+  }
+  const scope = (std.zoneScope || '').trim();
+  return scope ? [scope] : ['—'];
+}
+
+export interface TempRhStandardOption {
+  value: string;
+  standardId: string;
+  label: string;
+  acceptanceCriteria: string;
+  formCode: string;
+  zoneType: TempRhZoneType;
+  limits: CustomTempRhLimits;
+}
+
+function parseVnDecimal(raw: string): number {
+  return Number(raw.replace(',', '.'));
+}
+
+export function parseTempRhLimitsFromText(
+  acceptanceCriteria: string,
+  fallbackZone: TempRhZoneType = 'micro_testing'
+): CustomTempRhLimits {
+  const base = getDefaultTempRhLimits(fallbackZone);
+  const text = acceptanceCriteria.trim();
+  if (!text) return base;
+
+  let minTempC: number | null = base.minTempC ?? null;
+  let maxTempC: number = base.maxTempC;
+  let minRhPct: number | null = base.minRhPct ?? null;
+  let maxRhPct: number = base.maxRhPct;
+  let maxRhStrict: boolean = Boolean(base.maxRhStrict);
+
+  const tempRange = text.match(
+    /(-?\d+(?:[.,]\d+)?)\s*[–—-]\s*(-?\d+(?:[.,]\d+)?)\s*°?\s*C/i
+  );
+  if (tempRange) {
+    const lo = parseVnDecimal(tempRange[1]);
+    const hi = parseVnDecimal(tempRange[2]);
+    if (Number.isFinite(lo) && Number.isFinite(hi) && lo <= hi) {
+      minTempC = lo;
+      maxTempC = hi;
+    }
+  } else {
+    const tempMax = text.match(/(?:≤|<=|<)\s*(-?\d+(?:[.,]\d+)?)\s*°?\s*C/i);
+    if (tempMax) {
+      const hi = parseVnDecimal(tempMax[1]);
+      if (Number.isFinite(hi)) {
+        minTempC = null;
+        maxTempC = hi;
+      }
+    }
+  }
+
+  const rhRange = text.match(
+    /(\d+(?:[.,]\d+)?)\s*[–—-]\s*(\d+(?:[.,]\d+)?)\s*%\s*RH/i
+  );
+  if (rhRange) {
+    const lo = parseVnDecimal(rhRange[1]);
+    const hi = parseVnDecimal(rhRange[2]);
+    if (Number.isFinite(lo) && Number.isFinite(hi) && lo <= hi) {
+      minRhPct = lo;
+      maxRhPct = hi;
+      maxRhStrict = false;
+    }
+  } else {
+    const rhMax = text.match(/(≤|<=|<)\s*(\d+(?:[.,]\d+)?)\s*%\s*RH/i);
+    if (rhMax) {
+      const hi = parseVnDecimal(rhMax[2]);
+      if (Number.isFinite(hi)) {
+        minRhPct = null;
+        maxRhPct = hi;
+        maxRhStrict = rhMax[1] === '<';
+      }
+    }
+  }
+
+  return { minTempC, maxTempC, minRhPct, maxRhPct, maxRhStrict };
+}
+
+export function inferTempRhZoneFromStandard(
+  std: CatalogStandardItem
+): TempRhZoneType {
+  const haystack = stripVietnameseDiacritics(
+    `${std.parameterName} ${std.zoneScope} ${std.acceptanceCriteria}`
+  ).toLowerCase();
+  if (
+    haystack.includes('crm') ||
+    (haystack.includes('15') && haystack.includes('25') && std.labType === 'chem')
+  ) {
+    return 'chem_storage';
+  }
+  if (
+    haystack.includes('can') ||
+    haystack.includes('hplc') ||
+    haystack.includes('35')
+  ) {
+    return 'chem_balance_instrument';
+  }
+  if (
+    haystack.includes('kho') ||
+    haystack.includes('moi truong') ||
+    haystack.includes('< 60')
+  ) {
+    return 'storage_media_chem';
+  }
+  return std.labType === 'chem' ? 'chem_testing' : 'micro_testing';
+}
+
+export function buildTempRhStandardOptions(
+  standards: CatalogStandardItem[],
+  areas: LabAreaConfig[]
+): TempRhStandardOption[] {
+  const tempStandards = standards.filter((s) =>
+    Array.isArray(s.categories) && s.categories.length > 0
+      ? s.categories.includes('temp_rh')
+      : s.category === 'temp_rh'
+  );
+  return tempStandards.map((std) => {
+    const zoneType = inferTempRhZoneFromStandard(std);
+    const limits = parseTempRhLimitsFromText(std.acceptanceCriteria, zoneType);
+    const areaSummary = formatStandardAreaSummary(std, areas)[0] || std.zoneScope;
+    const shortArea =
+      areaSummary.length > 44 ? `${areaSummary.slice(0, 42)}…` : areaSummary;
+    const shortCriteria =
+      std.acceptanceCriteria.length > 52
+        ? `${std.acceptanceCriteria.slice(0, 50)}…`
+        : std.acceptanceCriteria;
+    return {
+      value: `std::${std.id}`,
+      standardId: std.id,
+      label: `${shortArea} — ${shortCriteria}`,
+      acceptanceCriteria: std.acceptanceCriteria,
+      formCode: std.formCode,
+      zoneType,
+      limits,
+    };
+  });
+}
+
+export function formatStandardZoneScope(
+  labScope: string,
+  areaIds: string[],
+  areas: LabAreaConfig[]
+): string {
+  const cleanScope = labScope.trim();
+  if (!areaIds || areaIds.length === 0) {
+    return cleanScope;
+  }
+  const idSet = new Set(areaIds);
+  const selectedAreas = sortAreasByCodeAsc(areas.filter((a) => idSet.has(a.id)));
+  if (selectedAreas.length === 0) {
+    return cleanScope;
+  }
+  const areaCodes = selectedAreas.map((a) => a.code).join(', ');
+  if (cleanScope && PRESET_STANDARD_LAB_SCOPES.includes(cleanScope)) {
+    return `${cleanScope} · ${areaCodes}`;
+  }
+  return areaCodes;
+}
+
+export function extractStandardLabScope(
+  zoneScope: string,
+  labType: LabType,
+  hasAreaIds: boolean
+): string {
+  const trimmed = zoneScope.trim();
+  if (!hasAreaIds) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('Hóa học')) return 'Hóa học';
+  if (trimmed.startsWith('Sinh học')) return 'Sinh học';
+  return labType === 'chem' ? 'Hóa học' : 'Sinh học';
+}
+
 export interface NewStandardDraft {
   id?: string;
   labType: LabType;
   laboCode?: LaboCode;
   category: MonitoringCategory;
+  categories?: MonitoringCategory[];
   formCode: string;
   sopRef: string;
   parameterName: string;
+  parameters?: string[];
   zoneScope: string;
+  areaIds?: string[];
   acceptanceCriteria: string;
   frequency: string;
   exceedanceAction: string;
@@ -1076,8 +1608,38 @@ export function validateStandardDraft(
 ): { ok: true; item: CatalogStandardItem } | { ok: false; error: string } {
   const formCode = sanitizeString(draft.formCode.replace(/\s+/g, ' '), 40);
   const sopRef = sanitizeString(draft.sopRef, 120);
-  const parameterName = sanitizeString(draft.parameterName, 160);
+  const cleanCategories: MonitoringCategory[] = Array.isArray(draft.categories)
+    ? Array.from(
+        new Set(
+          draft.categories.filter((c): c is MonitoringCategory =>
+            ['temp_rh', 'surface_micro', 'air_micro', 'uv_efficacy', 'chem_comfort'].includes(c)
+          )
+        )
+      )
+    : [draft.category];
+  if (cleanCategories.length === 0) {
+    return {
+      ok: false,
+      error: 'Vui lòng chọn ít nhất một hạng mục kiểm soát.',
+    };
+  }
+  const cleanParams = Array.isArray(draft.parameters)
+    ? Array.from(
+        new Set(
+          draft.parameters.map((p) => sanitizeString(p, 60)).filter((p) => p.length > 0)
+        )
+      )
+    : [];
+  const rawParameterName = draft.parameterName.trim() || cleanParams.join(' · ');
+  const parameterName = sanitizeString(rawParameterName, 160);
   const zoneScope = sanitizeString(draft.zoneScope, 200);
+  const cleanAreaIds = Array.isArray(draft.areaIds)
+    ? Array.from(
+        new Set(
+          draft.areaIds.map((id) => sanitizeString(id, 64)).filter((id) => id.length > 0)
+        )
+      )
+    : [];
   const acceptanceCriteria = sanitizeString(draft.acceptanceCriteria, 300);
   const frequency = sanitizeString(draft.frequency, 160);
   const exceedanceAction = sanitizeString(draft.exceedanceAction, 400);
@@ -1097,13 +1659,13 @@ export function validateStandardDraft(
   if (!parameterName || parameterName.length < 3) {
     return {
       ok: false,
-      error: 'Vui lòng nhập tên chỉ tiêu kiểm soát tối thiểu 3 ký tự.',
+      error: 'Vui lòng chọn ít nhất một chỉ tiêu kiểm soát (tối thiểu 3 ký tự).',
     };
   }
   if (!zoneScope || zoneScope.length < 2) {
     return {
       ok: false,
-      error: 'Vui lòng nhập phạm vi áp dụng của ngưỡng kiểm soát.',
+      error: 'Vui lòng chọn Lab hoặc ít nhất một khu vực áp dụng cho ngưỡng kiểm soát.',
     };
   }
   if (!acceptanceCriteria || acceptanceCriteria.length < 2) {
@@ -1155,11 +1717,14 @@ export function validateStandardDraft(
       id,
       labType: resolvedLabType,
       ...(draft.laboCode ? { laboCode: draft.laboCode } : {}),
-      category: draft.category,
+      category: cleanCategories[0],
+      ...(cleanCategories.length > 0 ? { categories: cleanCategories } : {}),
       formCode,
       sopRef,
       parameterName,
+      ...(cleanParams.length > 0 ? { parameters: cleanParams } : {}),
       zoneScope,
+      ...(cleanAreaIds.length > 0 ? { areaIds: cleanAreaIds } : {}),
       acceptanceCriteria,
       frequency,
       exceedanceAction,
@@ -1177,7 +1742,7 @@ function escapeCsvCell(val: string | number | boolean): string {
 
 export function generateAreasCsv(areas: LabAreaConfig[]): string {
   const headers = ['Mã khu vực', 'Tên khu vực / Thiết bị', 'Labo', 'Lĩnh vực', 'Hạng mục kiểm soát'];
-  const rows = areas.map((a) => [
+  const rows = sortAreasByCodeAsc(areas).map((a) => [
     a.code,
     a.name,
     a.laboCode || (a.labType === 'micro' ? 'VSCĐ' : 'HCCĐ'),
@@ -1269,8 +1834,8 @@ export function buildMonitoringCatalogOptions(
   equipment: LabEquipmentItem[],
   category: MonitoringCategory
 ): MonitoringCatalogGroups {
-  const matchingAreas = areas.filter((a) => a.categories.includes(category));
-  const otherAreas = areas.filter((a) => !a.categories.includes(category));
+  const matchingAreas = sortAreasByCodeAsc(areas.filter((a) => a.categories.includes(category)));
+  const otherAreas = sortAreasByCodeAsc(areas.filter((a) => !a.categories.includes(category)));
   const preferredKinds = CATEGORY_EQUIPMENT_KINDS[category] || [];
   const matchingEquipment = equipment.filter((e) => preferredKinds.includes(e.equipmentKind));
   return { matchingAreas, otherAreas, matchingEquipment };

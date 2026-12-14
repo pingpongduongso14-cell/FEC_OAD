@@ -10,11 +10,17 @@ import {
   LabPersonnelItem,
   MonitoringCategory,
   MonitoringLog,
+  PublishRecord,
+  RolePermissionsMatrix,
+  SavedReport,
+  SheetsLinkConfig,
 } from './types';
 import { sanitizeString } from './isoRules';
-import { ALL_LABO_CODES } from './governanceData';
+import { ALL_LABO_CODES, sanitizeRolePermissionsMatrix } from './governanceData';
+import { DeletedDefaultIds, sanitizeDeletedDefaultIds } from './dataPersistence';
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'pingpongduongso14@gmail.com';
+export const DELETED_DEFAULTS_DOC_ID = 'fec-deleted-defaults-v1';
 
 const VALID_CATEGORIES = new Set<MonitoringCategory>([
   'temp_rh',
@@ -68,30 +74,61 @@ export interface ExistingCloudAccessMeta {
   ownerId: string;
 }
 
+export interface ExistingCloudReportMeta {
+  ownerId: string;
+}
+
 export interface ExistingCloudRegistry {
   catalog: Map<string, ExistingCloudCatalogMeta>;
   logs: Map<string, ExistingCloudLogMeta>;
   capas: Map<string, ExistingCloudCapaMeta>;
   accessPolicies: Map<string, ExistingCloudAccessMeta>;
+  reports?: Map<string, ExistingCloudReportMeta>;
 }
 
 export interface FirestoreSyncOp {
-  collection: 'catalog_items' | 'monitoring_logs' | 'capa_tickets' | 'access_policies';
+  collection:
+    | 'catalog_items'
+    | 'monitoring_logs'
+    | 'capa_tickets'
+    | 'access_policies'
+    | 'saved_reports';
   id: string;
   mode: 'create' | 'update';
   /** Fields to write on create (excluding createdAt/updatedAt) or update (excluding updatedAt) */
   data: Record<string, unknown>;
   /** Safe update-only fields if a create op hits an already-existing cloud doc outside local cache */
   fallbackUpdateData?: Record<string, unknown>;
+  /** True for immutable collections like saved_reports whose schema forbids updatedAt */
+  omitUpdatedAt?: boolean;
+}
+
+export interface FirestoreDeleteOp {
+  collection:
+    | 'capa_tickets'
+    | 'monitoring_logs'
+    | 'saved_reports'
+    | 'catalog_items'
+    | 'access_policies';
+  id: string;
 }
 
 export interface FirestoreSyncPlan {
-  /** Catalog, Monitoring Logs, and Access Policies (committed first in chunks of <= 40) */
+  /** Catalog, Monitoring Logs, Saved Reports, and Access Policies (committed first in chunks of <= 40) */
   phase1Ops: FirestoreSyncOp[];
   /** CAPA Tickets (committed second in chunks of <= 5 to stay well within Firestore's 20-read rule limit per batch) */
   phase2CapaOps: FirestoreSyncOp[];
+  /** Stale cloud documents removed during overwrite mode (capa_tickets ordered before monitoring_logs) */
+  deleteOps: FirestoreDeleteOp[];
   skippedCapasMissingLog: number;
   skippedInvalidRecords: number;
+}
+
+export interface FirestoreSyncPlanSummary {
+  creates: number;
+  updates: number;
+  deletes: number;
+  totalOperations: number;
 }
 
 export function isValidFirestoreId(id: string): boolean {
@@ -201,18 +238,120 @@ export function buildPersonnelCatalogPayload(per: LabPersonnelItem): Record<stri
 }
 
 export function buildStandardCatalogPayload(std: CatalogStandardItem): Record<string, unknown> {
+  const categories = Array.isArray(std.categories)
+    ? Array.from(new Set(std.categories.filter((c) => VALID_CATEGORIES.has(c))))
+    : [];
+  const parameters = Array.isArray(std.parameters)
+    ? std.parameters.map((p) => validString(p, 60)).filter(Boolean)
+    : [];
+  const areaIds = Array.isArray(std.areaIds)
+    ? std.areaIds.map((id) => validString(id, 64)).filter(Boolean)
+    : [];
   return sanitizeCatalogPayload({
     labType: std.labType === 'chem' ? 'chem' : 'micro',
     ...(std.laboCode && ALL_LABO_CODES.includes(std.laboCode) ? { laboCode: std.laboCode } : {}),
     category: VALID_CATEGORIES.has(std.category) ? std.category : 'temp_rh',
+    ...(categories.length > 0 ? { categories } : {}),
     formCode: nonEmptyString(std.formCode, 'BM-FEC-001', 40),
     sopRef: validString(std.sopRef, 120),
     parameterName: nonEmptyString(std.parameterName, std.formCode || 'Ngưỡng kiểm soát', 160),
+    ...(parameters.length > 0 ? { parameters } : {}),
     zoneScope: validString(std.zoneScope, 200),
+    ...(areaIds.length > 0 ? { areaIds } : {}),
     acceptanceCriteria: validString(std.acceptanceCriteria, 300),
     frequency: validString(std.frequency, 160),
     exceedanceAction: validString(std.exceedanceAction, 400),
   });
+}
+
+export function buildPublishRecordCatalogPayload(record: PublishRecord): Record<string, unknown> {
+  return sanitizeCatalogPayload({
+    targetChannel: record.targetChannel || 'internal_web',
+    scope: record.scope || 'all',
+    publishedBy: validString(record.publishedBy, 100),
+    publishedAtIso: validString(record.publishedAtIso, 40),
+    shareUrl: validString(record.shareUrl, 240),
+    notes: validString(record.notes, 300),
+    logsCount: Number(record.snapshotCounts?.logs || 0),
+    capasCount: Number(record.snapshotCounts?.capas || 0),
+    areasCount: Number(record.snapshotCounts?.areas || 0),
+    equipmentCount: Number(record.snapshotCounts?.equipment || 0),
+    personnelCount: Number(record.snapshotCounts?.personnel || 0),
+  });
+}
+
+export function buildSheetsLinkCatalogPayload(config: SheetsLinkConfig): Record<string, unknown> {
+  return sanitizeCatalogPayload({
+    spreadsheetId: validString(config.spreadsheetId, 128),
+    spreadsheetUrl: validString(config.spreadsheetUrl, 260),
+    selectedSheetName: validString(config.selectedSheetName, 80),
+    availableSheets: Array.isArray(config.availableSheets)
+      ? config.availableSheets.slice(0, 12).map((s) => validString(s, 80))
+      : [],
+    lastSyncedAtIso: validString(config.lastSyncedAtIso, 40),
+    lastSyncSummary: validString(config.lastSyncSummary, 200),
+  });
+}
+
+export function buildRoleMatrixCatalogPayload(
+  matrix: RolePermissionsMatrix
+): Record<string, unknown> {
+  const safe = sanitizeRolePermissionsMatrix(matrix);
+  return sanitizeCatalogPayload({
+    admin: safe.admin,
+    lab_manager: safe.lab_manager,
+    qa_manager: safe.qa_manager,
+    labo_head: safe.labo_head,
+    analyst: safe.analyst,
+    viewer: safe.viewer,
+  });
+}
+
+export function buildDeletedDefaultsCatalogPayload(
+  deleted: DeletedDefaultIds
+): Record<string, unknown> {
+  const safe = sanitizeDeletedDefaultIds(deleted);
+  return sanitizeCatalogPayload({
+    areas: safe.areas,
+    equipment: safe.equipment,
+    personnel: safe.personnel,
+    standards: safe.standards,
+    publishRecords: safe.publishRecords,
+    accessPolicies: safe.accessPolicies,
+  });
+}
+
+function clampInt(val: unknown, min: number, max: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return min;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function clampNumber(val: unknown, min: number, max: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return min;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function buildSavedReportCreateData(
+  report: SavedReport,
+  uid: string
+): Record<string, unknown> {
+  const labScope =
+    report.labScope === 'micro' || report.labScope === 'chem' ? report.labScope : 'all';
+  return {
+    id: report.id,
+    ownerId: uid,
+    title: nonEmptyString(report.title, 'Báo cáo tuân thủ FEC', 160),
+    periodLabel: nonEmptyString(report.periodLabel, 'Kỳ hiện tại', 80),
+    labScope,
+    totalRecords: clampInt(report.totalRecords, 0, 100000),
+    passRecords: clampInt(report.passRecords, 0, 100000),
+    failRecords: clampInt(report.failRecords, 0, 100000),
+    openCapas: clampInt(report.openCapas, 0, 100000),
+    complianceRate: clampNumber(report.complianceRate, 0, 100),
+    preparedBy: nonEmptyString(report.preparedBy, 'Trưởng Labo', 100),
+  };
 }
 
 export interface BuildSyncPlanInput {
@@ -223,32 +362,45 @@ export interface BuildSyncPlanInput {
   equipment?: LabEquipmentItem[];
   personnel?: LabPersonnelItem[];
   standards?: CatalogStandardItem[];
+  publishRecords?: PublishRecord[];
+  rolePermissionsMatrix?: RolePermissionsMatrix;
+  sheetsConfig?: SheetsLinkConfig | null;
+  deletedDefaultIds?: DeletedDefaultIds;
+  reports?: SavedReport[];
   logs?: MonitoringLog[];
   capas?: CapaTicket[];
   accessPolicies?: AccessPolicy[];
+  /** When true, generates deleteOps for cloud documents no longer present in the target dataset */
+  overwrite?: boolean;
   nowIso?: string;
 }
 
 /**
- * Builds a two-phase Firestore write plan that strictly complies with every rule in firestore.rules:
+ * Builds a two-phase Firestore write plan (plus optional overwrite deleteOps) that strictly
+ * complies with every rule in firestore.rules:
  * - Uses `update` (omitting immutable `id`, `ownerId`, `itemType`, `logId`, `createdAt`) for existing docs.
  * - Uses `create` (with full schema & non-empty strings) only for new docs.
+ * - Never updates `saved_reports` (immutable in firestore.rules: allow update: if false) and omits `updatedAt`.
  * - Restricts non-admin updates to each collection's exact `affectedKeys().hasOnly(...)` allowlist.
  * - Only creates new CAPA tickets whose parent `logId` is guaranteed to exist in Firestore owned by `uid`.
+ * - In `overwrite` mode, orders `capa_tickets` deletions before `monitoring_logs` deletions.
  */
 export function buildFirestoreSyncPlan(input: BuildSyncPlanInput): FirestoreSyncPlan {
   const { uid, registry } = input;
   const isAdmin =
     typeof input.userEmail === 'string' &&
     input.userEmail.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+  const overwrite = Boolean(input.overwrite);
   const nowFallback = (input.nowIso || new Date().toISOString()).slice(0, 16).replace('T', ' ');
 
   const phase1Ops: FirestoreSyncOp[] = [];
   const phase2CapaOps: FirestoreSyncOp[] = [];
+  const deleteOps: FirestoreDeleteOp[] = [];
   let skippedCapasMissingLog = 0;
   let skippedInvalidRecords = 0;
 
   const seenCatalogIds = new Set<string>();
+  const managedCatalogTypes = new Set<CatalogItemType>();
   const addCatalogOp = (
     id: string,
     itemType: CatalogItemType,
@@ -304,27 +456,102 @@ export function buildFirestoreSyncPlan(input: BuildSyncPlanInput): FirestoreSync
     }
   };
 
-  if (input.areas) {
+  if (input.areas !== undefined) {
+    managedCatalogTypes.add('area');
     for (const a of input.areas.slice(0, 50)) {
       addCatalogOp(a.id, 'area', a.code, a.name, buildAreaCatalogPayload(a));
     }
   }
 
-  if (input.equipment) {
+  if (input.equipment !== undefined) {
+    managedCatalogTypes.add('equipment');
     for (const eq of input.equipment.slice(0, 50)) {
       addCatalogOp(eq.id, 'equipment', eq.code, eq.name, buildEquipmentCatalogPayload(eq));
     }
   }
 
-  if (input.personnel) {
+  if (input.personnel !== undefined) {
+    managedCatalogTypes.add('personnel');
     for (const per of input.personnel.slice(0, 40)) {
       addCatalogOp(per.id, 'personnel', per.code, per.fullName, buildPersonnelCatalogPayload(per));
     }
   }
 
-  if (input.standards) {
+  if (input.standards !== undefined) {
+    managedCatalogTypes.add('standard');
     for (const std of input.standards.slice(0, 60)) {
       addCatalogOp(std.id, 'standard', std.formCode, std.parameterName, buildStandardCatalogPayload(std));
+    }
+  }
+
+  if (input.publishRecords !== undefined) {
+    managedCatalogTypes.add('publish_record');
+    for (const pub of input.publishRecords.slice(0, 20)) {
+      addCatalogOp(
+        pub.id,
+        'publish_record',
+        pub.version,
+        pub.title,
+        buildPublishRecordCatalogPayload(pub)
+      );
+    }
+  }
+
+  if (input.rolePermissionsMatrix !== undefined) {
+    managedCatalogTypes.add('role_matrix');
+    addCatalogOp(
+      'role-matrix-primary',
+      'role_matrix',
+      'RBAC-MATRIX',
+      'Ma trận phân quyền chức năng FEC',
+      buildRoleMatrixCatalogPayload(input.rolePermissionsMatrix)
+    );
+  }
+
+  if (input.deletedDefaultIds !== undefined) {
+    addCatalogOp(
+      DELETED_DEFAULTS_DOC_ID,
+      'role_matrix',
+      'DELETED-DEFAULTS',
+      'Danh sách mã mặc định đã xóa',
+      buildDeletedDefaultsCatalogPayload(input.deletedDefaultIds)
+    );
+  }
+
+  if (input.sheetsConfig !== undefined) {
+    managedCatalogTypes.add('sheets_link');
+    if (input.sheetsConfig && input.sheetsConfig.spreadsheetId) {
+      addCatalogOp(
+        'sheets-primary-link',
+        'sheets_link',
+        'GSHEET-FEC',
+        nonEmptyString(input.sheetsConfig.spreadsheetTitle, 'FEC Google Sheets', 120),
+        buildSheetsLinkCatalogPayload(input.sheetsConfig)
+      );
+    }
+  }
+
+  // Saved Reports (immutable in firestore.rules: create & delete only, NEVER update, NO updatedAt)
+  const seenReportIds = new Set<string>();
+  if (input.reports !== undefined) {
+    const existingReports = registry.reports || new Map();
+    for (const r of input.reports.slice(0, 30)) {
+      if (!isValidFirestoreId(r.id) || seenReportIds.has(r.id)) {
+        skippedInvalidRecords++;
+        continue;
+      }
+      seenReportIds.add(r.id);
+      if (existingReports.has(r.id)) {
+        // Already stored on Cloud; saved_reports disallows update so leave untouched
+        continue;
+      }
+      phase1Ops.push({
+        collection: 'saved_reports',
+        id: r.id,
+        mode: 'create',
+        omitUpdatedAt: true,
+        data: buildSavedReportCreateData(r, uid),
+      });
     }
   }
 
@@ -337,8 +564,8 @@ export function buildFirestoreSyncPlan(input: BuildSyncPlanInput): FirestoreSync
     }
   });
 
-  if (input.logs) {
-    const seenLogIds = new Set<string>();
+  const seenLogIds = new Set<string>();
+  if (input.logs !== undefined) {
     for (const l of input.logs.slice(0, 80)) {
       if (!isValidFirestoreId(l.id) || seenLogIds.has(l.id)) {
         skippedInvalidRecords++;
@@ -423,10 +650,20 @@ export function buildFirestoreSyncPlan(input: BuildSyncPlanInput): FirestoreSync
         ownedCloudLogIds.add(l.id);
       }
     }
+
+    // In overwrite mode, logs not present in `input.logs` will be deleted, so do not allow
+    // new CAPAs to reference logs that are about to be removed.
+    if (overwrite) {
+      for (const existingLogId of Array.from(ownedCloudLogIds)) {
+        if (!seenLogIds.has(existingLogId)) {
+          ownedCloudLogIds.delete(existingLogId);
+        }
+      }
+    }
   }
 
-  if (input.accessPolicies) {
-    const seenAccessIds = new Set<string>();
+  const seenAccessIds = new Set<string>();
+  if (input.accessPolicies !== undefined) {
     for (const p of input.accessPolicies.slice(0, 40)) {
       const email = validString(p.email?.toLowerCase(), 120);
       if (!isValidFirestoreId(p.id) || !email || seenAccessIds.has(p.id)) {
@@ -494,8 +731,8 @@ export function buildFirestoreSyncPlan(input: BuildSyncPlanInput): FirestoreSync
     }
   }
 
-  if (input.capas) {
-    const seenCapaIds = new Set<string>();
+  const seenCapaIds = new Set<string>();
+  if (input.capas !== undefined) {
     for (const c of input.capas.slice(0, 50)) {
       if (!isValidFirestoreId(c.id) || seenCapaIds.has(c.id)) {
         skippedInvalidRecords++;
@@ -644,11 +881,83 @@ export function buildFirestoreSyncPlan(input: BuildSyncPlanInput): FirestoreSync
     }
   }
 
+  // Overwrite mode: delete stale cloud documents that are no longer present in the target dataset.
+  // Order: capa_tickets FIRST, then monitoring_logs, saved_reports, catalog_items, access_policies.
+  if (overwrite) {
+    const canDeleteDoc = (ownerId: string) => ownerId === uid || isAdmin;
+
+    if (input.capas !== undefined) {
+      registry.capas.forEach((meta, id) => {
+        if (!seenCapaIds.has(id) && canDeleteDoc(meta.ownerId)) {
+          deleteOps.push({ collection: 'capa_tickets', id });
+        }
+      });
+    }
+
+    if (input.logs !== undefined) {
+      registry.logs.forEach((meta, id) => {
+        if (!seenLogIds.has(id) && canDeleteDoc(meta.ownerId)) {
+          deleteOps.push({ collection: 'monitoring_logs', id });
+        }
+      });
+    }
+
+    if (input.reports !== undefined && registry.reports) {
+      registry.reports.forEach((meta, id) => {
+        if (!seenReportIds.has(id) && canDeleteDoc(meta.ownerId)) {
+          deleteOps.push({ collection: 'saved_reports', id });
+        }
+      });
+    }
+
+    if (managedCatalogTypes.size > 0) {
+      registry.catalog.forEach((meta, id) => {
+        if (
+          id !== DELETED_DEFAULTS_DOC_ID &&
+          managedCatalogTypes.has(meta.itemType) &&
+          !seenCatalogIds.has(id) &&
+          canDeleteDoc(meta.ownerId)
+        ) {
+          deleteOps.push({ collection: 'catalog_items', id });
+        }
+      });
+    }
+
+    if (input.accessPolicies !== undefined) {
+      registry.accessPolicies.forEach((meta, id) => {
+        if (!seenAccessIds.has(id) && canDeleteDoc(meta.ownerId)) {
+          deleteOps.push({ collection: 'access_policies', id });
+        }
+      });
+    }
+  }
+
   return {
     phase1Ops,
     phase2CapaOps,
+    deleteOps,
     skippedCapasMissingLog,
     skippedInvalidRecords,
+  };
+}
+
+export function summarizeSyncPlan(plan: FirestoreSyncPlan): FirestoreSyncPlanSummary {
+  let creates = 0;
+  let updates = 0;
+  for (const op of plan.phase1Ops) {
+    if (op.mode === 'create') creates++;
+    else updates++;
+  }
+  for (const op of plan.phase2CapaOps) {
+    if (op.mode === 'create') creates++;
+    else updates++;
+  }
+  const deletes = plan.deleteOps.length;
+  return {
+    creates,
+    updates,
+    deletes,
+    totalOperations: creates + updates + deletes,
   };
 }
 

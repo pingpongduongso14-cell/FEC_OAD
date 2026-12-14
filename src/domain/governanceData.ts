@@ -22,6 +22,7 @@ import {
   formatAreaCategoryLabels,
   formatPersonnelScopeLabel,
   PERSONNEL_ROLE_LABELS,
+  sortAreasByCodeAsc,
 } from './catalogData';
 
 export const ALL_LABO_CODES: LaboCode[] = ['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'];
@@ -580,7 +581,7 @@ export function buildSheetsExportPayloads(params: {
 
   const areaRows: (string | number | boolean)[][] = [
     ['Mã khu vực', 'Tên khu vực / Thiết bị', 'Labo', 'Lĩnh vực', 'Hạng mục kiểm soát'],
-    ...areas.map((a) => [
+    ...sortAreasByCodeAsc(areas).map((a) => [
       a.code,
       a.name,
       a.laboCode || (a.labType === 'micro' ? 'VSCĐ' : 'HCCĐ'),

@@ -320,10 +320,13 @@ export interface CatalogStandardItem {
   labType: LabType;
   laboCode?: LaboCode;
   category: MonitoringCategory;
+  categories?: MonitoringCategory[];
   formCode: string;
   sopRef: string;
   parameterName: string;
+  parameters?: string[];
   zoneScope: string;
+  areaIds?: string[];
   acceptanceCriteria: string;
   frequency: string;
   exceedanceAction: string;

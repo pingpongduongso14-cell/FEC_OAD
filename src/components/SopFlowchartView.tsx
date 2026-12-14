@@ -1,135 +1,11 @@
 import React from 'react';
 import { ArrowRight, BookOpen } from 'lucide-react';
+import { SOP_BRANCHES } from '../domain/sopData';
 import { MonitoringCategory } from '../domain/types';
 
 interface SopFlowchartViewProps {
   onQuickLog: (category: MonitoringCategory) => void;
 }
-
-interface SopBranch {
-  id: MonitoringCategory;
-  code: string;
-  domain: string;
-  title: string;
-  step1: string[];
-  step2: string[];
-  step3: string[];
-  passAction: string;
-  failAction: string[];
-  formRef: string;
-}
-
-const SOP_BRANCHES: SopBranch[] = [
-  {
-    id: 'temp_rh',
-    code: '4.1',
-    domain: 'Vi sinh & Hóa',
-    title: 'Nhiệt độ & Độ ẩm',
-    step1: [
-      'Theo dõi hàng ngày (Sáng / Chiều).',
-      'Áp dụng: Khu vực thử nghiệm Vi sinh/Hóa, Phòng cân/HPLC & Kho bảo quản hóa chất/môi trường.',
-    ],
-    step2: [
-      'Ghi nhận nhiệt độ (°C) và độ ẩm (%RH) bằng nhiệt ẩm kế đã hiệu chuẩn tại từng khu vực.',
-    ],
-    step3: [
-      'Khu vực thử nghiệm: 18–27 °C; Độ ẩm ≤ 70%.',
-      'Kho hóa chất / MT chưa pha: ≤ 25 °C; Độ ẩm < 60%.',
-      'Phòng cân / Sắc ký (Hóa): 20–25 °C; Độ ẩm 35–60%.',
-    ],
-    passAction: 'Duy trì theo dõi hàng ngày và ghi nhận vào Sổ theo dõi kiểm soát môi trường.',
-    failAction: [
-      'RH > 70% (thử nghiệm): Tăng cường kiểm tra TPC & nấm mốc.',
-      'RH ≥ 60% (kho MT): Kiểm tra độ đông vón & hiệu năng môi trường sau pha.',
-      'Phòng cân/HPLC vượt ngưỡng: Tạm ngưng cân chuẩn, ổn định HVAC & nội kiểm lại.',
-    ],
-    formRef: 'Sổ theo dõi Nhiệt độ - Độ ẩm (BM-VS-001/0 · BM-HH-001/0)',
-  },
-  {
-    id: 'surface_micro',
-    code: '4.2',
-    domain: 'Vi sinh (HDVS 001)',
-    title: 'Vi sinh bề mặt',
-    step1: [
-      'Thực hiện sau khử trùng, lau chùi (HDVS 002).',
-      'TPC / Nấm men-mốc: 1 tuần/lần.',
-      'VSV gây bệnh / DNA: 1 tháng/lần (hoặc khi có yêu cầu).',
-    ],
-    step2: [
-      'Lấy mẫu 2–5 điểm/bàn, tủ:',
-      'Đĩa tiếp xúc (25 cm², ấn 10–15 giây).',
-      'Tăm bông (100 cm², 10 mL dịch).',
-      'Gạc vải 2x2 cm (200 cm², 25 mL canh thang).',
-    ],
-    step3: [
-      'Tủ an toàn sinh học (BSC): < 1 CFU/cm².',
-      'Xử lý / cân / cấy / ly trích: ≤ 5 CFU/cm².',
-      'Khu vực khác: ≤ 10 CFU/cm².',
-      'VSV gây bệnh / DNA: Không được có.',
-    ],
-    passAction: 'Lưu hồ sơ: Phiếu kiểm tra vi sinh bề mặt BHVS 001/1.',
-    failAction: [
-      'Thực hiện lại quá trình lau chùi, khử trùng (HDVS 002) để tìm nguyên nhân và kiểm tra lại.',
-    ],
-    formRef: 'Biểu mẫu: BHVS 001/1 - LBH: 08',
-  },
-  {
-    id: 'air_micro',
-    code: '4.3',
-    domain: 'Vi sinh (HDVS 001)',
-    title: 'Vi sinh không khí',
-    step1: [
-      'Thực hiện sau vận hành đèn UV (HDVS 002).',
-      'TPC / Nấm men-mốc: 1 tuần/lần.',
-      'VSV gây bệnh / DNA: 1 tháng/lần (hoặc khi có yêu cầu).',
-    ],
-    step2: [
-      'Lắng bụi: đặt đĩa mở nắp (PCA, YGC/DG18/DRBC) + mẫu trắng.',
-      'Hút bụi: máy hút không khí (CFU/m³).',
-      'DNA ngoại nhiễm: ống 0,5 mL BPW mở 30 phút.',
-    ],
-    step3: [
-      'Mẫu trắng (Blank): 0 | 0.',
-      'Tủ ATSH: < 1 CFU/30p | < 1 CFU/m³.',
-      'Xử lý / cấy / ly trích: ≤ 5 CFU/15p | ≤ 10 CFU/m³.',
-      'Khu vực khác: ≤ 15 CFU/15p | ≤ 30 CFU/m³ (Nấm ≤ 5).',
-    ],
-    passAction: 'Lưu hồ sơ: Phiếu kiểm tra vi sinh không khí BHVS 001/2.',
-    failAction: [
-      'Khử trùng lại bằng 1 trong 3 cách:',
-      '1. Chiếu UV 30 phút – 1 giờ.',
-      '2. Xông Formol 40% (40 mL) + KMnO4 (20 g)/m³ (15–20 phút).',
-      '3. Xịt phòng + lau sàn (HDVS 002) & kiểm tra lại.',
-    ],
-    formRef: 'Biểu mẫu: BHVS 001/2 - LBH: 08',
-  },
-  {
-    id: 'uv_efficacy',
-    code: '5',
-    domain: 'Vi sinh (HDVS 001)',
-    title: 'Hiệu năng đèn UV',
-    step1: [
-      'Định kỳ: 1 tháng/lần.',
-      'Chủng chuẩn Klebsiella aerogenes ATCC 13048 (0,5 mL chứa 200–250 CFU).',
-      '4 đĩa thạch PCA (~20 mL/đĩa).',
-    ],
-    step2: [
-      'Trải 0,5 mL dịch chủng lên 4 đĩa PCA, mở nắp.',
-      '02 đĩa đặt dưới đèn UV (B); 02 đĩa ở ánh sáng thường (A) trong 2 phút.',
-      'Đậy nắp, ủ ở 35 °C trong 24–48 giờ.',
-    ],
-    step3: [
-      'Đếm số khuẩn lạc trung bình trên 2 nhóm đĩa A và B.',
-      'Tỷ lệ diệt khuẩn (%) = [(A) - (B)] / A × 100%.',
-      'Tiêu chí đạt: Tỷ lệ giảm ≥ 80%.',
-    ],
-    passAction: 'Lưu hồ sơ: Phiếu kiểm soát hiệu năng đèn cực tím BHVS 001/3.',
-    failAction: [
-      'Tỷ lệ diệt khuẩn < 80%: Tiến hành thay thế bóng đèn UV mới và kiểm tra lại.',
-    ],
-    formRef: 'Biểu mẫu: BHVS 001/3 - LBH: 00',
-  },
-];
 
 export function SopFlowchartView({ onQuickLog }: SopFlowchartViewProps) {
   return (
@@ -141,11 +17,8 @@ export function SopFlowchartView({ onQuickLog }: SopFlowchartViewProps) {
             <BookOpen className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
               <h2 className="text-lg font-bold text-slate-900">
-                Lưu đồ Hướng dẫn Kiểm soát Điều kiện Tiện nghi (HDVS 001 &amp; GLP Hóa học)
+                Lưu đồ Hướng dẫn Kiểm soát điều kiện và tiện nghi
               </h2>
-              <p className="text-xs text-slate-500 mt-1">
-                Phòng: Vi sinh – SHPT &amp; Hóa học Phân tích · Mã TL: <span className="font-mono text-slate-800">HDVS 001 - LBH: 08</span> · Ngày ban hành: <span className="font-mono text-slate-800">18.03.2024</span>
-              </p>
             </div>
           </div>
         </div>
@@ -154,7 +27,7 @@ export function SopFlowchartView({ onQuickLog }: SopFlowchartViewProps) {
           <div>
             <h3 className="text-xs font-semibold text-slate-500 mb-1">MỤC ĐÍCH</h3>
             <p className="text-slate-700 leading-relaxed">
-              Kiểm soát các điều kiện môi trường PTN Vi sinh – SHPT (nhiệt độ, độ ẩm, vi sinh bề mặt, không khí, hiệu năng đèn UV) và PTN Hóa học (tủ hút khí độc, chênh áp, ánh sáng, nước siêu sạch, nhiệt ẩm phòng cân/sắc ký) nhằm giám sát và đảm bảo độ tin cậy trong phân tích theo ISO/IEC 17025:2017 &amp; GLP.
+              Kiểm soát các điều kiện môi trường Lab Sinh (nhiệt độ, độ ẩm, vi sinh bề mặt, không khí, hiệu năng đèn UV, nước cất) và Lab Hóa (nhiệt độ, độ ẩm) nhằm giám sát và đảm bảo độ tin cậy trong phân tích theo yêu cầu ISO/IEC 17025.
             </p>
           </div>
           <div>
@@ -177,7 +50,7 @@ export function SopFlowchartView({ onQuickLog }: SopFlowchartViewProps) {
               <div className="pb-3 border-b border-slate-100 flex items-start justify-between gap-2">
                 <div>
                   <div className="text-xs font-mono text-teal-700 font-semibold">
-                    Mục {branch.code} · {branch.domain}
+                    {branch.domain}
                   </div>
                   <h3 className="text-base font-bold text-slate-900 mt-0.5">{branch.title}</h3>
                 </div>
@@ -213,11 +86,11 @@ export function SopFlowchartView({ onQuickLog }: SopFlowchartViewProps) {
 
                 <div className="grid grid-cols-1 gap-2 pt-1">
                   <div className="p-2.5 bg-emerald-50/70 border border-emerald-200 rounded">
-                    <div className="font-semibold text-emerald-900">● KHI ĐẠT</div>
+                    <div className="font-semibold text-emerald-900">ĐẠT</div>
                     <p className="text-emerald-800 mt-0.5">{branch.passAction}</p>
                   </div>
                   <div className="p-2.5 bg-rose-50/70 border border-rose-200 rounded">
-                    <div className="font-semibold text-rose-900">✖ KHI KHÔNG ĐẠT (KHẮC PHỤC)</div>
+                    <div className="font-semibold text-rose-900">KHÔNG ĐẠT (KHẮC PHỤC)</div>
                     <ul className="space-y-0.5 text-rose-800 mt-0.5">
                       {branch.failAction.map((f, i) => (
                         <li key={i}>{f}</li>

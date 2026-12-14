@@ -39,9 +39,26 @@ import {
   ADMIN_BOOTSTRAP_EMAIL,
   buildFirestoreSyncPlan,
   chunkArray,
+  DELETED_DEFAULTS_DOC_ID,
   ExistingCloudRegistry,
   isFirestoreQuotaError,
+  summarizeSyncPlan,
 } from './firestoreSyncPayloads';
+import {
+  addDeletedDefaultId,
+  appendCloudBackupHistory,
+  computeDatasetFingerprint,
+  computeDeletedDefaultIdsFromDataset,
+  DEFAULT_CLOUD_AUTO_BACKUP_CONFIG,
+  EMPTY_DELETED_DEFAULT_IDS,
+  filterOutDeletedDefaults,
+  hasAnyDeletedDefaultIds,
+  mergeDeletedDefaultIds,
+  parseCloudAutoBackupConfig,
+  parseCloudBackupHistory,
+  removeDeletedDefaultId,
+  sanitizeDeletedDefaultIds,
+} from './dataPersistence';
 import { LAB_AREAS } from './isoRules';
 import { DEFAULT_EQUIPMENT_CATALOG, DEFAULT_PERSONNEL_CATALOG, ISO_STANDARDS_CATALOG } from './catalogData';
 import { SEED_CAPA_TICKETS, SEED_MONITORING_LOGS, SEED_SAVED_REPORTS } from './seedData';
@@ -844,6 +861,263 @@ test('Sheets export/import preserves split Nhiệt độ / Độ ẩm flags and 
   );
   assert.equal(stdOps.length, 3);
 });
+
+test('buildFirestoreSyncPlan overwrite mode syncs full dataset, treats saved_reports as create/delete-only, and orders CAPA deletes before log deletes', () => {
+  const existingReport = SEED_SAVED_REPORTS[0];
+  const newReport = {
+    ...SEED_SAVED_REPORTS[0],
+    id: 'RPT-NEW-999',
+    title: 'Báo cáo tháng mới',
+  };
+
+  const registry: ExistingCloudRegistry = {
+    catalog: new Map([
+      [LAB_AREAS[0].id, { ownerId: 'uid-user', itemType: 'area' }],
+      ['area-stale-owned', { ownerId: 'uid-user', itemType: 'area' }],
+      ['area-stale-other-owner', { ownerId: 'uid-someone-else', itemType: 'area' }],
+      ['sheets-primary-link', { ownerId: 'uid-user', itemType: 'sheets_link' }],
+    ]),
+    logs: new Map([
+      [SEED_MONITORING_LOGS[0].id, { ownerId: 'uid-user' }],
+      ['LOG-STALE-1', { ownerId: 'uid-user' }],
+    ]),
+    capas: new Map([
+      ['CAPA-STALE-1', { ownerId: 'uid-user', logId: 'LOG-STALE-1', status: 'open' }],
+    ]),
+    accessPolicies: new Map([
+      ['acc-stale-1', { ownerId: 'uid-user' }],
+    ]),
+    reports: new Map([
+      [existingReport.id, { ownerId: 'uid-user' }],
+      ['RPT-STALE-1', { ownerId: 'uid-user' }],
+    ]),
+  };
+
+  const plan = buildFirestoreSyncPlan({
+    uid: 'uid-user',
+    userEmail: 'analyst@fec-lab.vn',
+    registry,
+    areas: [LAB_AREAS[0]],
+    publishRecords: DEFAULT_PUBLISH_RECORDS.slice(0, 1),
+    rolePermissionsMatrix: DEFAULT_ROLE_PERMISSIONS_MATRIX,
+    sheetsConfig: null,
+    reports: [existingReport, newReport],
+    logs: [SEED_MONITORING_LOGS[0]],
+    capas: [],
+    accessPolicies: DEFAULT_ACCESS_POLICIES.slice(0, 1),
+    overwrite: true,
+  });
+
+  // saved_reports: existingReport MUST NOT be updated (allow update: if false); newReport MUST be created with omitUpdatedAt: true
+  const reportOps = plan.phase1Ops.filter((o) => o.collection === 'saved_reports');
+  assert.equal(reportOps.length, 1);
+  assert.equal(reportOps[0].id, 'RPT-NEW-999');
+  assert.equal(reportOps[0].mode, 'create');
+  assert.equal(reportOps[0].omitUpdatedAt, true);
+  assert.equal(reportOps[0].fallbackUpdateData, undefined);
+
+  // role_matrix and publish_record included in phase1Ops
+  assert.ok(plan.phase1Ops.some((o) => o.id === 'role-matrix-primary' && o.data.itemType === 'role_matrix'));
+  assert.ok(plan.phase1Ops.some((o) => o.data.itemType === 'publish_record'));
+
+  // Delete order: capa_tickets MUST appear before monitoring_logs
+  const capaDeleteIdx = plan.deleteOps.findIndex(
+    (d) => d.collection === 'capa_tickets' && d.id === 'CAPA-STALE-1'
+  );
+  const logDeleteIdx = plan.deleteOps.findIndex(
+    (d) => d.collection === 'monitoring_logs' && d.id === 'LOG-STALE-1'
+  );
+  assert.ok(capaDeleteIdx >= 0);
+  assert.ok(logDeleteIdx > capaDeleteIdx);
+
+  // Stale owned docs deleted (report, area, sheets_link, access_policy), but NOT another user's doc when non-admin
+  assert.ok(plan.deleteOps.some((d) => d.collection === 'saved_reports' && d.id === 'RPT-STALE-1'));
+  assert.ok(plan.deleteOps.some((d) => d.collection === 'catalog_items' && d.id === 'area-stale-owned'));
+  assert.ok(plan.deleteOps.some((d) => d.collection === 'catalog_items' && d.id === 'sheets-primary-link'));
+  assert.ok(plan.deleteOps.some((d) => d.collection === 'access_policies' && d.id === 'acc-stale-1'));
+  assert.equal(
+    plan.deleteOps.some((d) => d.id === 'area-stale-other-owner'),
+    false
+  );
+
+  // Summary totals match
+  const summary = summarizeSyncPlan(plan);
+  assert.equal(summary.deletes, plan.deleteOps.length);
+  assert.equal(
+    summary.totalOperations,
+    summary.creates + summary.updates + summary.deletes
+  );
+});
+
+test('Cloud auto-backup config and history helpers parse safely and enforce limits', () => {
+  assert.deepEqual(parseCloudAutoBackupConfig(null), DEFAULT_CLOUD_AUTO_BACKUP_CONFIG);
+  assert.deepEqual(parseCloudAutoBackupConfig('{bad json'), DEFAULT_CLOUD_AUTO_BACKUP_CONFIG);
+
+  const parsed = parseCloudAutoBackupConfig(
+    JSON.stringify({ enabled: false, overwriteOnSync: true, debounceSeconds: 30 })
+  );
+  assert.deepEqual(parsed, { enabled: false, overwriteOnSync: true, debounceSeconds: 30 });
+
+  // Invalid debounce falls back to default
+  const fallbackDebounce = parseCloudAutoBackupConfig(
+    JSON.stringify({ enabled: true, overwriteOnSync: false, debounceSeconds: 999 })
+  );
+  assert.equal(fallbackDebounce.debounceSeconds, DEFAULT_CLOUD_AUTO_BACKUP_CONFIG.debounceSeconds);
+  assert.equal(fallbackDebounce.overwriteOnSync, false);
+
+  let history = parseCloudBackupHistory(null);
+  for (let i = 0; i < 10; i++) {
+    history = appendCloudBackupHistory(
+      history,
+      {
+        id: `CB-${i}`,
+        executedAtIso: new Date(2026, 0, 1, 0, 0, i).toISOString(),
+        trigger: 'auto',
+        mode: 'overwrite',
+        status: 'success',
+        creates: 1,
+        updates: 2,
+        deletes: 0,
+        summary: `Lần ${i}`,
+      },
+      6
+    );
+  }
+  assert.equal(history.length, 6);
+  assert.equal(history[0].id, 'CB-9');
+  assert.equal(parseCloudBackupHistory(JSON.stringify(history)).length, 6);
+});
+
+test('Deleted default tombstone helpers filter deleted defaults, compute diffs, and affect dataset fingerprint', () => {
+  const firstAreaId = LAB_AREAS[0].id;
+  const firstStdId = ISO_STANDARDS_CATALOG[0].id;
+
+  assert.equal(hasAnyDeletedDefaultIds(EMPTY_DELETED_DEFAULT_IDS), false);
+
+  let deleted = addDeletedDefaultId(EMPTY_DELETED_DEFAULT_IDS, 'areas', firstAreaId);
+  deleted = addDeletedDefaultId(deleted, 'areas', firstAreaId); // idempotent
+  deleted = addDeletedDefaultId(deleted, 'standards', firstStdId);
+  assert.equal(hasAnyDeletedDefaultIds(deleted), true);
+  assert.deepEqual(deleted.areas, [firstAreaId]);
+  assert.deepEqual(deleted.standards, [firstStdId]);
+
+  const remainingAreas = filterOutDeletedDefaults(LAB_AREAS, deleted.areas);
+  assert.equal(remainingAreas.some((a) => a.id === firstAreaId), false);
+  assert.equal(remainingAreas.length, LAB_AREAS.length - 1);
+
+  const computed = computeDeletedDefaultIdsFromDataset(
+    {
+      areas: remainingAreas,
+      equipment: [],
+      personnel: DEFAULT_PERSONNEL_CATALOG,
+      standards: ISO_STANDARDS_CATALOG.filter((s) => s.id !== firstStdId),
+      publishRecords: DEFAULT_PUBLISH_RECORDS,
+      accessPolicies: DEFAULT_ACCESS_POLICIES,
+    },
+    {
+      areas: LAB_AREAS,
+      equipment: DEFAULT_EQUIPMENT_CATALOG,
+      personnel: DEFAULT_PERSONNEL_CATALOG,
+      standards: ISO_STANDARDS_CATALOG,
+      publishRecords: DEFAULT_PUBLISH_RECORDS,
+      accessPolicies: DEFAULT_ACCESS_POLICIES,
+    }
+  );
+  assert.deepEqual(computed.areas, [firstAreaId]);
+  assert.equal(computed.equipment.length, DEFAULT_EQUIPMENT_CATALOG.length);
+  assert.deepEqual(computed.standards, [firstStdId]);
+
+  const unmarked = removeDeletedDefaultId(deleted, 'areas', firstAreaId);
+  assert.deepEqual(unmarked.areas, []);
+  assert.deepEqual(
+    mergeDeletedDefaultIds(unmarked, sanitizeDeletedDefaultIds({ areas: [firstAreaId, '  '] })).areas,
+    [firstAreaId]
+  );
+
+  const baseDataset = {
+    logs: [],
+    capas: [],
+    reports: [],
+    areas: remainingAreas,
+    equipment: DEFAULT_EQUIPMENT_CATALOG,
+    personnel: DEFAULT_PERSONNEL_CATALOG,
+    standards: ISO_STANDARDS_CATALOG,
+    accessPolicies: DEFAULT_ACCESS_POLICIES,
+    publishRecords: DEFAULT_PUBLISH_RECORDS,
+    sheetsConfig: null,
+  };
+  const fpWithout = computeDatasetFingerprint({ ...baseDataset, deletedDefaultIds: EMPTY_DELETED_DEFAULT_IDS });
+  const fpWith = computeDatasetFingerprint({ ...baseDataset, deletedDefaultIds: deleted });
+  assert.notEqual(fpWithout, fpWith);
+});
+
+test('buildFirestoreSyncPlan persists deletedDefaultIds tombstone doc and never deletes it during overwrite cleanup', () => {
+  const deleted = addDeletedDefaultId(EMPTY_DELETED_DEFAULT_IDS, 'areas', LAB_AREAS[0].id);
+
+  // Case 1: Tombstone does not yet exist on Cloud -> created in phase1Ops with valid catalog_items schema
+  const createPlan = buildFirestoreSyncPlan({
+    uid: 'uid-user',
+    userEmail: 'analyst@fec-lab.vn',
+    registry: {
+      catalog: new Map([[LAB_AREAS[0].id, { ownerId: 'uid-user', itemType: 'area' }]]),
+      logs: new Map(),
+      capas: new Map(),
+      accessPolicies: new Map(),
+      reports: new Map(),
+    },
+    areas: LAB_AREAS.slice(1),
+    deletedDefaultIds: deleted,
+    overwrite: true,
+  });
+
+  const tombstoneCreateOp = createPlan.phase1Ops.find((o) => o.id === DELETED_DEFAULTS_DOC_ID);
+  assert.ok(tombstoneCreateOp);
+  assert.equal(tombstoneCreateOp.collection, 'catalog_items');
+  assert.equal(tombstoneCreateOp.mode, 'create');
+  assert.equal(tombstoneCreateOp.data.itemType, 'role_matrix');
+  assert.equal(tombstoneCreateOp.data.code, 'DELETED-DEFAULTS');
+  assert.deepEqual(
+    (tombstoneCreateOp.data.payload as Record<string, unknown>).areas,
+    [LAB_AREAS[0].id]
+  );
+  // Old deleted area IS removed in overwrite mode
+  assert.ok(createPlan.deleteOps.some((d) => d.collection === 'catalog_items' && d.id === LAB_AREAS[0].id));
+  // Tombstone doc is NEVER deleted in overwrite mode
+  assert.equal(
+    createPlan.deleteOps.some((d) => d.id === DELETED_DEFAULTS_DOC_ID),
+    false
+  );
+
+  // Case 2: Tombstone already exists on Cloud -> updated in phase1Ops and still protected from deleteOps
+  const updatePlan = buildFirestoreSyncPlan({
+    uid: 'uid-user',
+    userEmail: 'analyst@fec-lab.vn',
+    registry: {
+      catalog: new Map([
+        [DELETED_DEFAULTS_DOC_ID, { ownerId: 'uid-user', itemType: 'role_matrix' }],
+        ['stale-custom-area', { ownerId: 'uid-user', itemType: 'area' }],
+      ]),
+      logs: new Map(),
+      capas: new Map(),
+      accessPolicies: new Map(),
+      reports: new Map(),
+    },
+    areas: [],
+    deletedDefaultIds: deleted,
+    overwrite: true,
+  });
+
+  const tombstoneUpdateOp = updatePlan.phase1Ops.find((o) => o.id === DELETED_DEFAULTS_DOC_ID);
+  assert.ok(tombstoneUpdateOp);
+  assert.equal(tombstoneUpdateOp.mode, 'update');
+  assert.equal(
+    updatePlan.deleteOps.some((d) => d.id === DELETED_DEFAULTS_DOC_ID),
+    false
+  );
+  assert.ok(updatePlan.deleteOps.some((d) => d.id === 'stale-custom-area'));
+});
+
+
 
 
 

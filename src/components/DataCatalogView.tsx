@@ -10,10 +10,12 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AcceptanceCriteriaGroupId,
   ACTIVE_PERSONNEL_ROLES,
   ACTIVE_PERSONNEL_SCOPES,
   EQUIPMENT_KIND_LABELS,
   evaluateCalibrationStatus,
+  filterAreasByLabo,
   findAreaCodeConflict,
   findDuplicateAreaCodes,
   findDuplicateEquipmentCodes,
@@ -24,26 +26,39 @@ import {
   normalizeAreaCodeKey,
   formatPersonnelResponsibilities,
   formatPersonnelScopeLabel,
+  formatStandardAreaSummary,
+  formatStandardCategories,
+  formatStandardParameters,
+  formatStandardZoneScope,
   generateAreasCsv,
   generateEquipmentCsv,
   generatePersonnelCsv,
   generateStandardsCsv,
+  getDefaultAcceptanceGroupForCategory,
+  getDefaultLaboForLabScope,
+  getLabScopeForLabo,
+  hasAcceptanceCriterion,
   inferLaboFromAreaCode,
   ISO_STANDARDS_CATALOG,
   normalizePersonnelRole,
   parsePersonnelResponsibilities,
+  parseStandardParameters,
   PERSONNEL_RESPONSIBILITY_OPTIONS,
   PERSONNEL_ROLE_LABELS,
   PersonnelResponsibility,
   personnelScopeMatchesLabFilter,
+  PRESET_ACCEPTANCE_CRITERIA_GROUPS,
   PRESET_AREA_CODES,
   PRESET_AREA_NAMES,
   PRESET_PERSONNEL_CODES,
   PRESET_STANDARD_LAB_SCOPES,
   PRESET_STANDARD_LABOS,
   PRESET_STANDARD_PARAMETERS,
+  resolveAreaLaboCode,
   resolvePersonnelLabScopes,
+  sortAreasByCodeAsc,
   sortPersonnelByCodeAsc,
+  toggleAcceptanceCriterion,
   validateAreaDraft,
   validateEquipmentDraft,
   validatePersonnelDraft,
@@ -53,27 +68,27 @@ import {
   ACTIVE_MONITORING_CATEGORIES,
   CATEGORY_LABELS,
   formatAirLimitsShort,
-  formatMassLimitsShort,
-  formatOvenTempLimitsShort,
   formatSurfaceLimitsShort,
   formatTempRhLimitsShort,
   formatUvLimitsShort,
   getDefaultAirLimits,
-  getDefaultMassLimits,
-  getDefaultOvenTempLimits,
   getDefaultSurfaceLimits,
   getDefaultTempRhLimits,
   getDefaultUvLimits,
   LAB_TYPE_LABELS,
 } from '../domain/isoRules';
+import {
+  applyAllExceedanceSuggestions,
+  getSopExceedanceSuggestionsForCategories,
+  hasExceedanceSuggestion,
+  toggleExceedanceSuggestion,
+} from '../domain/sopData';
 import { stripVietnameseDiacritics } from '../domain/vietnameseTelex';
 import {
   AirZoneType,
   CatalogStandardItem,
   ChemPressureZone,
   CustomAirLimits,
-  CustomMassLimits,
-  CustomOvenTempLimits,
   CustomSurfaceLimits,
   CustomTempRhLimits,
   CustomUvLimits,
@@ -83,9 +98,7 @@ import {
   LaboCode,
   LabPersonnelItem,
   LabType,
-  MassZoneType,
   MonitoringCategory,
-  OvenTempZoneType,
   PersonnelRole,
   SurfaceZoneType,
   TempRhZoneType,
@@ -174,29 +187,24 @@ export function DataCatalogView({
   const [areaCategories, setAreaCategories] = useState<MonitoringCategory[]>(['temp_rh']);
   const [areaMonitorTemp, setAreaMonitorTemp] = useState<boolean>(true);
   const [areaMonitorRh, setAreaMonitorRh] = useState<boolean>(true);
-  const [areaMonitorMass, setAreaMonitorMass] = useState<boolean>(false);
-  const [areaMonitorOvenTemp, setAreaMonitorOvenTemp] = useState<boolean>(false);
   const [areaTempZone, setAreaTempZone] = useState<TempRhZoneType>('micro_testing');
+  const [tempMinInput, setTempMinInput] = useState<string>('18');
+  const [tempMaxInput, setTempMaxInput] = useState<string>('27');
+  const [rhMinInput, setRhMinInput] = useState<string>('');
+  const [rhMaxInput, setRhMaxInput] = useState<string>('70');
+  const [rhMaxStrict, setRhMaxStrict] = useState<boolean>(false);
   const [areaSurfaceZone, setAreaSurfaceZone] = useState<SurfaceZoneType>('processing');
   const [areaAirZone, setAreaAirZone] = useState<AirZoneType>('processing');
   const [areaUvZone, setAreaUvZone] = useState<UvZoneType>('uv_standard');
-  const [areaMassZone, setAreaMassZone] = useState<MassZoneType>('technical_balance');
-  const [areaOvenTempZone, setAreaOvenTempZone] = useState<OvenTempZoneType>('incubator_37');
   const [areaPressureZone, setAreaPressureZone] = useState<ChemPressureZone>('negative_chem_lab');
-  const [editingTempLimits, setEditingTempLimits] = useState<boolean>(false);
-  const [customTempLimits, setCustomTempLimits] = useState<CustomTempRhLimits | null>(null);
   const [editingSurfaceLimits, setEditingSurfaceLimits] = useState<boolean>(false);
   const [customSurfaceLimits, setCustomSurfaceLimits] = useState<CustomSurfaceLimits | null>(null);
   const [editingAirLimits, setEditingAirLimits] = useState<boolean>(false);
   const [customAirLimits, setCustomAirLimits] = useState<CustomAirLimits | null>(null);
   const [editingUvLimits, setEditingUvLimits] = useState<boolean>(false);
   const [customUvLimits, setCustomUvLimits] = useState<CustomUvLimits | null>(null);
-  const [editingMassLimits, setEditingMassLimits] = useState<boolean>(false);
-  const [customMassLimits, setCustomMassLimits] = useState<CustomMassLimits | null>(null);
-  const [editingOvenTempLimits, setEditingOvenTempLimits] = useState<boolean>(false);
-  const [customOvenTempLimits, setCustomOvenTempLimits] = useState<CustomOvenTempLimits | null>(null);
   const [activeThresholdTab, setActiveThresholdTab] = useState<
-    'temp_rh' | 'surface' | 'air' | 'uv' | 'mass' | 'oven'
+    'temp_rh' | 'surface' | 'air' | 'uv'
   >('temp_rh');
 
   // Equipment form state
@@ -227,10 +235,15 @@ export function DataCatalogView({
   const [stdSopRef, setStdSopRef] = useState<string>('');
   const [stdLabo, setStdLabo] = useState<LaboCode>('VSCĐ');
   const [stdLabType, setStdLabType] = useState<LabType>('micro');
-  const [stdCategory, setStdCategory] = useState<MonitoringCategory>('temp_rh');
-  const [stdParamName, setStdParamName] = useState<string>('');
+  const [stdCategories, setStdCategories] = useState<MonitoringCategory[]>(['temp_rh']);
+  const [stdSelectedParams, setStdSelectedParams] = useState<string[]>([]);
+  const [stdCustomParam, setStdCustomParam] = useState<string>('');
   const [stdZoneScope, setStdZoneScope] = useState<string>('Sinh học');
+  const [stdLegacyZoneScope, setStdLegacyZoneScope] = useState<string>('');
+  const [stdAreaIds, setStdAreaIds] = useState<string[]>([]);
   const [stdAcceptance, setStdAcceptance] = useState<string>('');
+  const [stdAcceptanceGroup, setStdAcceptanceGroup] =
+    useState<AcceptanceCriteriaGroupId>('temp_rh');
   const [stdFrequency, setStdFrequency] = useState<string>('');
   const [stdAction, setStdAction] = useState<string>('');
 
@@ -253,8 +266,54 @@ export function DataCatalogView({
   const q = searchTerm.trim().toLocaleLowerCase('vi-VN');
   const qAscii = stripVietnameseDiacritics(q);
 
+  const sortedAreas = useMemo(() => sortAreasByCodeAsc(areas), [areas]);
+
+  const filteredStdAreas = useMemo(
+    () => filterAreasByLabo(sortedAreas, stdLabo),
+    [sortedAreas, stdLabo]
+  );
+
+  const sopActionSuggestions = useMemo(
+    () => getSopExceedanceSuggestionsForCategories(stdCategories),
+    [stdCategories]
+  );
+
+  const parsedTempRhLimits = useMemo<CustomTempRhLimits | null>(() => {
+    const parseOpt = (raw: string): number | null | typeof Number.NaN => {
+      const trimmed = raw.trim().replace(',', '.');
+      if (!trimmed) return null;
+      const n = Number(trimmed);
+      return Number.isFinite(n) ? n : Number.NaN;
+    };
+    const parseReq = (raw: string): number => {
+      const trimmed = raw.trim().replace(',', '.');
+      if (!trimmed) return Number.NaN;
+      const n = Number(trimmed);
+      return Number.isFinite(n) ? n : Number.NaN;
+    };
+    const minTempC = parseOpt(tempMinInput);
+    const maxTempC = parseReq(tempMaxInput);
+    const minRhPct = parseOpt(rhMinInput);
+    const maxRhPct = parseReq(rhMaxInput);
+    if (
+      Number.isNaN(maxTempC) ||
+      Number.isNaN(maxRhPct) ||
+      (minTempC !== null && Number.isNaN(minTempC)) ||
+      (minRhPct !== null && Number.isNaN(minRhPct))
+    ) {
+      return null;
+    }
+    return {
+      minTempC,
+      maxTempC,
+      minRhPct,
+      maxRhPct,
+      maxRhStrict: rhMaxStrict,
+    };
+  }, [tempMinInput, tempMaxInput, rhMinInput, rhMaxInput, rhMaxStrict]);
+
   const filteredAreas = useMemo(() => {
-    return areas.filter((a) => {
+    const matched = sortedAreas.filter((a) => {
       if (labFilter !== 'all' && a.labType !== labFilter) return false;
       if (!q) return true;
       const codeLower = a.code.toLocaleLowerCase('vi-VN');
@@ -268,7 +327,8 @@ export function DataCatalogView({
       }
       return false;
     });
-  }, [areas, labFilter, q, qAscii]);
+    return sortAreasByCodeAsc(matched);
+  }, [sortedAreas, labFilter, q, qAscii]);
 
   const filteredEquipment = useMemo(() => {
     return equipment.filter((e) => {
@@ -290,7 +350,10 @@ export function DataCatalogView({
         s.formCode,
         s.parameterName,
         s.sopRef,
+        s.laboCode || '',
         s.zoneScope,
+        ...formatStandardAreaSummary(s, areas),
+        ...formatStandardCategories(s),
         s.acceptanceCriteria,
         s.exceedanceAction,
       ];
@@ -299,7 +362,7 @@ export function DataCatalogView({
         return lower.includes(q) || stripVietnameseDiacritics(lower).includes(qAscii);
       });
     });
-  }, [standards, labFilter, q, qAscii]);
+  }, [standards, areas, labFilter, q, qAscii]);
 
   const filteredPersonnel = useMemo(() => {
     const matched = personnel.filter((p) => {
@@ -394,27 +457,23 @@ export function DataCatalogView({
     setAreaCategories(['temp_rh']);
     setAreaMonitorTemp(true);
     setAreaMonitorRh(true);
-    setAreaMonitorMass(false);
-    setAreaMonitorOvenTemp(false);
+    const defaultTempRh = getDefaultTempRhLimits('micro_testing');
     setAreaTempZone('micro_testing');
+    setTempMinInput(defaultTempRh.minTempC === null || defaultTempRh.minTempC === undefined ? '' : String(defaultTempRh.minTempC));
+    setTempMaxInput(String(defaultTempRh.maxTempC));
+    setRhMinInput(defaultTempRh.minRhPct === null || defaultTempRh.minRhPct === undefined ? '' : String(defaultTempRh.minRhPct));
+    setRhMaxInput(String(defaultTempRh.maxRhPct));
+    setRhMaxStrict(Boolean(defaultTempRh.maxRhStrict));
     setAreaSurfaceZone('processing');
     setAreaAirZone('processing');
     setAreaUvZone('uv_standard');
-    setAreaMassZone('technical_balance');
-    setAreaOvenTempZone('incubator_37');
     setAreaPressureZone('negative_chem_lab');
-    setEditingTempLimits(false);
-    setCustomTempLimits(null);
     setEditingSurfaceLimits(false);
     setCustomSurfaceLimits(null);
     setEditingAirLimits(false);
     setCustomAirLimits(null);
     setEditingUvLimits(false);
     setCustomUvLimits(null);
-    setEditingMassLimits(false);
-    setCustomMassLimits(null);
-    setEditingOvenTempLimits(false);
-    setCustomOvenTempLimits(null);
     setActiveThresholdTab('temp_rh');
 
     setEditingEqId(undefined);
@@ -440,10 +499,14 @@ export function DataCatalogView({
     setStdSopRef('');
     setStdLabo('VSCĐ');
     setStdLabType('micro');
-    setStdCategory('temp_rh');
-    setStdParamName('');
+    setStdCategories(['temp_rh']);
+    setStdSelectedParams([]);
+    setStdCustomParam('');
     setStdZoneScope('Sinh học');
+    setStdLegacyZoneScope('');
+    setStdAreaIds([]);
     setStdAcceptance('');
+    setStdAcceptanceGroup('temp_rh');
     setStdFrequency('');
     setStdAction('');
   };
@@ -468,27 +531,35 @@ export function DataCatalogView({
     const hasTempRh = nextCats.includes('temp_rh');
     setAreaMonitorTemp(hasTempRh && area.monitorTemperature !== false);
     setAreaMonitorRh(hasTempRh && area.monitorHumidity !== false);
-    setAreaMonitorMass(Boolean(area.monitorMass));
-    setAreaMonitorOvenTemp(Boolean(area.monitorOvenTemp));
-    setAreaTempZone(area.tempRhZone || (area.labType === 'micro' ? 'micro_testing' : 'chem_testing'));
+    const resolvedTempZone: TempRhZoneType =
+      area.tempRhZone || (area.labType === 'micro' ? 'micro_testing' : 'chem_testing');
+    setAreaTempZone(resolvedTempZone);
+    const resolvedTempLimits = area.customTempRh
+      ? { ...area.customTempRh }
+      : getDefaultTempRhLimits(resolvedTempZone);
+    setTempMinInput(
+      resolvedTempLimits.minTempC === null || resolvedTempLimits.minTempC === undefined
+        ? ''
+        : String(resolvedTempLimits.minTempC)
+    );
+    setTempMaxInput(String(resolvedTempLimits.maxTempC));
+    setRhMinInput(
+      resolvedTempLimits.minRhPct === null || resolvedTempLimits.minRhPct === undefined
+        ? ''
+        : String(resolvedTempLimits.minRhPct)
+    );
+    setRhMaxInput(String(resolvedTempLimits.maxRhPct));
+    setRhMaxStrict(Boolean(resolvedTempLimits.maxRhStrict));
     setAreaSurfaceZone(area.surfaceZone || 'processing');
     setAreaAirZone(area.airZone || 'processing');
     setAreaUvZone(area.uvZone || 'uv_standard');
-    setAreaMassZone(area.massZone || 'technical_balance');
-    setAreaOvenTempZone(area.ovenTempZone || 'incubator_37');
     setAreaPressureZone(area.chemPressureZone || 'negative_chem_lab');
-    setCustomTempLimits(area.customTempRh ? { ...area.customTempRh } : null);
-    setEditingTempLimits(Boolean(area.customTempRh));
     setCustomSurfaceLimits(area.customSurface ? { ...area.customSurface } : null);
     setEditingSurfaceLimits(Boolean(area.customSurface));
     setCustomAirLimits(area.customAir ? { ...area.customAir } : null);
     setEditingAirLimits(Boolean(area.customAir));
     setCustomUvLimits(area.customUv ? { ...area.customUv } : null);
     setEditingUvLimits(Boolean(area.customUv));
-    setCustomMassLimits(area.customMass ? { ...area.customMass } : null);
-    setEditingMassLimits(Boolean(area.customMass));
-    setCustomOvenTempLimits(area.customOvenTemp ? { ...area.customOvenTemp } : null);
-    setEditingOvenTempLimits(Boolean(area.customOvenTemp));
     if (hasTempRh && (area.monitorTemperature !== false || area.monitorHumidity !== false)) {
       setActiveThresholdTab('temp_rh');
     } else if (nextCats.includes('surface_micro')) {
@@ -497,10 +568,6 @@ export function DataCatalogView({
       setActiveThresholdTab('air');
     } else if (nextCats.includes('uv_efficacy')) {
       setActiveThresholdTab('uv');
-    } else if (area.monitorMass) {
-      setActiveThresholdTab('mass');
-    } else if (area.monitorOvenTemp) {
-      setActiveThresholdTab('oven');
     } else {
       setActiveThresholdTab('temp_rh');
     }
@@ -541,28 +608,100 @@ export function DataCatalogView({
     setEditingStdId(std.id);
     setStdFormCode(std.formCode);
     setStdSopRef(std.sopRef);
+    const savedAreaIds = Array.isArray(std.areaIds)
+      ? std.areaIds.filter((id) => areas.some((a) => a.id === id))
+      : [];
+    const firstSavedArea =
+      savedAreaIds.length > 0 ? areas.find((a) => a.id === savedAreaIds[0]) : undefined;
     const resolvedLabo: LaboCode =
-      std.laboCode || (std.labType === 'chem' ? 'HCCĐ' : 'VSCĐ');
+      std.laboCode ||
+      (firstSavedArea
+        ? resolveAreaLaboCode(firstSavedArea)
+        : std.labType === 'chem'
+        ? 'HCCĐ'
+        : 'VSCĐ');
+    const resolvedLabScope = getLabScopeForLabo(resolvedLabo);
     setStdLabo(resolvedLabo);
-    setStdLabType(std.labType);
-    setStdCategory(
-      ACTIVE_MONITORING_CATEGORIES.includes(std.category) ? std.category : 'temp_rh'
+    setStdLabType(resolvedLabScope === 'Hóa học' ? 'chem' : 'micro');
+    const resolvedCategories =
+      Array.isArray(std.categories) && std.categories.length > 0
+        ? std.categories.filter((c) => ACTIVE_MONITORING_CATEGORIES.includes(c))
+        : [];
+    const nextCategories: MonitoringCategory[] =
+      resolvedCategories.length > 0
+        ? resolvedCategories
+        : [ACTIVE_MONITORING_CATEGORIES.includes(std.category) ? std.category : 'temp_rh'];
+    setStdCategories(nextCategories);
+    const parsedParams = parseStandardParameters({
+      parameterName: std.parameterName,
+      parameters: std.parameters,
+    });
+    setStdSelectedParams(parsedParams.selected);
+    setStdCustomParam(parsedParams.customLabel);
+    setStdAreaIds(savedAreaIds);
+    setStdZoneScope(resolvedLabScope);
+    const trimmedScope = (std.zoneScope || '').trim();
+    setStdLegacyZoneScope(
+      savedAreaIds.length === 0 && !PRESET_STANDARD_LAB_SCOPES.includes(trimmedScope)
+        ? trimmedScope
+        : ''
     );
-    setStdParamName(std.parameterName);
-    setStdZoneScope(std.zoneScope);
     setStdAcceptance(std.acceptanceCriteria);
+    setStdAcceptanceGroup(getDefaultAcceptanceGroupForCategory(nextCategories[0]));
     setStdFrequency(std.frequency);
     setStdAction(std.exceedanceAction);
     setFormOpen(true);
   };
 
+  const toggleStdCategory = (cat: MonitoringCategory) => {
+    setStdCategories((prev) => {
+      const next = prev.includes(cat)
+        ? prev.filter((c) => c !== cat)
+        : ALL_CATEGORIES.filter((c) => c === cat || prev.includes(c));
+      if (!prev.includes(cat)) {
+        setStdAcceptanceGroup(getDefaultAcceptanceGroupForCategory(cat));
+      } else if (next.length > 0) {
+        setStdAcceptanceGroup(getDefaultAcceptanceGroupForCategory(next[0]));
+      }
+      return next;
+    });
+  };
+
+  const toggleStdParam = (param: string) => {
+    setStdSelectedParams((prev) =>
+      prev.includes(param)
+        ? prev.filter((p) => p !== param)
+        : PRESET_STANDARD_PARAMETERS.filter((p) => p === param || prev.includes(p))
+    );
+  };
+
+  const toggleStdArea = (areaId: string) => {
+    setStdAreaIds((prev) =>
+      prev.includes(areaId) ? prev.filter((id) => id !== areaId) : [...prev, areaId]
+    );
+  };
+
+  const handleStdLabScopeChange = (nextScope: string) => {
+    const normalizedScope = nextScope === 'Hóa học' ? 'Hóa học' : 'Sinh học';
+    setStdZoneScope(normalizedScope);
+    setStdLabType(normalizedScope === 'Hóa học' ? 'chem' : 'micro');
+    setStdLegacyZoneScope('');
+    if (getLabScopeForLabo(stdLabo) !== normalizedScope) {
+      const nextLabo = getDefaultLaboForLabScope(normalizedScope);
+      setStdLabo(nextLabo);
+      const allowedIds = new Set(filterAreasByLabo(sortedAreas, nextLabo).map((a) => a.id));
+      setStdAreaIds((prev) => prev.filter((id) => allowedIds.has(id)));
+    }
+  };
+
   const handleStdLaboChange = (nextLabo: LaboCode) => {
     setStdLabo(nextLabo);
-    const nextLabType: LabType = nextLabo === 'HCCĐ' || nextLabo === 'PTTP' ? 'chem' : 'micro';
-    setStdLabType(nextLabType);
-    if (!stdZoneScope || PRESET_STANDARD_LAB_SCOPES.includes(stdZoneScope)) {
-      setStdZoneScope(nextLabType === 'chem' ? 'Hóa học' : 'Sinh học');
-    }
+    const nextScope = getLabScopeForLabo(nextLabo);
+    setStdZoneScope(nextScope);
+    setStdLabType(nextScope === 'Hóa học' ? 'chem' : 'micro');
+    setStdLegacyZoneScope('');
+    const allowedIds = new Set(filterAreasByLabo(sortedAreas, nextLabo).map((a) => a.id));
+    setStdAreaIds((prev) => prev.filter((id) => allowedIds.has(id)));
   };
 
   const togglePerScope = (code: LaboCode) => {
@@ -590,14 +729,6 @@ export function DataCatalogView({
         else if (cat === 'uv_efficacy') setActiveThresholdTab('uv');
       }
       return exists ? prev.filter((c) => c !== cat) : [...prev, cat];
-    });
-  };
-
-  const toggleAreaMassFlag = () => {
-    setAreaMonitorMass((prev) => {
-      const next = !prev;
-      if (next) setActiveThresholdTab('mass');
-      return next;
     });
   };
 
@@ -636,6 +767,11 @@ export function DataCatalogView({
   const handleSaveArea = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    const usesTempRh = areaMonitorTemp || areaMonitorRh;
+    if (usesTempRh && !parsedTempRhLimits) {
+      setFormError('Vui lòng nhập giá trị số hợp lệ cho Ngưỡng Nhiệt độ & Độ ẩm.');
+      return;
+    }
     const result = validateAreaDraft(
       {
         id: editingAreaId,
@@ -646,21 +782,15 @@ export function DataCatalogView({
         categories: areaCategories,
         monitorTemperature: areaMonitorTemp,
         monitorHumidity: areaMonitorRh,
-        monitorMass: areaMonitorMass,
-        monitorOvenTemp: areaMonitorOvenTemp,
         tempRhZone: areaTempZone,
         surfaceZone: areaSurfaceZone,
         airZone: areaAirZone,
         uvZone: areaUvZone,
-        massZone: areaMassZone,
-        ovenTempZone: areaOvenTempZone,
         chemPressureZone: areaPressureZone,
-        ...(customTempLimits ? { customTempRh: customTempLimits } : {}),
+        ...(usesTempRh && parsedTempRhLimits ? { customTempRh: parsedTempRhLimits } : {}),
         ...(customSurfaceLimits ? { customSurface: customSurfaceLimits } : {}),
         ...(customAirLimits ? { customAir: customAirLimits } : {}),
         ...(customUvLimits ? { customUv: customUvLimits } : {}),
-        ...(customMassLimits ? { customMass: customMassLimits } : {}),
-        ...(customOvenTempLimits ? { customOvenTemp: customOvenTempLimits } : {}),
       },
       areas
     );
@@ -771,16 +901,24 @@ export function DataCatalogView({
     e.preventDefault();
     setFormError('');
     if (!onUpsertStandard) return;
+    const formattedParamName = formatStandardParameters(stdSelectedParams, stdCustomParam);
+    const formattedZoneScope =
+      stdAreaIds.length > 0
+        ? formatStandardZoneScope(stdZoneScope, stdAreaIds, sortedAreas)
+        : stdLegacyZoneScope || `${stdZoneScope} · ${stdLabo}`;
     const result = validateStandardDraft(
       {
         id: editingStdId,
         labType: stdLabType,
         laboCode: stdLabo,
-        category: stdCategory,
+        category: stdCategories[0] || 'temp_rh',
+        categories: stdCategories,
         formCode: stdFormCode,
         sopRef: stdSopRef,
-        parameterName: stdParamName,
-        zoneScope: stdZoneScope,
+        parameterName: formattedParamName,
+        parameters: stdSelectedParams,
+        zoneScope: formattedZoneScope,
+        areaIds: stdAreaIds,
         acceptanceCriteria: stdAcceptance,
         frequency: stdFrequency,
         exceedanceAction: stdAction,
@@ -851,7 +989,7 @@ export function DataCatalogView({
   const subTabs: { id: CatalogTab; label: string; count: number }[] = [
     { id: 'areas', label: 'Khu vực/Thiết bị', count: areas.length },
     { id: 'equipment', label: 'Thiết bị đo', count: equipment.length },
-    { id: 'standards', label: 'Ngưỡng chuẩn & Biểu mẫu', count: standards.length },
+    { id: 'standards', label: 'Ngưỡng tham chiếu', count: standards.length },
     { id: 'personnel', label: 'Nhân sự', count: personnel.length },
   ];
 
@@ -909,7 +1047,7 @@ export function DataCatalogView({
             <span className="text-xs font-mono text-slate-400">QUY CHUẨN</span>
           </div>
           <div className="mt-2 text-xs text-slate-500">
-            HDVS 001 (LBH: 08) &amp; ISO 17025 §6.3
+            QTCL &amp; HDCV
           </div>
         </div>
 
@@ -1161,9 +1299,6 @@ export function DataCatalogView({
                     setAreaLabType(nextLab);
                     const nextZone: TempRhZoneType = nextLab === 'micro' ? 'micro_testing' : 'chem_testing';
                     setAreaTempZone(nextZone);
-                    if (customTempLimits) {
-                      setCustomTempLimits(getDefaultTempRhLimits(nextZone));
-                    }
                   }}
                   className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
                 >
@@ -1212,15 +1347,6 @@ export function DataCatalogView({
                     {AREA_CATEGORY_CHECKBOX_LABELS[cat]}
                   </label>
                 ))}
-                <label className="inline-flex items-center gap-2 text-xs text-slate-800 bg-white border border-slate-200 px-3 py-1.5 rounded-md cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={areaMonitorMass}
-                    onChange={toggleAreaMassFlag}
-                    className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
-                  />
-                  Khối lượng
-                </label>
               </div>
             </div>
 
@@ -1232,7 +1358,7 @@ export function DataCatalogView({
               <div
                 role="tablist"
                 aria-label="Thiết lập ngưỡng kiểm soát"
-                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 p-1.5 bg-slate-100 border-b border-slate-200"
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5 p-1.5 bg-slate-100 border-b border-slate-200"
               >
                 {(
                   [
@@ -1265,18 +1391,6 @@ export function DataCatalogView({
                       enabled: areaCategories.includes('uv_efficacy'),
                       testId: 'threshold-tab-uv',
                     },
-                    {
-                      id: 'mass' as const,
-                      label: 'Ngưỡng khối lượng cân kỹ thuật',
-                      enabled: areaMonitorMass,
-                      testId: 'threshold-tab-mass',
-                    },
-                    {
-                      id: 'oven' as const,
-                      label: 'Ngưỡng nhiệt độ tủ ấm/tủ sấy',
-                      enabled: areaMonitorOvenTemp,
-                      testId: 'threshold-tab-oven',
-                    },
                   ]
                 ).map((tab) => {
                   const isActive = activeThresholdTab === tab.id;
@@ -1308,7 +1422,7 @@ export function DataCatalogView({
 
               <div role="tabpanel" className="p-3.5">
                 {activeThresholdTab === 'temp_rh' && (
-                  <div className="space-y-2.5 max-w-xl" data-testid="threshold-panel-temp-rh">
+                  <div className="space-y-3 max-w-2xl" data-testid="threshold-panel-temp-rh">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
                         <input
@@ -1335,168 +1449,144 @@ export function DataCatalogView({
                       </label>
                       <button
                         type="button"
-                        aria-expanded={editingTempLimits}
-                        aria-label="Chỉnh sửa ngưỡng Nhiệt độ & Độ ẩm"
                         onClick={() => {
-                          if (!editingTempLimits && !customTempLimits) {
-                            setCustomTempLimits(getDefaultTempRhLimits(areaTempZone));
-                          }
-                          if (!areaMonitorTemp && !areaMonitorRh) {
-                            setAreaMonitorTemp(true);
-                            setAreaMonitorRh(true);
-                            setAreaCategories((prev) =>
-                              prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
-                            );
-                          }
-                          setEditingTempLimits((prev) => !prev);
+                          const defaults = getDefaultTempRhLimits(areaTempZone);
+                          setTempMinInput(
+                            defaults.minTempC === null || defaults.minTempC === undefined
+                              ? ''
+                              : String(defaults.minTempC)
+                          );
+                          setTempMaxInput(String(defaults.maxTempC));
+                          setRhMinInput(
+                            defaults.minRhPct === null || defaults.minRhPct === undefined
+                              ? ''
+                              : String(defaults.minRhPct)
+                          );
+                          setRhMaxInput(String(defaults.maxRhPct));
+                          setRhMaxStrict(Boolean(defaults.maxRhStrict));
                         }}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-800"
                       >
-                        <Edit3 className="w-3 h-3" aria-hidden="true" />
-                        <span>{editingTempLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
+                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                        <span>Đặt lại mặc định</span>
                       </button>
                     </div>
-                    <div>
-                      <label htmlFor="cat-area-tempzone" className="sr-only">
-                        Ngưỡng Nhiệt độ &amp; Độ ẩm
-                      </label>
-                      <select
-                        id="cat-area-tempzone"
-                        value={areaTempZone}
-                        onChange={(e) => {
-                          const nextZone = e.target.value as TempRhZoneType;
-                          setAreaTempZone(nextZone);
-                          if (!areaMonitorTemp && !areaMonitorRh) {
-                            setAreaMonitorTemp(true);
-                            setAreaMonitorRh(true);
-                            setAreaCategories((prev) =>
-                              prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
-                            );
-                          }
-                          if (customTempLimits) {
-                            setCustomTempLimits(getDefaultTempRhLimits(nextZone));
-                          }
-                        }}
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
-                      >
-                        <option value="micro_testing">Vi sinh thử nghiệm (18–27 °C · ≤ 70% RH)</option>
-                        <option value="storage_media_chem">Kho môi trường/HC (≤ 25 °C · &lt; 60% RH)</option>
-                        <option value="chem_balance_instrument">Phòng Cân/HPLC (20–25 °C · 35–60% RH)</option>
-                        <option value="chem_testing">Phòng Hóa lý (18–27 °C · ≤ 70% RH)</option>
-                        <option value="chem_storage">Kho Hóa chất CRM (15–25 °C · &lt; 60% RH)</option>
-                      </select>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div>
+                        <label htmlFor="cat-temp-min" className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Nhiệt độ min (°C)
+                        </label>
+                        <input
+                          id="cat-temp-min"
+                          type="number"
+                          step="0.5"
+                          value={tempMinInput}
+                          onChange={(e) => {
+                            setTempMinInput(e.target.value);
+                            if (!areaMonitorTemp) {
+                              setAreaMonitorTemp(true);
+                              setAreaCategories((prev) =>
+                                prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                              );
+                            }
+                          }}
+                          placeholder="Không giới hạn"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="cat-temp-max" className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Nhiệt độ max (°C)
+                        </label>
+                        <input
+                          id="cat-temp-max"
+                          type="number"
+                          step="0.5"
+                          value={tempMaxInput}
+                          onChange={(e) => {
+                            setTempMaxInput(e.target.value);
+                            if (!areaMonitorTemp) {
+                              setAreaMonitorTemp(true);
+                              setAreaCategories((prev) =>
+                                prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                              );
+                            }
+                          }}
+                          placeholder="VD: 27"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="cat-rh-min" className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Độ ẩm min (%RH)
+                        </label>
+                        <input
+                          id="cat-rh-min"
+                          type="number"
+                          step="1"
+                          value={rhMinInput}
+                          onChange={(e) => {
+                            setRhMinInput(e.target.value);
+                            if (!areaMonitorRh) {
+                              setAreaMonitorRh(true);
+                              setAreaCategories((prev) =>
+                                prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                              );
+                            }
+                          }}
+                          placeholder="Không giới hạn"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="cat-rh-max" className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Độ ẩm max (%RH)
+                        </label>
+                        <input
+                          id="cat-rh-max"
+                          type="number"
+                          step="1"
+                          value={rhMaxInput}
+                          onChange={(e) => {
+                            setRhMaxInput(e.target.value);
+                            if (!areaMonitorRh) {
+                              setAreaMonitorRh(true);
+                              setAreaCategories((prev) =>
+                                prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                              );
+                            }
+                          }}
+                          placeholder="VD: 70"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                        />
+                      </div>
                     </div>
-                    {customTempLimits && !editingTempLimits && (
-                      <div className="text-[11px] font-mono text-teal-800">
-                        Tùy chỉnh: {formatTempRhLimitsShort(customTempLimits)}
-                      </div>
-                    )}
-                    {editingTempLimits && customTempLimits && (
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label htmlFor="cat-temp-min" className="block text-[11px] text-slate-600 mb-1">
-                              Nhiệt độ min (°C)
-                            </label>
-                            <input
-                              id="cat-temp-min"
-                              type="number"
-                              step="0.5"
-                              value={customTempLimits.minTempC ?? ''}
-                              onChange={(e) =>
-                                setCustomTempLimits({
-                                  ...customTempLimits,
-                                  minTempC: e.target.value === '' ? null : Number(e.target.value),
-                                })
-                              }
-                              placeholder="Không giới hạn"
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="cat-temp-max" className="block text-[11px] text-slate-600 mb-1">
-                              Nhiệt độ max (°C)
-                            </label>
-                            <input
-                              id="cat-temp-max"
-                              type="number"
-                              step="0.5"
-                              value={customTempLimits.maxTempC}
-                              onChange={(e) =>
-                                setCustomTempLimits({
-                                  ...customTempLimits,
-                                  maxTempC: Number(e.target.value),
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="cat-rh-min" className="block text-[11px] text-slate-600 mb-1">
-                              Độ ẩm min (%RH)
-                            </label>
-                            <input
-                              id="cat-rh-min"
-                              type="number"
-                              step="1"
-                              value={customTempLimits.minRhPct ?? ''}
-                              onChange={(e) =>
-                                setCustomTempLimits({
-                                  ...customTempLimits,
-                                  minRhPct: e.target.value === '' ? null : Number(e.target.value),
-                                })
-                              }
-                              placeholder="Không giới hạn"
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="cat-rh-max" className="block text-[11px] text-slate-600 mb-1">
-                              Độ ẩm max (%RH)
-                            </label>
-                            <input
-                              id="cat-rh-max"
-                              type="number"
-                              step="1"
-                              value={customTempLimits.maxRhPct}
-                              onChange={(e) =>
-                                setCustomTempLimits({
-                                  ...customTempLimits,
-                                  maxRhPct: Number(e.target.value),
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
-                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(customTempLimits.maxRhStrict)}
-                              onChange={(e) =>
-                                setCustomTempLimits({
-                                  ...customTempLimits,
-                                  maxRhStrict: e.target.checked,
-                                })
-                              }
-                              className="w-3 h-3 rounded border-slate-300 text-teal-700"
-                            />
-                            <span>Nghiêm ngặt (&lt; RH max)</span>
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCustomTempLimits(null);
-                              setEditingTempLimits(false);
-                            }}
-                            className="text-[11px] text-slate-500 hover:text-slate-800"
-                          >
-                            Khôi phục mặc định
-                          </button>
-                        </div>
-                      </div>
-                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80">
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={rhMaxStrict}
+                          onChange={(e) => {
+                            setRhMaxStrict(e.target.checked);
+                            if (!areaMonitorRh) {
+                              setAreaMonitorRh(true);
+                              setAreaCategories((prev) =>
+                                prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                              );
+                            }
+                          }}
+                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
+                        />
+                        <span>Nghiêm ngặt (&lt; RH max)</span>
+                      </label>
+                      {parsedTempRhLimits && (
+                        <span className="text-[11px] font-mono text-teal-800">
+                          Ngưỡng áp dụng: {formatTempRhLimitsShort(parsedTempRhLimits)}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -1917,286 +2007,6 @@ export function DataCatalogView({
                     )}
                   </div>
                 )}
-
-                {activeThresholdTab === 'mass' && (
-                  <div className="space-y-2.5 max-w-xl" data-testid="threshold-panel-mass">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={areaMonitorMass}
-                          onChange={() => setAreaMonitorMass((prev) => !prev)}
-                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
-                        />
-                        <span>Áp dụng Ngưỡng khối lượng cân kỹ thuật</span>
-                      </label>
-                      <button
-                        type="button"
-                        aria-expanded={editingMassLimits}
-                        aria-label="Chỉnh sửa ngưỡng khối lượng cân kỹ thuật"
-                        onClick={() => {
-                          if (!editingMassLimits && !customMassLimits) {
-                            setCustomMassLimits(getDefaultMassLimits(areaMassZone));
-                          }
-                          if (!areaMonitorMass) {
-                            setAreaMonitorMass(true);
-                          }
-                          setEditingMassLimits((prev) => !prev);
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
-                      >
-                        <Edit3 className="w-3 h-3" aria-hidden="true" />
-                        <span>{editingMassLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
-                      </button>
-                    </div>
-                    <div>
-                      <label htmlFor="cat-area-masszone" className="sr-only">
-                        Ngưỡng khối lượng cân kỹ thuật
-                      </label>
-                      <select
-                        id="cat-area-masszone"
-                        value={areaMassZone}
-                        onChange={(e) => {
-                          const nextZone = e.target.value as MassZoneType;
-                          setAreaMassZone(nextZone);
-                          if (!areaMonitorMass) {
-                            setAreaMonitorMass(true);
-                          }
-                          if (customMassLimits) {
-                            setCustomMassLimits(getDefaultMassLimits(nextZone));
-                          }
-                        }}
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
-                      >
-                        <option value="analytical_balance">Cân phân tích (± 0,2 mg · quả chuẩn 100 g)</option>
-                        <option value="precision_balance">Cân kỹ thuật chính xác (± 2 mg · quả chuẩn 200 g)</option>
-                        <option value="technical_balance">Cân kỹ thuật thông thường (± 0,02 g · quả chuẩn 500 g)</option>
-                        <option value="moisture_balance">Cân sấy ẩm / cân đĩa (± 0,1 g · quả chuẩn 50 g)</option>
-                      </select>
-                    </div>
-                    {customMassLimits && !editingMassLimits && (
-                      <div className="text-[11px] font-mono text-teal-800">
-                        Tùy chỉnh: {formatMassLimitsShort(customMassLimits)}
-                      </div>
-                    )}
-                    {editingMassLimits && customMassLimits && (
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
-                        <div className="grid grid-cols-3 gap-2.5">
-                          <div>
-                            <label htmlFor="cat-mass-tol" className="block text-[11px] text-slate-600 mb-1">
-                              Sai số cho phép (±)
-                            </label>
-                            <input
-                              id="cat-mass-tol"
-                              type="number"
-                              min="0.0001"
-                              step="0.001"
-                              value={customMassLimits.maxTolerance}
-                              onChange={(e) =>
-                                setCustomMassLimits({
-                                  ...customMassLimits,
-                                  maxTolerance: Number(e.target.value),
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="cat-mass-unit" className="block text-[11px] text-slate-600 mb-1">
-                              Đơn vị
-                            </label>
-                            <select
-                              id="cat-mass-unit"
-                              value={customMassLimits.unit}
-                              onChange={(e) =>
-                                setCustomMassLimits({
-                                  ...customMassLimits,
-                                  unit: e.target.value === 'mg' ? 'mg' : 'g',
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            >
-                              <option value="mg">mg</option>
-                              <option value="g">g</option>
-                            </select>
-                          </div>
-                          <div>
-                            <label htmlFor="cat-mass-weight" className="block text-[11px] text-slate-600 mb-1">
-                              Quả chuẩn (g)
-                            </label>
-                            <input
-                              id="cat-mass-weight"
-                              type="number"
-                              min="1"
-                              step="10"
-                              value={customMassLimits.checkWeightG ?? ''}
-                              onChange={(e) =>
-                                setCustomMassLimits({
-                                  ...customMassLimits,
-                                  checkWeightG: e.target.value === '' ? null : Number(e.target.value),
-                                })
-                              }
-                              placeholder="Tùy chọn"
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                        </div>
-                        <div className="flex justify-end pt-1 border-t border-slate-200">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCustomMassLimits(null);
-                              setEditingMassLimits(false);
-                            }}
-                            className="text-[11px] text-slate-500 hover:text-slate-800"
-                          >
-                            Khôi phục mặc định
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {activeThresholdTab === 'oven' && (
-                  <div className="space-y-2.5 max-w-xl" data-testid="threshold-panel-oven">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={areaMonitorOvenTemp}
-                          onChange={() => setAreaMonitorOvenTemp((prev) => !prev)}
-                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
-                        />
-                        <span>Áp dụng Ngưỡng nhiệt độ tủ ấm/tủ sấy</span>
-                      </label>
-                      <button
-                        type="button"
-                        aria-expanded={editingOvenTempLimits}
-                        aria-label="Chỉnh sửa ngưỡng nhiệt độ tủ ấm/tủ sấy"
-                        onClick={() => {
-                          if (!editingOvenTempLimits && !customOvenTempLimits) {
-                            setCustomOvenTempLimits(getDefaultOvenTempLimits(areaOvenTempZone));
-                          }
-                          if (!areaMonitorOvenTemp) {
-                            setAreaMonitorOvenTemp(true);
-                          }
-                          setEditingOvenTempLimits((prev) => !prev);
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
-                      >
-                        <Edit3 className="w-3 h-3" aria-hidden="true" />
-                        <span>{editingOvenTempLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
-                      </button>
-                    </div>
-                    <div>
-                      <label htmlFor="cat-area-ovenzone" className="sr-only">
-                        Ngưỡng nhiệt độ tủ ấm/tủ sấy
-                      </label>
-                      <select
-                        id="cat-area-ovenzone"
-                        value={areaOvenTempZone}
-                        onChange={(e) => {
-                          const nextZone = e.target.value as OvenTempZoneType;
-                          setAreaOvenTempZone(nextZone);
-                          if (!areaMonitorOvenTemp) {
-                            setAreaMonitorOvenTemp(true);
-                          }
-                          if (customOvenTempLimits) {
-                            setCustomOvenTempLimits(getDefaultOvenTempLimits(nextZone));
-                          }
-                        }}
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
-                      >
-                        <option value="incubator_30">Tủ ấm 30 °C (30,0 ± 1,0 °C · 29–31 °C)</option>
-                        <option value="incubator_37">Tủ ấm 37 °C (37,0 ± 1,0 °C · 36–38 °C)</option>
-                        <option value="incubator_44">Tủ ấm 44 °C (44,0 ± 0,5 °C · 43,5–44,5 °C)</option>
-                        <option value="drying_oven_105">Tủ sấy 105 °C (105,0 ± 2,0 °C · 103–107 °C)</option>
-                        <option value="sterilizing_oven_170">Tủ sấy tiệt trùng 170 °C (165–175 °C)</option>
-                        <option value="fridge_2_8">Tủ mát bảo quản (2,0–8,0 °C)</option>
-                        <option value="freezer_neg20">Tủ đông sâu (-25,0 đến -15,0 °C)</option>
-                      </select>
-                    </div>
-                    {customOvenTempLimits && !editingOvenTempLimits && (
-                      <div className="text-[11px] font-mono text-teal-800">
-                        Tùy chỉnh: {formatOvenTempLimitsShort(customOvenTempLimits)}
-                      </div>
-                    )}
-                    {editingOvenTempLimits && customOvenTempLimits && (
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
-                        <div className="grid grid-cols-3 gap-2.5">
-                          <div>
-                            <label htmlFor="cat-oven-target" className="block text-[11px] text-slate-600 mb-1">
-                              Mục tiêu (°C)
-                            </label>
-                            <input
-                              id="cat-oven-target"
-                              type="number"
-                              step="0.5"
-                              value={customOvenTempLimits.targetTempC ?? ''}
-                              onChange={(e) =>
-                                setCustomOvenTempLimits({
-                                  ...customOvenTempLimits,
-                                  targetTempC: e.target.value === '' ? null : Number(e.target.value),
-                                })
-                              }
-                              placeholder="Tùy chọn"
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="cat-oven-min" className="block text-[11px] text-slate-600 mb-1">
-                              Nhiệt độ min (°C)
-                            </label>
-                            <input
-                              id="cat-oven-min"
-                              type="number"
-                              step="0.5"
-                              value={customOvenTempLimits.minTempC}
-                              onChange={(e) =>
-                                setCustomOvenTempLimits({
-                                  ...customOvenTempLimits,
-                                  minTempC: Number(e.target.value),
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="cat-oven-max" className="block text-[11px] text-slate-600 mb-1">
-                              Nhiệt độ max (°C)
-                            </label>
-                            <input
-                              id="cat-oven-max"
-                              type="number"
-                              step="0.5"
-                              value={customOvenTempLimits.maxTempC}
-                              onChange={(e) =>
-                                setCustomOvenTempLimits({
-                                  ...customOvenTempLimits,
-                                  maxTempC: Number(e.target.value),
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                        </div>
-                        <div className="flex justify-end pt-1 border-t border-slate-200">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCustomOvenTempLimits(null);
-                              setEditingOvenTempLimits(false);
-                            }}
-                            className="text-[11px] text-slate-500 hover:text-slate-800"
-                          >
-                            Khôi phục mặc định
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
             </div>
 
@@ -2343,7 +2153,7 @@ export function DataCatalogView({
                   onChange={(e) => setEqAreaId(e.target.value)}
                   className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
                 >
-                  {areas.map((a) => (
+                  {sortedAreas.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.code} — {a.name}
                     </option>
@@ -2697,7 +2507,7 @@ export function DataCatalogView({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
                 <label htmlFor="cat-std-code" className="block text-xs font-medium text-slate-700 mb-1.5">
                   Mã biểu mẫu
@@ -2726,84 +2536,14 @@ export function DataCatalogView({
               </div>
               <div>
                 <label htmlFor="cat-std-lab" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Labo
-                </label>
-                <select
-                  id="cat-std-lab"
-                  value={stdLabo}
-                  onChange={(e) => handleStdLaboChange(e.target.value as LaboCode)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md"
-                >
-                  {PRESET_STANDARD_LABOS.map((labo) => (
-                    <option key={labo} value={labo}>
-                      {labo}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="cat-std-category" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Hạng mục kiểm soát
-                </label>
-                <select
-                  id="cat-std-category"
-                  value={stdCategory}
-                  onChange={(e) => setStdCategory(e.target.value as MonitoringCategory)}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
-                >
-                  {ALL_CATEGORIES.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {AREA_CATEGORY_CHECKBOX_LABELS[cat]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="cat-std-param" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Chỉ tiêu kiểm soát
-                </label>
-                <select
-                  id="cat-std-param"
-                  value={stdParamName}
-                  onChange={(e) => setStdParamName(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
-                >
-                  <option value="">— Chọn chỉ tiêu kiểm soát —</option>
-                  {stdParamName && !PRESET_STANDARD_PARAMETERS.includes(stdParamName) && (
-                    <option value={stdParamName}>{stdParamName}</option>
-                  )}
-                  {PRESET_STANDARD_PARAMETERS.map((param) => (
-                    <option key={param} value={param}>
-                      {param}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="cat-std-scope" className="block text-xs font-medium text-slate-700 mb-1.5">
                   Lab
                 </label>
                 <select
-                  id="cat-std-scope"
+                  id="cat-std-lab"
                   value={stdZoneScope}
-                  onChange={(e) => {
-                    const nextScope = e.target.value;
-                    setStdZoneScope(nextScope);
-                    if (nextScope === 'Hóa học') {
-                      setStdLabType('chem');
-                    } else if (nextScope === 'Sinh học') {
-                      setStdLabType('micro');
-                    }
-                  }}
+                  onChange={(e) => handleStdLabScopeChange(e.target.value)}
                   className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
                 >
-                  <option value="">— Chọn Lab —</option>
-                  {stdZoneScope && !PRESET_STANDARD_LAB_SCOPES.includes(stdZoneScope) && (
-                    <option value={stdZoneScope}>{stdZoneScope}</option>
-                  )}
                   {PRESET_STANDARD_LAB_SCOPES.map((scope) => (
                     <option key={scope} value={scope}>
                       {scope}
@@ -2811,13 +2551,332 @@ export function DataCatalogView({
                   ))}
                 </select>
               </div>
+              <div className="md:col-span-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span id="cat-std-category-label" className="block text-xs font-medium text-slate-700">
+                    Hạng mục kiểm soát{' '}
+                    <span className="font-normal text-slate-500">
+                      (chọn nhiều mục · đã chọn {stdCategories.length}/{ALL_CATEGORIES.length})
+                    </span>
+                  </span>
+                  <div className="inline-flex items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStdCategories([...ALL_CATEGORIES]);
+                        if (ALL_CATEGORIES.length > 0) {
+                          setStdAcceptanceGroup(getDefaultAcceptanceGroupForCategory(ALL_CATEGORIES[0]));
+                        }
+                      }}
+                      className="font-medium text-teal-700 hover:text-teal-900"
+                    >
+                      Chọn tất cả
+                    </button>
+                    {stdCategories.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setStdCategories([])}
+                        className="text-slate-500 hover:text-slate-800"
+                      >
+                        Bỏ chọn
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div
+                  id="cat-std-category"
+                  role="group"
+                  aria-labelledby="cat-std-category-label"
+                  data-testid="std-categories-multiselect"
+                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5 p-2.5 bg-white border border-slate-300 rounded-md"
+                >
+                  {ALL_CATEGORIES.map((cat) => {
+                    const checked = stdCategories.includes(cat);
+                    return (
+                      <label
+                        key={cat}
+                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-teal-50 border-teal-400 text-teal-900 font-medium'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleStdCategory(cat)}
+                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 shrink-0"
+                        />
+                        <span className="truncate">{AREA_CATEGORY_CHECKBOX_LABELS[cat]}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="md:col-span-2">
-                <label htmlFor="cat-std-criteria" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Ngưỡng chấp nhận
-                </label>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span id="cat-std-param-label" className="block text-xs font-medium text-slate-700">
+                    Chỉ tiêu kiểm soát{' '}
+                    <span className="font-normal text-slate-500">
+                      (chọn nhiều mục · đã chọn {stdSelectedParams.length})
+                    </span>
+                  </span>
+                  <div className="inline-flex items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setStdSelectedParams([...PRESET_STANDARD_PARAMETERS])}
+                      className="font-medium text-teal-700 hover:text-teal-900"
+                    >
+                      Chọn tất cả
+                    </button>
+                    {stdSelectedParams.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setStdSelectedParams([])}
+                        className="text-slate-500 hover:text-slate-800"
+                      >
+                        Bỏ chọn
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div
+                  id="cat-std-param"
+                  role="group"
+                  aria-labelledby="cat-std-param-label"
+                  data-testid="std-params-multiselect"
+                  className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 p-2.5 bg-white border border-slate-300 rounded-md"
+                >
+                  {PRESET_STANDARD_PARAMETERS.map((param) => {
+                    const checked = stdSelectedParams.includes(param);
+                    return (
+                      <label
+                        key={param}
+                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-teal-50 border-teal-400 text-teal-900 font-medium'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleStdParam(param)}
+                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 shrink-0"
+                        />
+                        <span className="truncate">{param}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {stdCustomParam && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="cat-std-param-custom"
+                      type="text"
+                      value={stdCustomParam}
+                      onChange={(e) => setStdCustomParam(e.target.value)}
+                      aria-label="Tên chỉ tiêu bổ sung"
+                      className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setStdCustomParam('')}
+                      className="text-[11px] text-slate-500 hover:text-rose-700 whitespace-nowrap"
+                    >
+                      Xóa nhãn cũ
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label htmlFor="cat-std-scope" className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Labo
+                  </label>
+                  <select
+                    id="cat-std-scope"
+                    value={stdLabo}
+                    onChange={(e) => handleStdLaboChange(e.target.value as LaboCode)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md"
+                  >
+                    {PRESET_STANDARD_LABOS.map((labo) => (
+                      <option key={labo} value={labo}>
+                        {labo}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span id="cat-std-areas-label" className="block text-xs font-medium text-slate-700">
+                      Khu vực/Thiết bị{' '}
+                      <span className="font-normal text-slate-500">
+                        (Labo {stdLabo} · đã chọn {stdAreaIds.length}/{filteredStdAreas.length})
+                      </span>
+                    </span>
+                    <div className="inline-flex items-center gap-2 text-[11px]">
+                      {filteredStdAreas.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setStdAreaIds(filteredStdAreas.map((a) => a.id))}
+                          className="font-medium text-teal-700 hover:text-teal-900"
+                        >
+                          Chọn tất cả
+                        </button>
+                      )}
+                      {stdAreaIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setStdAreaIds([])}
+                          className="text-slate-500 hover:text-slate-800"
+                        >
+                          Bỏ chọn
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div
+                    role="group"
+                    aria-labelledby="cat-std-areas-label"
+                    data-testid="std-areas-multiselect"
+                    className="max-h-40 overflow-y-auto p-2 bg-white border border-slate-300 rounded-md space-y-1"
+                  >
+                    {filteredStdAreas.length === 0 ? (
+                      <p className="text-xs text-slate-500 px-1 py-2">
+                        Chưa có Khu vực/Thiết bị nào thuộc Labo {stdLabo}.
+                      </p>
+                    ) : (
+                      filteredStdAreas.map((area) => {
+                        const checked = stdAreaIds.includes(area.id);
+                        return (
+                          <label
+                            key={area.id}
+                            className={`flex items-center gap-2 px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-teal-50 border-teal-400 text-teal-900 font-medium'
+                                : 'bg-white border-transparent hover:bg-slate-50 text-slate-700'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleStdArea(area.id)}
+                              className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 shrink-0"
+                            />
+                            <span className="font-mono text-[11px] font-semibold text-teal-800 shrink-0">
+                              {area.code}
+                            </span>
+                            <span className="truncate">{area.name}</span>
+                            <span className="ml-auto font-mono text-[10px] text-slate-500 shrink-0">
+                              {resolveAreaLaboCode(area)}
+                            </span>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+              <div className="md:col-span-2 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="cat-std-criteria" className="block text-xs font-medium text-slate-700">
+                    Ngưỡng chấp nhận{' '}
+                    <span className="font-normal text-slate-500">
+                      (chọn nhanh theo nhóm chỉ tiêu hoặc nhập trực tiếp)
+                    </span>
+                  </label>
+                  {stdAcceptance.trim().length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setStdAcceptance('')}
+                      className="text-[11px] text-slate-500 hover:text-rose-700"
+                    >
+                      Xóa ngưỡng
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  data-testid="std-acceptance-presets"
+                  className="bg-white border border-slate-300 rounded-md overflow-hidden"
+                >
+                  <div
+                    role="tablist"
+                    aria-label="Nhóm ngưỡng chấp nhận tham chiếu"
+                    className="flex flex-wrap border-b border-slate-200 bg-slate-50"
+                  >
+                    {PRESET_ACCEPTANCE_CRITERIA_GROUPS.map((group) => {
+                      const isActive = stdAcceptanceGroup === group.id;
+                      const selectedInGroup = group.options.filter((opt) =>
+                        hasAcceptanceCriterion(stdAcceptance, opt.value)
+                      ).length;
+                      return (
+                        <button
+                          key={group.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          onClick={() => setStdAcceptanceGroup(group.id)}
+                          className={`px-2.5 py-1.5 text-[11px] font-medium border-b-2 transition-colors whitespace-nowrap ${
+                            isActive
+                              ? 'border-teal-700 bg-white text-teal-800'
+                              : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'
+                          }`}
+                        >
+                          {group.label}
+                          {selectedInGroup > 0 && (
+                            <span className="ml-1 font-mono text-[10px] text-teal-700">
+                              ({selectedInGroup})
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div
+                    role="tabpanel"
+                    data-testid={`std-acceptance-panel-${stdAcceptanceGroup}`}
+                    className="p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto"
+                  >
+                    {(
+                      PRESET_ACCEPTANCE_CRITERIA_GROUPS.find((g) => g.id === stdAcceptanceGroup)
+                        ?.options || []
+                    ).map((opt) => {
+                      const checked = hasAcceptanceCriterion(stdAcceptance, opt.value);
+                      return (
+                        <label
+                          key={opt.id}
+                          className={`flex items-start gap-2 px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                            checked
+                              ? 'bg-teal-50 border-teal-400 text-teal-900 font-medium'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setStdAcceptance((prev) => toggleAcceptanceCriterion(prev, opt.value))
+                            }
+                            className="w-3.5 h-3.5 mt-0.5 rounded border-slate-300 text-teal-700 shrink-0"
+                          />
+                          <span className="leading-snug">{opt.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <input
                   id="cat-std-criteria"
                   type="text"
@@ -2842,16 +2901,99 @@ export function DataCatalogView({
               </div>
             </div>
 
-            <div>
-              <label htmlFor="cat-std-action" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Biện pháp xử lý khi vượt ngưỡng
-              </label>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="cat-std-action" className="block text-xs font-medium text-slate-700">
+                  Biện pháp xử lý khi vượt ngưỡng{' '}
+                  <span className="font-normal text-slate-500">
+                    (gợi ý liên kết từ Quy trình theo Hạng mục kiểm soát)
+                  </span>
+                </label>
+                <div className="inline-flex items-center gap-2 text-[11px]">
+                  {sopActionSuggestions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStdAction((prev) =>
+                          applyAllExceedanceSuggestions(prev, sopActionSuggestions)
+                        )
+                      }
+                      className="font-medium text-teal-700 hover:text-teal-900"
+                    >
+                      Chọn tất cả gợi ý
+                    </button>
+                  )}
+                  {stdAction.trim().length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setStdAction('')}
+                      className="text-slate-500 hover:text-rose-700"
+                    >
+                      Xóa nội dung
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div
+                data-testid="std-sop-action-suggestions"
+                className="bg-white border border-slate-300 rounded-md overflow-hidden"
+              >
+                <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <span>
+                    Quy trình liên kết:{' '}
+                    <span className="font-medium text-teal-800">
+                      {(stdCategories.length > 0 ? stdCategories : (['temp_rh'] as MonitoringCategory[]))
+                        .map((c) => AREA_CATEGORY_CHECKBOX_LABELS[c])
+                        .join(' · ')}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[10px] text-slate-500">
+                    {sopActionSuggestions.length} gợi ý khắc phục
+                  </span>
+                </div>
+                <div className="p-2 space-y-1.5 max-h-44 overflow-y-auto">
+                  {sopActionSuggestions.map((suggestion) => {
+                    const checked = hasExceedanceSuggestion(stdAction, suggestion.value);
+                    return (
+                      <label
+                        key={suggestion.id}
+                        className={`flex items-start gap-2 px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-teal-50 border-teal-400 text-teal-900 font-medium'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setStdAction((prev) =>
+                              toggleExceedanceSuggestion(prev, suggestion.value)
+                            )
+                          }
+                          className="w-3.5 h-3.5 mt-0.5 rounded border-slate-300 text-teal-700 shrink-0"
+                        />
+                        <span className="leading-snug flex-1">
+                          {stdCategories.length > 1 && (
+                            <span className="font-mono text-[10px] text-teal-700 mr-1.5">
+                              [{suggestion.categoryLabel}]
+                            </span>
+                          )}
+                          {suggestion.label}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
               <textarea
                 id="cat-std-action"
-                rows={2}
+                rows={3}
                 value={stdAction}
                 onChange={(e) => setStdAction(e.target.value)}
-                placeholder="Nếu RH > 70%: tăng cường kiểm tra TPC & nấm mốc, bật máy hút ẩm và theo dõi lại."
+                placeholder="Chọn gợi ý từ Quy trình ở trên hoặc nhập biện pháp khắc phục cụ thể..."
                 className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
               />
             </div>
@@ -3146,9 +3288,10 @@ export function DataCatalogView({
             <table className="w-full text-left border-collapse" data-testid="catalog-standards-table">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4 whitespace-nowrap">Biểu mẫu / SOP</th>
-                  <th className="py-3 px-4">Chỉ tiêu &amp; Phạm vi áp dụng</th>
-                  <th className="py-3 px-4">Ngưỡng chấp nhận ISO/GLP</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Khu vực/Thiết bị</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Hạng mục kiểm soát</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Chỉ tiêu kiểm soát</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Ngưỡng chấp nhận</th>
                   <th className="py-3 px-4 whitespace-nowrap">Tần suất</th>
                   <th className="py-3 px-4">Biện pháp khi vượt ngưỡng</th>
                   <th className="py-3 px-4 whitespace-nowrap text-right">Thao tác</th>
@@ -3157,55 +3300,68 @@ export function DataCatalogView({
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredStandards.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                    <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
                       Không tìm thấy ngưỡng chuẩn nào phù hợp với bộ lọc.
                     </td>
                   </tr>
                 ) : (
-                  filteredStandards.map((std) => (
-                    <tr key={std.id} className="hover:bg-slate-50/70 transition-colors align-top">
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="font-mono text-xs font-semibold text-teal-800">{std.formCode}</div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">{std.sopRef}</div>
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <div className="font-medium text-slate-900">{std.parameterName}</div>
-                        <div className="text-xs text-slate-500 mt-0.5">{std.zoneScope}</div>
-                      </td>
-                      <td className="py-3.5 px-4 font-mono text-xs text-slate-800">{std.acceptanceCriteria}</td>
-                      <td className="py-3.5 px-4 text-xs text-slate-600">{std.frequency}</td>
-                      <td className="py-3.5 px-4 text-xs text-slate-600">{std.exceedanceAction}</td>
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        {canManageCatalog ? (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openEditStandard(std)}
-                              aria-label={`Chỉnh sửa ngưỡng ${std.formCode} — ${std.parameterName}`}
-                              className="p-1.5 text-slate-400 hover:text-teal-700 rounded"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!onDeleteStandard) return;
-                                void onDeleteStandard(std.id);
-                                setStatusNotice(`Đã xóa ngưỡng chuẩn ${std.formCode} — ${std.parameterName}.`);
-                              }}
-                              disabled={standards.length <= 1}
-                              aria-label={`Xóa ngưỡng ${std.formCode} — ${std.parameterName}`}
-                              className="p-1.5 text-slate-400 hover:text-rose-700 disabled:opacity-30 rounded"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                  filteredStandards.map((std) => {
+                    const areaLines = formatStandardAreaSummary(std, areas);
+                    const categoryLabels = formatStandardCategories(std);
+                    return (
+                      <tr key={std.id} className="hover:bg-slate-50/70 transition-colors align-top">
+                        <td className="py-3.5 px-4">
+                          <div className="font-medium text-slate-900 space-y-0.5">
+                            {areaLines.map((line, idx) => (
+                              <div key={idx}>{line}</div>
+                            ))}
                           </div>
-                        ) : (
-                          <span className="text-xs text-slate-400">Chỉ xem</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))
+                          <div className="text-[11px] font-mono text-slate-500 mt-1">
+                            {std.laboCode ? `${std.laboCode} · ` : ''}
+                            {std.formCode} · {std.sopRef}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-xs font-medium text-teal-800">
+                          {categoryLabels.join(' · ')}
+                        </td>
+                        <td className="py-3.5 px-4 font-medium text-slate-900">
+                          {std.parameterName}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono text-xs text-slate-800">{std.acceptanceCriteria}</td>
+                        <td className="py-3.5 px-4 text-xs text-slate-600">{std.frequency}</td>
+                        <td className="py-3.5 px-4 text-xs text-slate-600">{std.exceedanceAction}</td>
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          {canManageCatalog ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditStandard(std)}
+                                aria-label={`Chỉnh sửa ngưỡng ${std.formCode} — ${std.parameterName}`}
+                                className="p-1.5 text-slate-400 hover:text-teal-700 rounded"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!onDeleteStandard) return;
+                                  void onDeleteStandard(std.id);
+                                  setStatusNotice(`Đã xóa ngưỡng chuẩn ${std.formCode} — ${std.parameterName}.`);
+                                }}
+                                disabled={standards.length <= 1}
+                                aria-label={`Xóa ngưỡng ${std.formCode} — ${std.parameterName}`}
+                                className="p-1.5 text-slate-400 hover:text-rose-700 disabled:opacity-30 rounded"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-400">Chỉ xem</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

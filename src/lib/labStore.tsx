@@ -45,6 +45,7 @@ import {
   findEquipmentCodeConflict,
   findPersonnelCodeConflict,
   ISO_STANDARDS_CATALOG,
+  sortAreasByCodeAsc,
 } from '../domain/catalogData';
 import {
   ALL_LABO_CODES,
@@ -61,15 +62,20 @@ import {
   SheetsSyncMergeMode,
 } from '../domain/sheetsImporter';
 import {
+  buildDeletedDefaultsCatalogPayload,
   buildFirestoreSyncPlan,
   CatalogItemType,
   chunkArray,
+  DELETED_DEFAULTS_DOC_ID,
   ExistingCloudRegistry,
+  FirestoreDeleteOp,
   FirestoreSyncOp,
   FirestoreSyncPlan,
+  FirestoreSyncPlanSummary,
   nonEmptyString,
   sanitizeCatalogPayload,
   sanitizeMetricsMap,
+  summarizeSyncPlan,
   validString,
 } from '../domain/firestoreSyncPayloads';
 import {
@@ -78,16 +84,32 @@ import {
   SEED_SAVED_REPORTS,
 } from '../domain/seedData';
 import {
+  addDeletedDefaultId,
+  appendCloudBackupHistory,
   appendSaveCheckpoint,
+  CloudAutoBackupConfig,
+  CloudBackupHistoryEntry,
+  CloudBackupTrigger,
   computeDatasetCounts,
   computeDatasetFingerprint,
+  computeDeletedDefaultIdsFromDataset,
   DatasetCounts,
+  DeletedDefaultBucket,
+  DeletedDefaultIds,
   describeDatasetChange,
+  EMPTY_DELETED_DEFAULT_IDS,
+  filterOutDeletedDefaults,
   formatSavedTimeVi,
+  hasAnyDeletedDefaultIds,
+  mergeDeletedDefaultIds,
   parseCheckpointsJson,
+  parseCloudAutoBackupConfig,
+  parseCloudBackupHistory,
   parsePersistedPayload,
   PersistedLabDataset,
   PersistedMeta,
+  removeDeletedDefaultId,
+  sanitizeDeletedDefaultIds,
   SaveCheckpoint,
   SaveCheckpointMetadata,
   SaveStatus,
@@ -117,9 +139,33 @@ import {
 const LOCAL_STORAGE_KEY = 'fec_iso17025_v2';
 const LEGACY_STORAGE_KEY = 'labcomfort_iso17025_v1';
 const SAVE_CHECKPOINTS_STORAGE_KEY = 'fec_save_checkpoints_v1';
+const CLOUD_AUTO_BACKUP_CONFIG_KEY = 'fec_cloud_autobackup_prefs_v1';
+const CLOUD_BACKUP_HISTORY_KEY = 'fec_cloud_backup_history_v1';
 const LOCAL_CHEM_COMFORT_CLEANUP_KEY = 'fec_cleared_chem_comfort_v1';
 const CLOUD_CHEM_COMFORT_CLEANUP_PREFIX = 'fec_cloud_cleared_chem_comfort_v1_';
 const USER_PROFILE_READY_PREFIX = 'fec_profile_ready_v1_';
+
+const DEFAULT_BUCKET_IDS: Record<DeletedDefaultBucket, Set<string>> = {
+  areas: new Set(LAB_AREAS.map((a) => a.id)),
+  equipment: new Set(DEFAULT_EQUIPMENT_CATALOG.map((e) => e.id)),
+  personnel: new Set(DEFAULT_PERSONNEL_CATALOG.map((p) => p.id)),
+  standards: new Set(ISO_STANDARDS_CATALOG.map((s) => s.id)),
+  publishRecords: new Set(DEFAULT_PUBLISH_RECORDS.map((r) => r.id)),
+  accessPolicies: new Set(DEFAULT_ACCESS_POLICIES.map((p) => p.id)),
+};
+
+export type CloudBackupStatus =
+  | 'idle'
+  | 'scheduled'
+  | 'backing_up'
+  | 'synced'
+  | 'error'
+  | 'offline';
+
+export interface PendingLocalSnapshotMeta {
+  savedAtIso: string;
+  counts: DatasetCounts;
+}
 
 type LocalStateSnapshot = PersistedLabDataset;
 
@@ -157,6 +203,7 @@ function getDefaultLocalSnapshot(): LocalStateSnapshot {
     rolePermissionsMatrix: DEFAULT_ROLE_PERMISSIONS_MATRIX,
     publishRecords: DEFAULT_PUBLISH_RECORDS,
     sheetsConfig: null,
+    deletedDefaultIds: EMPTY_DELETED_DEFAULT_IDS,
   };
 }
 
@@ -193,40 +240,56 @@ function loadLocalStateWithMeta(): LoadedLocalBundle {
       // Ignore storage access errors in restricted frames
     }
 
+    const loadedAreas = Array.isArray(parsed.areas) ? normalizeAreas(parsed.areas) : LAB_AREAS;
+    const loadedEquipment = Array.isArray(parsed.equipment)
+      ? parsed.equipment
+      : DEFAULT_EQUIPMENT_CATALOG;
+    const loadedPersonnel = Array.isArray(parsed.personnel)
+      ? parsed.personnel
+      : DEFAULT_PERSONNEL_CATALOG;
+    const loadedStandards = Array.isArray(parsed.standards)
+      ? parsed.standards
+      : ISO_STANDARDS_CATALOG;
+    const loadedAccessPolicies = Array.isArray(parsed.accessPolicies)
+      ? parsed.accessPolicies
+      : DEFAULT_ACCESS_POLICIES;
+    const loadedPublishRecords = Array.isArray(parsed.publishRecords)
+      ? parsed.publishRecords
+      : DEFAULT_PUBLISH_RECORDS;
+
+    const computedDeletedDefaults = computeDeletedDefaultIdsFromDataset(
+      {
+        areas: loadedAreas,
+        equipment: loadedEquipment,
+        personnel: loadedPersonnel,
+        standards: loadedStandards,
+        publishRecords: loadedPublishRecords,
+        accessPolicies: loadedAccessPolicies,
+      },
+      getDefaultLocalSnapshot()
+    );
+    const loadedDeletedDefaultIds = mergeDeletedDefaultIds(
+      sanitizeDeletedDefaultIds(parsed.deletedDefaultIds),
+      computedDeletedDefaults
+    );
+
     return {
       data: {
         logs: loadedLogs,
         capas: loadedCapas,
         reports: Array.isArray(parsed.reports) ? parsed.reports : SEED_SAVED_REPORTS,
-        areas:
-          Array.isArray(parsed.areas) && parsed.areas.length > 0
-            ? normalizeAreas(parsed.areas)
-            : LAB_AREAS,
-        equipment:
-          Array.isArray(parsed.equipment) && parsed.equipment.length > 0
-            ? parsed.equipment
-            : DEFAULT_EQUIPMENT_CATALOG,
-        personnel:
-          Array.isArray(parsed.personnel) && parsed.personnel.length > 0
-            ? parsed.personnel
-            : DEFAULT_PERSONNEL_CATALOG,
-        standards:
-          Array.isArray(parsed.standards) && parsed.standards.length > 0
-            ? parsed.standards
-            : ISO_STANDARDS_CATALOG,
-        accessPolicies:
-          Array.isArray(parsed.accessPolicies) && parsed.accessPolicies.length > 0
-            ? parsed.accessPolicies
-            : DEFAULT_ACCESS_POLICIES,
+        areas: loadedAreas,
+        equipment: loadedEquipment,
+        personnel: loadedPersonnel,
+        standards: loadedStandards,
+        accessPolicies: loadedAccessPolicies,
         rolePermissionsMatrix: sanitizeRolePermissionsMatrix(parsed.rolePermissionsMatrix),
-        publishRecords:
-          Array.isArray(parsed.publishRecords) && parsed.publishRecords.length > 0
-            ? parsed.publishRecords
-            : DEFAULT_PUBLISH_RECORDS,
+        publishRecords: loadedPublishRecords,
         sheetsConfig:
           parsed.sheetsConfig && typeof parsed.sheetsConfig === 'object'
             ? parsed.sheetsConfig
             : null,
+        deletedDefaultIds: loadedDeletedDefaultIds,
       },
       meta: parsedEnvelope.meta,
       hasStoredData: true,
@@ -411,6 +474,24 @@ interface LabStoreContextValue {
   }>;
   restoreFromCheckpoint: (checkpointId: string) => Promise<void>;
   deleteCheckpoint: (checkpointId: string) => void;
+  // Google Cloud auto-backup & overwrite controls
+  cloudAutoBackupConfig: CloudAutoBackupConfig;
+  updateCloudAutoBackupConfig: (patch: Partial<CloudAutoBackupConfig>) => void;
+  cloudBackupStatus: CloudBackupStatus;
+  lastCloudBackupAtIso: string | null;
+  cloudBackupError: string | null;
+  cloudBackupHistory: CloudBackupHistoryEntry[];
+  pendingLocalSnapshotMeta: PendingLocalSnapshotMeta | null;
+  dismissPendingLocalSnapshot: () => void;
+  getCloudOverwritePreview: (options?: {
+    overwrite?: boolean;
+    usePreSignInLocal?: boolean;
+  }) => FirestoreSyncPlanSummary | null;
+  overwriteCloudNow: (options?: {
+    overwrite?: boolean;
+    usePreSignInLocal?: boolean;
+    customLabel?: string;
+  }) => Promise<{ ok: boolean; summary: string; stats: FirestoreSyncPlanSummary }>;
 }
 
 const LabStoreContext = createContext<LabStoreContextValue | null>(null);
@@ -451,6 +532,11 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
   const [sheetsConfig, setSheetsConfig] = useState<SheetsLinkConfig | null>(
     initialLocal.sheetsConfig
   );
+  const [deletedDefaultIds, setDeletedDefaultIds] = useState<DeletedDefaultIds>(() =>
+    sanitizeDeletedDefaultIds(initialLocal.deletedDefaultIds)
+  );
+  const deletedDefaultIdsRef = useRef<DeletedDefaultIds>(deletedDefaultIds);
+  deletedDefaultIdsRef.current = deletedDefaultIds;
   const [cloudHydrated, setCloudHydrated] = useState(false);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [cloudRefreshTick, setCloudRefreshTick] = useState(0);
@@ -482,6 +568,70 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     checkpointsRef.current.map(({ data: _data, ...meta }) => meta)
   );
 
+  // Google Cloud automatic backup & overwrite state
+  const [cloudAutoBackupConfig, setCloudAutoBackupConfig] = useState<CloudAutoBackupConfig>(() => {
+    try {
+      return parseCloudAutoBackupConfig(window.localStorage.getItem(CLOUD_AUTO_BACKUP_CONFIG_KEY));
+    } catch {
+      return parseCloudAutoBackupConfig(null);
+    }
+  });
+  const cloudAutoBackupConfigRef = useRef<CloudAutoBackupConfig>(cloudAutoBackupConfig);
+  cloudAutoBackupConfigRef.current = cloudAutoBackupConfig;
+
+  const [cloudBackupHistory, setCloudBackupHistory] = useState<CloudBackupHistoryEntry[]>(() => {
+    try {
+      return parseCloudBackupHistory(window.localStorage.getItem(CLOUD_BACKUP_HISTORY_KEY));
+    } catch {
+      return [];
+    }
+  });
+  const cloudBackupHistoryRef = useRef<CloudBackupHistoryEntry[]>(cloudBackupHistory);
+  cloudBackupHistoryRef.current = cloudBackupHistory;
+
+  const [cloudBackupStatus, setCloudBackupStatus] = useState<CloudBackupStatus>('offline');
+  const [lastCloudBackupAtIso, setLastCloudBackupAtIso] = useState<string | null>(
+    () => cloudBackupHistory[0]?.executedAtIso || null
+  );
+  const [cloudBackupError, setCloudBackupError] = useState<string | null>(null);
+  const [pendingLocalSnapshotMeta, setPendingLocalSnapshotMeta] =
+    useState<PendingLocalSnapshotMeta | null>(null);
+  const pendingLocalBackupRef = useRef<LocalStateSnapshot | null>(null);
+  const cloudBackupInFlightRef = useRef<boolean>(false);
+  const autoCloudTimerRef = useRef<number | null>(null);
+
+  const appendCloudHistorySafe = (entry: CloudBackupHistoryEntry) => {
+    const next = appendCloudBackupHistory(cloudBackupHistoryRef.current, entry, 8);
+    cloudBackupHistoryRef.current = next;
+    setCloudBackupHistory(next);
+    try {
+      window.localStorage.setItem(CLOUD_BACKUP_HISTORY_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors for optional history
+    }
+  };
+
+  const updateCloudAutoBackupConfig = (patch: Partial<CloudAutoBackupConfig>) => {
+    setCloudAutoBackupConfig((prev) => {
+      const next: CloudAutoBackupConfig = {
+        ...prev,
+        ...patch,
+      };
+      cloudAutoBackupConfigRef.current = next;
+      try {
+        window.localStorage.setItem(CLOUD_AUTO_BACKUP_CONFIG_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  const dismissPendingLocalSnapshot = () => {
+    pendingLocalBackupRef.current = null;
+    setPendingLocalSnapshotMeta(null);
+  };
+
   const recordLocalCheckpoint = (
     dataset: LocalStateSnapshot,
     label: string,
@@ -511,6 +661,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     logs: new Map(),
     capas: new Map(),
     accessPolicies: new Map(),
+    reports: new Map(),
   });
 
   const clearCloudRegistry = () => {
@@ -518,6 +669,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     cloudRegistryRef.current.logs.clear();
     cloudRegistryRef.current.capas.clear();
     cloudRegistryRef.current.accessPolicies.clear();
+    cloudRegistryRef.current.reports?.clear();
   };
 
   const activateQuotaFallback = (notice?: string) => {
@@ -613,6 +765,9 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         setQuotaExceeded(false);
         setCloudHydrated(false);
         setLoadingData(false);
+        setCloudBackupStatus('offline');
+        setCloudBackupError(null);
+        dismissPendingLocalSnapshot();
         clearCloudRegistry();
         setSheetsAccessToken(null);
         setSheetsTokenState(null);
@@ -628,6 +783,9 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         setRolePermissionsMatrix(sanitizeRolePermissionsMatrix(local.rolePermissionsMatrix));
         setPublishRecords(local.publishRecords);
         setSheetsConfig(local.sheetsConfig);
+        const localDeleted = sanitizeDeletedDefaultIds(local.deletedDefaultIds);
+        deletedDefaultIdsRef.current = localDeleted;
+        setDeletedDefaultIds(localDeleted);
       }
     });
     return unsub;
@@ -659,7 +817,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     const catalogQuery = query(
       collection(db, 'catalog_items'),
       where('ownerId', '==', userUid),
-      limit(150)
+      limit(250)
     );
     const accessQuery = query(
       collection(db, 'access_policies'),
@@ -747,12 +905,15 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
 
         // 3. Saved reports
+        const nextReportRegistry = new Map<string, { ownerId: string }>();
         const loadedReports: SavedReport[] = reportsSnap.docs
           .map((d) => {
             const data = d.data();
+            const ownerId = String(data.ownerId || userUid);
+            nextReportRegistry.set(d.id, { ownerId });
             return {
               id: d.id,
-              ownerId: String(data.ownerId || userUid),
+              ownerId,
               title: String(data.title || ''),
               periodLabel: String(data.periodLabel || ''),
               labScope: data.labScope || 'all',
@@ -779,6 +940,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         const customPublishes: PublishRecord[] = [];
         let loadedSheetsConfig: SheetsLinkConfig | null = null;
         let loadedRoleMatrix: RolePermissionsMatrix | null = null;
+        let loadedDeletedDefaults: DeletedDefaultIds = { ...EMPTY_DELETED_DEFAULT_IDS };
 
         catalogSnap.docs.forEach((d) => {
           const data = d.data();
@@ -789,6 +951,10 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
             });
           }
           const payload = (data.payload || {}) as Record<string, unknown>;
+          if (d.id === DELETED_DEFAULTS_DOC_ID) {
+            loadedDeletedDefaults = sanitizeDeletedDefaultIds(payload);
+            return;
+          }
           if (data.itemType === 'area') {
             customAreas.push({
               id: d.id,
@@ -879,10 +1045,25 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
                 ? { laboCode: payload.laboCode as LaboCode }
                 : {}),
               category: (payload.category as MonitoringCategory) || 'temp_rh',
+              ...(Array.isArray(payload.categories)
+                ? {
+                    categories: payload.categories
+                      .map((c) => String(c) as MonitoringCategory)
+                      .filter((c) =>
+                        ['temp_rh', 'surface_micro', 'air_micro', 'uv_efficacy', 'chem_comfort'].includes(c)
+                      ),
+                  }
+                : {}),
               formCode: String(payload.formCode || data.code || ''),
               sopRef: String(payload.sopRef || ''),
               parameterName: String(payload.parameterName || data.label || ''),
+              ...(Array.isArray(payload.parameters)
+                ? { parameters: payload.parameters.map((p) => String(p)).filter(Boolean) }
+                : {}),
               zoneScope: String(payload.zoneScope || ''),
+              ...(Array.isArray(payload.areaIds)
+                ? { areaIds: payload.areaIds.map((id) => String(id)).filter(Boolean) }
+                : {}),
               acceptanceCriteria: String(payload.acceptanceCriteria || ''),
               frequency: String(payload.frequency || ''),
               exceedanceAction: String(payload.exceedanceAction || ''),
@@ -933,13 +1114,28 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           return Array.from(map.values());
         };
 
-        const mergedAreas = normalizeAreas(mergeById(LAB_AREAS, customAreas));
-        const mergedEquipment = mergeById(DEFAULT_EQUIPMENT_CATALOG, customEquipment);
-        const mergedPersonnel = mergeById(DEFAULT_PERSONNEL_CATALOG, customPersonnel);
-        const mergedStandards = mergeById(ISO_STANDARDS_CATALOG, customStandards);
-        const mergedPublishes = mergeById(DEFAULT_PUBLISH_RECORDS, customPublishes).sort((a, b) =>
-          b.publishedAtIso.localeCompare(a.publishedAtIso)
+        const mergedAreas = normalizeAreas(
+          mergeById(
+            filterOutDeletedDefaults(LAB_AREAS, loadedDeletedDefaults.areas),
+            customAreas
+          )
         );
+        const mergedEquipment = mergeById(
+          filterOutDeletedDefaults(DEFAULT_EQUIPMENT_CATALOG, loadedDeletedDefaults.equipment),
+          customEquipment
+        );
+        const mergedPersonnel = mergeById(
+          filterOutDeletedDefaults(DEFAULT_PERSONNEL_CATALOG, loadedDeletedDefaults.personnel),
+          customPersonnel
+        );
+        const mergedStandards = mergeById(
+          filterOutDeletedDefaults(ISO_STANDARDS_CATALOG, loadedDeletedDefaults.standards),
+          customStandards
+        );
+        const mergedPublishes = mergeById(
+          filterOutDeletedDefaults(DEFAULT_PUBLISH_RECORDS, loadedDeletedDefaults.publishRecords),
+          customPublishes
+        ).sort((a, b) => b.publishedAtIso.localeCompare(a.publishedAtIso));
 
         // 5. Access policies
         const nextAccessRegistry = new Map<string, { ownerId: string }>();
@@ -963,44 +1159,35 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
             updatedAtIso: timestampToIso(data.updatedAt, new Date().toISOString()),
           };
         });
-        const mergedPolicies = mergeById(DEFAULT_ACCESS_POLICIES, customPolicies);
+        const mergedPolicies = mergeById(
+          filterOutDeletedDefaults(DEFAULT_ACCESS_POLICIES, loadedDeletedDefaults.accessPolicies),
+          customPolicies
+        );
 
         cloudRegistryRef.current.logs = nextLogRegistry;
         cloudRegistryRef.current.capas = nextCapaRegistry;
         cloudRegistryRef.current.catalog = nextCatalogRegistry;
         cloudRegistryRef.current.accessPolicies = nextAccessRegistry;
+        cloudRegistryRef.current.reports = nextReportRegistry;
+
+        const isCloudEmpty =
+          loadedLogs.length === 0 &&
+          loadedCapas.length === 0 &&
+          loadedReports.length === 0 &&
+          customAreas.length === 0 &&
+          customEquipment.length === 0 &&
+          customPersonnel.length === 0 &&
+          customStandards.length === 0 &&
+          customPublishes.length === 0 &&
+          customPolicies.length === 0 &&
+          !loadedSheetsConfig &&
+          !loadedRoleMatrix &&
+          !hasAnyDeletedDefaultIds(loadedDeletedDefaults);
 
         // Protect any locally adjusted data before hydrating Cloud collections
         const prevLocal = loadLocalStateWithMeta();
-        if (prevLocal.hasStoredData) {
-          const prevFp = computeDatasetFingerprint(prevLocal.data);
-          const defaultFp = computeDatasetFingerprint(getDefaultLocalSnapshot());
-          const nextCloudDataset: LocalStateSnapshot = {
-            logs: loadedLogs,
-            capas: loadedCapas,
-            reports: loadedReports,
-            areas: mergedAreas,
-            equipment: mergedEquipment,
-            personnel: mergedPersonnel,
-            standards: mergedStandards,
-            accessPolicies: mergedPolicies,
-            rolePermissionsMatrix: loadedRoleMatrix ?? rolePermissionsMatrix,
-            publishRecords: mergedPublishes,
-            sheetsConfig: loadedSheetsConfig ?? sheetsConfig,
-          };
-          const nextCloudFp = computeDatasetFingerprint(nextCloudDataset);
-          if (prevFp !== defaultFp && prevFp !== nextCloudFp) {
-            recordLocalCheckpoint(
-              prevLocal.data,
-              'Bản lưu cục bộ trước khi đồng bộ Cloud',
-              'local',
-              new Date().toISOString(),
-              prevFp
-            );
-          }
-        }
-
-        const hydratedDataset: LocalStateSnapshot = {
+        let shouldAutoPushLocalToEmptyCloud = false;
+        const nextCloudDataset: LocalStateSnapshot = {
           logs: loadedLogs,
           capas: loadedCapas,
           reports: loadedReports,
@@ -1012,12 +1199,70 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           rolePermissionsMatrix: loadedRoleMatrix ?? rolePermissionsMatrix,
           publishRecords: mergedPublishes,
           sheetsConfig: loadedSheetsConfig ?? sheetsConfig,
+          deletedDefaultIds: loadedDeletedDefaults,
         };
-        const hydratedFp = computeDatasetFingerprint(hydratedDataset);
+
+        if (prevLocal.hasStoredData) {
+          const prevFp = computeDatasetFingerprint(prevLocal.data);
+          const defaultFp = computeDatasetFingerprint(getDefaultLocalSnapshot());
+          const nextCloudFp = computeDatasetFingerprint(nextCloudDataset);
+          if (prevFp !== defaultFp && prevFp !== nextCloudFp) {
+            recordLocalCheckpoint(
+              prevLocal.data,
+              'Bản lưu cục bộ trước khi đồng bộ Cloud',
+              'local',
+              new Date().toISOString(),
+              prevFp
+            );
+            if (isCloudEmpty && cloudAutoBackupConfigRef.current.enabled) {
+              shouldAutoPushLocalToEmptyCloud = true;
+            } else {
+              pendingLocalBackupRef.current = prevLocal.data;
+              setPendingLocalSnapshotMeta({
+                savedAtIso: prevLocal.meta?.savedAtIso || new Date().toISOString(),
+                counts: computeDatasetCounts(prevLocal.data),
+              });
+            }
+          }
+        }
+
         const hydratedAtIso = new Date().toISOString();
+        if (shouldAutoPushLocalToEmptyCloud) {
+          // Keep user's local edits on screen and mark them pending so auto-backup pushes them to the empty Cloud workspace
+          const localDataset = prevLocal.data;
+          const localDeleted = sanitizeDeletedDefaultIds(localDataset.deletedDefaultIds);
+          lastCloudSyncedFingerprintRef.current = '__empty_cloud__';
+          lastSavedCountsRef.current = computeDatasetCounts(localDataset);
+          setHasPendingCloudChanges(true);
+          setCloudBackupStatus('scheduled');
+          setLastSavedAtIso(hydratedAtIso);
+          setLastSavedTarget('local');
+          setLastChangeSummary('Đang chuẩn bị đẩy dữ liệu cục bộ lên Google Cloud...');
+          setSaveStatus('saved');
+
+          setLogs(localDataset.logs);
+          setCapas(localDataset.capas);
+          setReports(localDataset.reports);
+          setAreas(normalizeAreas(localDataset.areas));
+          setEquipment(localDataset.equipment);
+          setPersonnel(localDataset.personnel);
+          setStandards(localDataset.standards);
+          setPublishRecords(localDataset.publishRecords);
+          setAccessPolicies(localDataset.accessPolicies);
+          setRolePermissionsMatrix(sanitizeRolePermissionsMatrix(localDataset.rolePermissionsMatrix));
+          setSheetsConfig(localDataset.sheetsConfig);
+          deletedDefaultIdsRef.current = localDeleted;
+          setDeletedDefaultIds(localDeleted);
+          setLoadingData(false);
+          setCloudHydrated(true);
+          return;
+        }
+
+        const hydratedFp = computeDatasetFingerprint(nextCloudDataset);
         lastCloudSyncedFingerprintRef.current = hydratedFp;
-        lastSavedCountsRef.current = computeDatasetCounts(hydratedDataset);
+        lastSavedCountsRef.current = computeDatasetCounts(nextCloudDataset);
         setHasPendingCloudChanges(false);
+        setCloudBackupStatus('synced');
         setLastSavedAtIso(hydratedAtIso);
         setLastSavedTarget('cloud');
         setLastChangeSummary('Đã đồng bộ từ Cloud Firestore');
@@ -1032,6 +1277,8 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         setStandards(mergedStandards);
         setPublishRecords(mergedPublishes);
         setAccessPolicies(mergedPolicies);
+        deletedDefaultIdsRef.current = loadedDeletedDefaults;
+        setDeletedDefaultIds(loadedDeletedDefaults);
         if (loadedRoleMatrix) {
           setRolePermissionsMatrix(loadedRoleMatrix);
         }
@@ -1044,6 +1291,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         if (cancelled) return;
         if (isFirestoreQuotaError(error)) {
           const local = loadLocalState();
+          const localDeleted = sanitizeDeletedDefaultIds(local.deletedDefaultIds);
           setLogs(local.logs);
           setCapas(local.capas);
           setReports(local.reports);
@@ -1055,6 +1303,8 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           setRolePermissionsMatrix(sanitizeRolePermissionsMatrix(local.rolePermissionsMatrix));
           setPublishRecords(local.publishRecords);
           setSheetsConfig(local.sheetsConfig);
+          deletedDefaultIdsRef.current = localDeleted;
+          setDeletedDefaultIds(localDeleted);
           activateQuotaFallback(
             'Hạn mức đọc miễn phí hàng ngày của Firestore đã đạt giới hạn. Ứng dụng đã chuyển sang dữ liệu cục bộ để bạn tiếp tục làm việc bình thường.'
           );
@@ -1090,6 +1340,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       rolePermissionsMatrix,
       publishRecords,
       sheetsConfig,
+      deletedDefaultIds,
     };
     const currentFp = computeDatasetFingerprint(currentDataset);
     const target: SaveStorageTarget = isCloudMode ? 'cloud' : 'local';
@@ -1115,9 +1366,8 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     if (result.ok) {
       lastPersistedFingerprintRef.current = currentFp;
       lastSavedCountsRef.current = nextCounts;
-      if (isCloudMode) {
-        lastCloudSyncedFingerprintRef.current = currentFp;
-        setHasPendingCloudChanges(false);
+      if (isCloudMode && lastCloudSyncedFingerprintRef.current !== currentFp) {
+        setHasPendingCloudChanges(true);
       } else if (user && quotaExceeded) {
         setHasPendingCloudChanges(true);
       }
@@ -1163,6 +1413,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     rolePermissionsMatrix,
     publishRecords,
     sheetsConfig,
+    deletedDefaultIds,
   ]);
 
   // Warn only if a save is actively in flight or failed to persist
@@ -1442,6 +1693,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           preparedBy: report.preparedBy,
           createdAt: serverTimestamp(),
         });
+        cloudRegistryRef.current.reports?.set(id, { ownerId: user.uid });
       } catch (error) {
         handleCloudMutationError(error, OperationType.CREATE, `saved_reports/${id}`);
       }
@@ -1456,15 +1708,43 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       setSyncNotice('Vai trò hiện tại không có quyền xóa bản ghi quan trắc.');
       return;
     }
+    const linkedCapas = capas.filter((c) => c.logId === logId);
+
     if (isCloudMode && user) {
       try {
-        await deleteDoc(doc(db, 'monitoring_logs', logId));
-        cloudRegistryRef.current.logs.delete(logId);
+        for (const linked of linkedCapas) {
+          if (!cloudRegistryRef.current.capas.has(linked.id)) continue;
+          try {
+            await deleteDoc(doc(db, 'capa_tickets', linked.id));
+            cloudRegistryRef.current.capas.delete(linked.id);
+          } catch (capaErr) {
+            if (isFirestoreCode(capaErr, 'not-found')) {
+              cloudRegistryRef.current.capas.delete(linked.id);
+            } else {
+              throw capaErr;
+            }
+          }
+        }
+        if (cloudRegistryRef.current.logs.has(logId)) {
+          try {
+            await deleteDoc(doc(db, 'monitoring_logs', logId));
+            cloudRegistryRef.current.logs.delete(logId);
+          } catch (logErr) {
+            if (isFirestoreCode(logErr, 'not-found')) {
+              cloudRegistryRef.current.logs.delete(logId);
+            } else {
+              throw logErr;
+            }
+          }
+        }
       } catch (error) {
         handleCloudMutationError(error, OperationType.DELETE, `monitoring_logs/${logId}`);
       }
     }
     setLogs((prev) => prev.filter((l) => l.id !== logId));
+    if (linkedCapas.length > 0) {
+      setCapas((prev) => prev.filter((c) => c.logId !== logId));
+    }
   };
 
   const deleteLogsByCategory = async (
@@ -1488,13 +1768,19 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
 
     if (isCloudMode && user) {
       try {
-        for (const capaChunk of chunkArray(targetCapas, 40)) {
+        const cloudCapasToDelete = targetCapas.filter((c) =>
+          cloudRegistryRef.current.capas.has(c.id)
+        );
+        const cloudLogsToDelete = targetLogs.filter((l) =>
+          cloudRegistryRef.current.logs.has(l.id)
+        );
+        for (const capaChunk of chunkArray(cloudCapasToDelete, 40)) {
           const batch = writeBatch(db);
           capaChunk.forEach((c) => batch.delete(doc(db, 'capa_tickets', c.id)));
           await batch.commit();
           capaChunk.forEach((c) => cloudRegistryRef.current.capas.delete(c.id));
         }
-        for (const logChunk of chunkArray(targetLogs, 40)) {
+        for (const logChunk of chunkArray(cloudLogsToDelete, 40)) {
           const batch = writeBatch(db);
           logChunk.forEach((l) => batch.delete(doc(db, 'monitoring_logs', l.id)));
           await batch.commit();
@@ -1582,6 +1868,25 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       cloudRegistryRef.current.accessPolicies.set(op.id, {
         ownerId: existing?.ownerId || uid,
       });
+    } else if (op.collection === 'saved_reports') {
+      const existing = cloudRegistryRef.current.reports?.get(op.id);
+      cloudRegistryRef.current.reports?.set(op.id, {
+        ownerId: existing?.ownerId || uid,
+      });
+    }
+  };
+
+  const removeDeleteOpFromCloudRegistry = (del: FirestoreDeleteOp) => {
+    if (del.collection === 'capa_tickets') {
+      cloudRegistryRef.current.capas.delete(del.id);
+    } else if (del.collection === 'monitoring_logs') {
+      cloudRegistryRef.current.logs.delete(del.id);
+    } else if (del.collection === 'saved_reports') {
+      cloudRegistryRef.current.reports?.delete(del.id);
+    } else if (del.collection === 'catalog_items') {
+      cloudRegistryRef.current.catalog.delete(del.id);
+    } else if (del.collection === 'access_policies') {
+      cloudRegistryRef.current.accessPolicies.delete(del.id);
     }
   };
 
@@ -1589,6 +1894,11 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     plan: FirestoreSyncPlan,
     uid: string
   ): Promise<void> => {
+    const buildCreateDocBody = (op: FirestoreSyncOp) =>
+      op.omitUpdatedAt
+        ? { ...op.data, createdAt: serverTimestamp() }
+        : { ...op.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() };
+
     const commitChunk = async (ops: FirestoreSyncOp[]) => {
       if (ops.length === 0) return;
       try {
@@ -1596,11 +1906,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         for (const op of ops) {
           const ref = doc(db, op.collection, op.id);
           if (op.mode === 'create') {
-            batch.set(ref, {
-              ...op.data,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+            batch.set(ref, buildCreateDocBody(op));
           } else {
             batch.update(ref, {
               ...op.data,
@@ -1624,11 +1930,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           const ref = doc(db, op.collection, op.id);
           if (op.mode === 'create') {
             try {
-              await setDoc(ref, {
-                ...op.data,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
+              await setDoc(ref, buildCreateDocBody(op));
             } catch (createErr) {
               if (
                 isFirestoreCode(createErr, 'permission-denied') &&
@@ -1638,6 +1940,13 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
                   ...op.fallbackUpdateData,
                   updatedAt: serverTimestamp(),
                 });
+              } else if (
+                isFirestoreCode(createErr, 'permission-denied') &&
+                op.collection === 'saved_reports'
+              ) {
+                // saved_reports is immutable (allow update: if false); if it already exists on Cloud, keep it
+                recordOpInCloudRegistry(op, uid);
+                continue;
               } else {
                 throw createErr;
               }
@@ -1653,7 +1962,38 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    // Phase 1: Catalog, Monitoring Logs, and Access Policies (chunks of 40)
+    const commitDeleteChunk = async (ops: FirestoreDeleteOp[]) => {
+      if (ops.length === 0) return;
+      try {
+        const batch = writeBatch(db);
+        for (const del of ops) {
+          batch.delete(doc(db, del.collection, del.id));
+        }
+        await batch.commit();
+        ops.forEach(removeDeleteOpFromCloudRegistry);
+      } catch (delChunkErr) {
+        if (
+          !isFirestoreCode(delChunkErr, 'permission-denied') &&
+          !isFirestoreCode(delChunkErr, 'not-found')
+        ) {
+          throw delChunkErr;
+        }
+        for (const del of ops) {
+          try {
+            await deleteDoc(doc(db, del.collection, del.id));
+            removeDeleteOpFromCloudRegistry(del);
+          } catch (singleErr) {
+            if (isFirestoreCode(singleErr, 'not-found')) {
+              removeDeleteOpFromCloudRegistry(del);
+            } else {
+              throw singleErr;
+            }
+          }
+        }
+      }
+    };
+
+    // Phase 1: Catalog, Monitoring Logs, Saved Reports, and Access Policies (chunks of 40)
     for (const chunk of chunkArray(plan.phase1Ops, 40)) {
       await commitChunk(chunk);
     }
@@ -1662,6 +2002,11 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     // so each batch performs <= 10 exists()/get() rule reads (well under Firestore's 20-read limit).
     for (const chunk of chunkArray(plan.phase2CapaOps, 5)) {
       await commitChunk(chunk);
+    }
+
+    // Phase 3: Overwrite cleanup — delete stale Cloud documents (capa_tickets ordered before monitoring_logs)
+    for (const chunk of chunkArray(plan.deleteOps, 40)) {
+      await commitDeleteChunk(chunk);
     }
   };
 
@@ -1760,12 +2105,53 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
 
   const deleteCatalogDoc = async (id: string): Promise<void> => {
     if (!isCloudMode || !user) return;
+    if (!cloudRegistryRef.current.catalog.has(id)) return;
     try {
       await deleteDoc(doc(db, 'catalog_items', id));
       cloudRegistryRef.current.catalog.delete(id);
     } catch (error) {
+      if (isFirestoreCode(error, 'not-found')) {
+        cloudRegistryRef.current.catalog.delete(id);
+        return;
+      }
       handleCloudMutationError(error, OperationType.DELETE, `catalog_items/${id}`);
     }
+  };
+
+  const persistDeletedDefaultIdsToCloud = async (
+    nextDeleted: DeletedDefaultIds
+  ): Promise<void> => {
+    if (!isCloudMode || !user) return;
+    await upsertCatalogDoc(
+      DELETED_DEFAULTS_DOC_ID,
+      'role_matrix',
+      'DELETED-DEFAULTS',
+      'Danh sách mục mặc định đã xóa FEC',
+      buildDeletedDefaultsCatalogPayload(nextDeleted)
+    );
+  };
+
+  const markDefaultDeleted = async (
+    bucket: DeletedDefaultBucket,
+    id: string
+  ): Promise<void> => {
+    if (!DEFAULT_BUCKET_IDS[bucket].has(id)) return;
+    const nextDeleted = addDeletedDefaultId(deletedDefaultIdsRef.current, bucket, id);
+    if (nextDeleted === deletedDefaultIdsRef.current) return;
+    deletedDefaultIdsRef.current = nextDeleted;
+    setDeletedDefaultIds(nextDeleted);
+    await persistDeletedDefaultIdsToCloud(nextDeleted);
+  };
+
+  const unmarkDefaultDeleted = async (
+    bucket: DeletedDefaultBucket,
+    id: string
+  ): Promise<void> => {
+    if (!deletedDefaultIdsRef.current[bucket].includes(id)) return;
+    const nextDeleted = removeDeletedDefaultId(deletedDefaultIdsRef.current, bucket, id);
+    deletedDefaultIdsRef.current = nextDeleted;
+    setDeletedDefaultIds(nextDeleted);
+    await persistDeletedDefaultIdsToCloud(nextDeleted);
   };
 
   const upsertArea = async (area: LabAreaConfig): Promise<void> => {
@@ -1805,9 +2191,11 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     if (isCloudMode && user) {
       await upsertCatalogDoc(area.id, 'area', area.code, area.name, payload);
     }
+    await unmarkDefaultDeleted('areas', area.id);
     setAreas((prev) => {
       const exists = prev.some((a) => a.id === area.id);
-      return exists ? prev.map((a) => (a.id === area.id ? area : a)) : [area, ...prev];
+      const next = exists ? prev.map((a) => (a.id === area.id ? area : a)) : [area, ...prev];
+      return sortAreasByCodeAsc(next);
     });
   };
 
@@ -1819,6 +2207,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     if (isCloudMode && user) {
       await deleteCatalogDoc(areaId);
     }
+    await markDefaultDeleted('areas', areaId);
     setAreas((prev) => prev.filter((a) => a.id !== areaId));
   };
 
@@ -1846,6 +2235,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     if (isCloudMode && user) {
       await upsertCatalogDoc(item.id, 'equipment', item.code, item.name, payload);
     }
+    await unmarkDefaultDeleted('equipment', item.id);
     setEquipment((prev) => {
       const exists = prev.some((e) => e.id === item.id);
       return exists ? prev.map((e) => (e.id === item.id ? item : e)) : [item, ...prev];
@@ -1860,6 +2250,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     if (isCloudMode && user) {
       await deleteCatalogDoc(itemId);
     }
+    await markDefaultDeleted('equipment', itemId);
     setEquipment((prev) => prev.filter((e) => e.id !== itemId));
   };
 
@@ -1887,6 +2278,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     if (isCloudMode && user) {
       await upsertCatalogDoc(person.id, 'personnel', person.code, person.fullName, payload);
     }
+    await unmarkDefaultDeleted('personnel', person.id);
     setPersonnel((prev) => {
       const exists = prev.some((p) => p.id === person.id);
       return exists ? prev.map((p) => (p.id === person.id ? person : p)) : [person, ...prev];
@@ -1901,6 +2293,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     if (isCloudMode && user) {
       await deleteCatalogDoc(personId);
     }
+    await markDefaultDeleted('personnel', personId);
     setPersonnel((prev) => prev.filter((p) => p.id !== personId));
   };
 
@@ -1913,10 +2306,19 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       labType: standard.labType,
       ...(standard.laboCode ? { laboCode: standard.laboCode } : {}),
       category: standard.category,
+      ...(standard.categories && standard.categories.length > 0
+        ? { categories: standard.categories }
+        : {}),
       formCode: standard.formCode,
       sopRef: standard.sopRef,
       parameterName: standard.parameterName,
+      ...(standard.parameters && standard.parameters.length > 0
+        ? { parameters: standard.parameters }
+        : {}),
       zoneScope: standard.zoneScope,
+      ...(standard.areaIds && standard.areaIds.length > 0
+        ? { areaIds: standard.areaIds }
+        : {}),
       acceptanceCriteria: standard.acceptanceCriteria,
       frequency: standard.frequency,
       exceedanceAction: standard.exceedanceAction,
@@ -1931,6 +2333,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         payload
       );
     }
+    await unmarkDefaultDeleted('standards', standard.id);
     setStandards((prev) => {
       const exists = prev.some((s) => s.id === standard.id);
       return exists ? prev.map((s) => (s.id === standard.id ? standard : s)) : [standard, ...prev];
@@ -1945,6 +2348,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     if (isCloudMode && user) {
       await deleteCatalogDoc(standardId);
     }
+    await markDefaultDeleted('standards', standardId);
     setStandards((prev) => prev.filter((s) => s.id !== standardId));
   };
 
@@ -1960,6 +2364,15 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       for (const docId of standardDocIds) {
         await deleteCatalogDoc(docId);
       }
+    }
+    if (deletedDefaultIdsRef.current.standards.length > 0) {
+      const nextDeleted: DeletedDefaultIds = {
+        ...deletedDefaultIdsRef.current,
+        standards: [],
+      };
+      deletedDefaultIdsRef.current = nextDeleted;
+      setDeletedDefaultIds(nextDeleted);
+      await persistDeletedDefaultIdsToCloud(nextDeleted);
     }
     setStandards(ISO_STANDARDS_CATALOG);
   };
@@ -2020,6 +2433,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         handleCloudMutationError(error, OperationType.WRITE, `access_policies/${policy.id}`);
       }
     }
+    await unmarkDefaultDeleted('accessPolicies', policy.id);
     setAccessPolicies((prev) => {
       const exists = prev.some((p) => p.id === policy.id);
       return exists ? prev.map((p) => (p.id === policy.id ? policy : p)) : [policy, ...prev];
@@ -2032,14 +2446,19 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       setSyncNotice(msg);
       throw new Error(msg);
     }
-    if (isCloudMode && user) {
+    if (isCloudMode && user && cloudRegistryRef.current.accessPolicies.has(policyId)) {
       try {
         await deleteDoc(doc(db, 'access_policies', policyId));
         cloudRegistryRef.current.accessPolicies.delete(policyId);
       } catch (error) {
-        handleCloudMutationError(error, OperationType.DELETE, `access_policies/${policyId}`);
+        if (isFirestoreCode(error, 'not-found')) {
+          cloudRegistryRef.current.accessPolicies.delete(policyId);
+        } else {
+          handleCloudMutationError(error, OperationType.DELETE, `access_policies/${policyId}`);
+        }
       }
     }
+    await markDefaultDeleted('accessPolicies', policyId);
     setAccessPolicies((prev) => prev.filter((p) => p.id !== policyId));
   };
 
@@ -2109,6 +2528,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         personnelCount: record.snapshotCounts.personnel,
       });
     }
+    await unmarkDefaultDeleted('publishRecords', id);
     setPublishRecords((prev) => [record, ...prev]);
     return record;
   };
@@ -2122,6 +2542,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     if (isCloudMode && user) {
       await deleteCatalogDoc(recordId);
     }
+    await markDefaultDeleted('publishRecords', recordId);
     setPublishRecords((prev) => prev.filter((r) => r.id !== recordId));
   };
 
@@ -2161,6 +2582,20 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     }
 
     const normalizedAreas = normalizeAreas(bundle.data.areas);
+    const restoredStandards = Array.isArray(bundle.data.standards)
+      ? bundle.data.standards
+      : standards;
+    const restoredDeletedDefaults = computeDeletedDefaultIdsFromDataset(
+      {
+        areas: normalizedAreas,
+        equipment: bundle.data.equipment,
+        personnel: bundle.data.personnel,
+        standards: restoredStandards,
+        publishRecords: bundle.data.publishRecords,
+        accessPolicies: bundle.data.accessPolicies,
+      },
+      getDefaultLocalSnapshot()
+    );
     let syncedToCloud = false;
     let syncedLogsCount = bundle.counts.logs;
     let syncedCapasCount = bundle.counts.capas;
@@ -2175,12 +2610,16 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           areas: normalizedAreas,
           equipment: bundle.data.equipment,
           personnel: bundle.data.personnel,
-          standards: bundle.data.standards,
+          standards: restoredStandards,
+          publishRecords: bundle.data.publishRecords,
+          reports: bundle.data.reports,
           logs: bundle.data.logs,
           capas: bundle.data.capas,
           accessPolicies: effectivePermissions.canManageAccess
             ? bundle.data.accessPolicies
             : undefined,
+          deletedDefaultIds: restoredDeletedDefaults,
+          overwrite: true,
         });
         await commitFirestoreSyncPlan(plan, uid);
         syncedToCloud = true;
@@ -2197,11 +2636,11 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     setAreas(normalizedAreas);
     setEquipment(bundle.data.equipment);
     setPersonnel(bundle.data.personnel);
-    if (Array.isArray(bundle.data.standards) && bundle.data.standards.length > 0) {
-      setStandards(bundle.data.standards);
-    }
+    setStandards(restoredStandards);
     setAccessPolicies(bundle.data.accessPolicies);
     setPublishRecords(bundle.data.publishRecords);
+    deletedDefaultIdsRef.current = restoredDeletedDefaults;
+    setDeletedDefaultIds(restoredDeletedDefaults);
 
     if (syncedToCloud) {
       setSyncNotice(
@@ -2237,6 +2676,21 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       mode
     );
     const normalizedAreas = normalizeAreas(next.areas);
+    const nextAccessPolicies =
+      parsed.data.accessPolicies && effectivePermissions.canManageAccess
+        ? next.accessPolicies
+        : accessPolicies;
+    const nextDeletedDefaults = computeDeletedDefaultIdsFromDataset(
+      {
+        areas: normalizedAreas,
+        equipment: next.equipment,
+        personnel: next.personnel,
+        standards,
+        publishRecords,
+        accessPolicies: nextAccessPolicies,
+      },
+      getDefaultLocalSnapshot()
+    );
 
     let skippedCapasMissingLog = 0;
     let fellBackToLocalDueToQuota = false;
@@ -2259,6 +2713,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
             parsed.data.accessPolicies && effectivePermissions.canManageAccess
               ? parsed.data.accessPolicies
               : undefined,
+          deletedDefaultIds: nextDeletedDefaults,
         });
         skippedCapasMissingLog = plan.skippedCapasMissingLog;
         await commitFirestoreSyncPlan(plan, uid);
@@ -2278,6 +2733,8 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     if (parsed.data.accessPolicies && effectivePermissions.canManageAccess) {
       setAccessPolicies(next.accessPolicies);
     }
+    deletedDefaultIdsRef.current = nextDeletedDefaults;
+    setDeletedDefaultIds(nextDeletedDefaults);
 
     const summaryParts = parsed.matchedTabs.map(
       (t) => `${t.sheetName}: ${t.parsedCount} dòng`
@@ -2301,6 +2758,334 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     setSyncNotice('Đang kết nối lại Cloud Firestore để tải dữ liệu mới nhất...');
   };
 
+  const buildCurrentDatasetSnapshot = (): LocalStateSnapshot => ({
+    logs,
+    capas,
+    reports,
+    areas,
+    equipment,
+    personnel,
+    standards,
+    accessPolicies,
+    rolePermissionsMatrix,
+    publishRecords,
+    sheetsConfig,
+    deletedDefaultIds,
+  });
+
+  const buildFullCloudSyncPlan = (
+    dataset: LocalStateSnapshot,
+    overwrite: boolean
+  ): FirestoreSyncPlan | null => {
+    if (!user) return null;
+    const normalizedAreas = normalizeAreas(dataset.areas);
+    const effectiveDeletedDefaults = mergeDeletedDefaultIds(
+      sanitizeDeletedDefaultIds(dataset.deletedDefaultIds),
+      computeDeletedDefaultIdsFromDataset(
+        {
+          areas: normalizedAreas,
+          equipment: dataset.equipment,
+          personnel: dataset.personnel,
+          standards: dataset.standards,
+          publishRecords: dataset.publishRecords,
+          accessPolicies: dataset.accessPolicies,
+        },
+        getDefaultLocalSnapshot()
+      )
+    );
+    return buildFirestoreSyncPlan({
+      uid: user.uid,
+      userEmail: user.email,
+      registry: cloudRegistryRef.current,
+      areas: normalizedAreas,
+      equipment: dataset.equipment,
+      personnel: dataset.personnel,
+      standards: dataset.standards,
+      publishRecords: dataset.publishRecords,
+      rolePermissionsMatrix: effectivePermissions.canManageAccess
+        ? sanitizeRolePermissionsMatrix(dataset.rolePermissionsMatrix)
+        : undefined,
+      sheetsConfig: effectivePermissions.canSyncSheets ? dataset.sheetsConfig : undefined,
+      reports: dataset.reports,
+      logs: dataset.logs,
+      capas: dataset.capas,
+      accessPolicies: effectivePermissions.canManageAccess ? dataset.accessPolicies : undefined,
+      deletedDefaultIds: effectiveDeletedDefaults,
+      overwrite,
+    });
+  };
+
+  const getCloudOverwritePreview = (options?: {
+    overwrite?: boolean;
+    usePreSignInLocal?: boolean;
+  }): FirestoreSyncPlanSummary | null => {
+    if (!isCloudMode || !user || !cloudHydrated) return null;
+    const dataset =
+      options?.usePreSignInLocal && pendingLocalBackupRef.current
+        ? pendingLocalBackupRef.current
+        : buildCurrentDatasetSnapshot();
+    const overwrite = options?.overwrite ?? cloudAutoBackupConfig.overwriteOnSync;
+    const plan = buildFullCloudSyncPlan(dataset, overwrite);
+    return plan ? summarizeSyncPlan(plan) : null;
+  };
+
+  const executeCloudBackup = async (options: {
+    dataset: LocalStateSnapshot;
+    overwrite: boolean;
+    trigger: CloudBackupTrigger;
+    silent?: boolean;
+    customLabel?: string;
+    applyDatasetToState?: boolean;
+  }): Promise<{ ok: boolean; summary: string; stats: FirestoreSyncPlanSummary }> => {
+    const emptyStats: FirestoreSyncPlanSummary = {
+      creates: 0,
+      updates: 0,
+      deletes: 0,
+      totalOperations: 0,
+    };
+
+    if (!isCloudMode || !user) {
+      const msg = quotaExceeded
+        ? 'Firestore đang tạm ngưng do đạt hạn mức miễn phí trong ngày.'
+        : 'Vui lòng đăng nhập tài khoản Google Cloud trước khi sao lưu lên Firestore.';
+      setCloudBackupStatus(quotaExceeded ? 'error' : 'offline');
+      setCloudBackupError(msg);
+      if (!options.silent) setSyncNotice(msg);
+      return { ok: false, summary: msg, stats: emptyStats };
+    }
+
+    if (cloudBackupInFlightRef.current) {
+      const msg = 'Đang có tiến trình sao lưu Google Cloud khác chạy, vui lòng đợi giây lát.';
+      return { ok: false, summary: msg, stats: emptyStats };
+    }
+
+    const plan = buildFullCloudSyncPlan(options.dataset, options.overwrite);
+    if (!plan) {
+      return { ok: false, summary: 'Không thể khởi tạo kế hoạch sao lưu Cloud.', stats: emptyStats };
+    }
+
+    const stats = summarizeSyncPlan(plan);
+    const executedAtIso = new Date().toISOString();
+    cloudBackupInFlightRef.current = true;
+    setCloudBackupStatus('backing_up');
+    setCloudBackupError(null);
+
+    try {
+      await commitFirestoreSyncPlan(plan, user.uid);
+      const normalizedAreas = normalizeAreas(options.dataset.areas);
+      const effectiveDeletedDefaults = mergeDeletedDefaultIds(
+        sanitizeDeletedDefaultIds(options.dataset.deletedDefaultIds),
+        computeDeletedDefaultIdsFromDataset(
+          {
+            areas: normalizedAreas,
+            equipment: options.dataset.equipment,
+            personnel: options.dataset.personnel,
+            standards: options.dataset.standards,
+            publishRecords: options.dataset.publishRecords,
+            accessPolicies: options.dataset.accessPolicies,
+          },
+          getDefaultLocalSnapshot()
+        )
+      );
+      const committedDataset: LocalStateSnapshot = {
+        ...options.dataset,
+        areas: normalizedAreas,
+        deletedDefaultIds: effectiveDeletedDefaults,
+      };
+      const fp = computeDatasetFingerprint(committedDataset);
+      lastCloudSyncedFingerprintRef.current = fp;
+      setHasPendingCloudChanges(false);
+      setLastCloudBackupAtIso(executedAtIso);
+      setCloudBackupStatus('synced');
+      setCloudBackupError(null);
+
+      if (options.applyDatasetToState) {
+        setLogs(committedDataset.logs);
+        setCapas(committedDataset.capas);
+        setReports(committedDataset.reports);
+        setAreas(normalizedAreas);
+        setEquipment(committedDataset.equipment);
+        setPersonnel(committedDataset.personnel);
+        setStandards(committedDataset.standards);
+        setAccessPolicies(committedDataset.accessPolicies);
+        setRolePermissionsMatrix(sanitizeRolePermissionsMatrix(committedDataset.rolePermissionsMatrix));
+        setPublishRecords(committedDataset.publishRecords);
+        setSheetsConfig(committedDataset.sheetsConfig);
+        deletedDefaultIdsRef.current = effectiveDeletedDefaults;
+        setDeletedDefaultIds(effectiveDeletedDefaults);
+      }
+
+      const modeLabel = options.overwrite ? 'Ghi đè Google Cloud' : 'Sao lưu gộp Google Cloud';
+      const formattedTime = formatSavedTimeVi(executedAtIso, true);
+      const delText = stats.deletes > 0 ? `, xóa ${stats.deletes} bản ghi thừa` : '';
+      const summary = `${modeLabel} thành công lúc ${formattedTime} (+${stats.creates} mới, ${stats.updates} cập nhật${delText}).`;
+
+      const label =
+        options.customLabel?.trim() ||
+        (options.trigger === 'auto'
+          ? 'Tự động sao lưu Google Cloud'
+          : options.trigger === 'signin_push'
+            ? 'Đẩy dữ liệu cục bộ lên Google Cloud'
+            : modeLabel);
+
+      saveLocalStateSafe(committedDataset, {
+        savedAtIso: executedAtIso,
+        fingerprint: fp,
+        target: 'cloud',
+        label,
+      });
+      lastPersistedFingerprintRef.current = fp;
+      lastSavedCountsRef.current = computeDatasetCounts(committedDataset);
+      setLastSavedAtIso(executedAtIso);
+      setLastSavedTarget('cloud');
+      setLastChangeSummary(label);
+      setSaveStatus('saved');
+
+      appendCloudHistorySafe({
+        id: makeDocId('CLD'),
+        executedAtIso,
+        trigger: options.trigger,
+        mode: options.overwrite ? 'overwrite' : 'merge',
+        status: 'success',
+        creates: stats.creates,
+        updates: stats.updates,
+        deletes: stats.deletes,
+        summary,
+      });
+
+      if (!options.silent) {
+        setSyncNotice(summary);
+      }
+      return { ok: true, summary, stats };
+    } catch (error) {
+      const errMsg =
+        error instanceof Error
+          ? error.message
+          : 'Không thể sao lưu dữ liệu lên Google Cloud Firestore.';
+      setCloudBackupStatus('error');
+      setCloudBackupError(errMsg);
+      setHasPendingCloudChanges(true);
+      appendCloudHistorySafe({
+        id: makeDocId('CLD'),
+        executedAtIso,
+        trigger: options.trigger,
+        mode: options.overwrite ? 'overwrite' : 'merge',
+        status: 'error',
+        creates: 0,
+        updates: 0,
+        deletes: 0,
+        summary: `Sao lưu Cloud lỗi: ${errMsg.slice(0, 140)}`,
+      });
+      handleCloudMutationError(error, OperationType.WRITE, 'cloud_auto_backup');
+      return { ok: false, summary: errMsg, stats: emptyStats };
+    } finally {
+      cloudBackupInFlightRef.current = false;
+    }
+  };
+
+  const overwriteCloudNow = async (options?: {
+    overwrite?: boolean;
+    usePreSignInLocal?: boolean;
+    customLabel?: string;
+  }): Promise<{ ok: boolean; summary: string; stats: FirestoreSyncPlanSummary }> => {
+    if (autoCloudTimerRef.current !== null) {
+      window.clearTimeout(autoCloudTimerRef.current);
+      autoCloudTimerRef.current = null;
+    }
+    const usePreSignIn = Boolean(options?.usePreSignInLocal && pendingLocalBackupRef.current);
+    const targetDataset = usePreSignIn
+      ? pendingLocalBackupRef.current!
+      : buildCurrentDatasetSnapshot();
+    const overwrite = options?.overwrite ?? true;
+    const res = await executeCloudBackup({
+      dataset: targetDataset,
+      overwrite,
+      trigger: usePreSignIn ? 'signin_push' : 'manual_overwrite',
+      silent: false,
+      customLabel: options?.customLabel,
+      applyDatasetToState: usePreSignIn,
+    });
+    if (res.ok && usePreSignIn) {
+      dismissPendingLocalSnapshot();
+    }
+    return res;
+  };
+
+  // Quota-safe debounced automatic Google Cloud backup whenever dataset fingerprint diverges from Cloud
+  useEffect(() => {
+    if (autoCloudTimerRef.current !== null) {
+      window.clearTimeout(autoCloudTimerRef.current);
+      autoCloudTimerRef.current = null;
+    }
+
+    if (!isCloudMode || !user || !cloudHydrated || loadingData || quotaExceeded) {
+      if (!user) {
+        setCloudBackupStatus('offline');
+      }
+      return;
+    }
+
+    const currentDataset = buildCurrentDatasetSnapshot();
+    const currentFp = computeDatasetFingerprint(currentDataset);
+
+    if (currentFp === lastCloudSyncedFingerprintRef.current) {
+      if (cloudBackupStatus === 'scheduled') {
+        setCloudBackupStatus('synced');
+      }
+      return;
+    }
+
+    if (!cloudAutoBackupConfig.enabled) {
+      setCloudBackupStatus('idle');
+      return;
+    }
+
+    const isEmptyCloudPush = lastCloudSyncedFingerprintRef.current === '__empty_cloud__';
+    const delayMs = isEmptyCloudPush
+      ? 1500
+      : Math.max(5000, cloudAutoBackupConfig.debounceSeconds * 1000);
+
+    setCloudBackupStatus('scheduled');
+    autoCloudTimerRef.current = window.setTimeout(() => {
+      autoCloudTimerRef.current = null;
+      void executeCloudBackup({
+        dataset: currentDataset,
+        overwrite: cloudAutoBackupConfigRef.current.overwriteOnSync,
+        trigger: isEmptyCloudPush ? 'signin_push' : 'auto',
+        silent: !isEmptyCloudPush,
+      });
+    }, delayMs);
+
+    return () => {
+      if (autoCloudTimerRef.current !== null) {
+        window.clearTimeout(autoCloudTimerRef.current);
+        autoCloudTimerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isCloudMode,
+    userUid,
+    cloudHydrated,
+    loadingData,
+    quotaExceeded,
+    cloudAutoBackupConfig.enabled,
+    cloudAutoBackupConfig.overwriteOnSync,
+    cloudAutoBackupConfig.debounceSeconds,
+    logs,
+    capas,
+    reports,
+    areas,
+    equipment,
+    personnel,
+    standards,
+    accessPolicies,
+    rolePermissionsMatrix,
+    publishRecords,
+    sheetsConfig,
+    deletedDefaultIds,
+  ]);
+
   const saveAllChangesNow = async (
     customLabel?: string
   ): Promise<{
@@ -2312,19 +3097,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     setSaveStatus('saving');
     setSaveError(null);
 
-    const currentDataset: LocalStateSnapshot = {
-      logs,
-      capas,
-      reports,
-      areas,
-      equipment,
-      personnel,
-      standards,
-      accessPolicies,
-      rolePermissionsMatrix,
-      publishRecords,
-      sheetsConfig,
-    };
+    const currentDataset: LocalStateSnapshot = buildCurrentDatasetSnapshot();
     const currentFp = computeDatasetFingerprint(currentDataset);
     const savedAtIso = new Date().toISOString();
     const label = customLabel?.trim() || 'Lưu thủ công toàn bộ dữ liệu';
@@ -2336,27 +3109,17 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       const needsCloudCommit =
         hasPendingCloudChanges || lastCloudSyncedFingerprintRef.current !== currentFp;
       if (needsCloudCommit) {
-        try {
-          const plan = buildFirestoreSyncPlan({
-            uid: user.uid,
-            userEmail: user.email,
-            registry: cloudRegistryRef.current,
-            areas,
-            equipment,
-            personnel,
-            standards,
-            logs,
-            capas,
-            accessPolicies: effectivePermissions.canManageAccess ? accessPolicies : undefined,
-          });
-          await commitFirestoreSyncPlan(plan, user.uid);
-          lastCloudSyncedFingerprintRef.current = currentFp;
-          setHasPendingCloudChanges(false);
+        const cloudResult = await executeCloudBackup({
+          dataset: currentDataset,
+          overwrite: cloudAutoBackupConfig.overwriteOnSync,
+          trigger: 'manual_overwrite',
+          silent: true,
+          customLabel: label,
+        });
+        if (cloudResult.ok) {
           cloudSyncedNow = true;
-        } catch (error) {
+        } else {
           finalTarget = 'local';
-          setHasPendingCloudChanges(true);
-          handleCloudMutationError(error, OperationType.WRITE, 'manual_save_sync');
         }
       } else {
         cloudSyncedNow = true;
@@ -2413,9 +3176,24 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
 
     setSaveStatus('saving');
     const normalizedAreas = normalizeAreas(found.data.areas);
+    const restoredDeletedDefaults = mergeDeletedDefaultIds(
+      sanitizeDeletedDefaultIds(found.data.deletedDefaultIds),
+      computeDeletedDefaultIdsFromDataset(
+        {
+          areas: normalizedAreas,
+          equipment: found.data.equipment,
+          personnel: found.data.personnel,
+          standards: found.data.standards,
+          publishRecords: found.data.publishRecords,
+          accessPolicies: found.data.accessPolicies,
+        },
+        getDefaultLocalSnapshot()
+      )
+    );
     const restoredDataset: LocalStateSnapshot = {
       ...found.data,
       areas: normalizedAreas,
+      deletedDefaultIds: restoredDeletedDefaults,
     };
 
     let syncedCloud = false;
@@ -2429,11 +3207,15 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           equipment: restoredDataset.equipment,
           personnel: restoredDataset.personnel,
           standards: restoredDataset.standards,
+          publishRecords: restoredDataset.publishRecords,
+          reports: restoredDataset.reports,
           logs: restoredDataset.logs,
           capas: restoredDataset.capas,
           accessPolicies: effectivePermissions.canManageAccess
             ? restoredDataset.accessPolicies
             : undefined,
+          deletedDefaultIds: restoredDeletedDefaults,
+          overwrite: true,
         });
         await commitFirestoreSyncPlan(plan, user.uid);
         syncedCloud = true;
@@ -2469,6 +3251,8 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     setRolePermissionsMatrix(sanitizeRolePermissionsMatrix(restoredDataset.rolePermissionsMatrix));
     setPublishRecords(restoredDataset.publishRecords);
     setSheetsConfig(restoredDataset.sheetsConfig);
+    deletedDefaultIdsRef.current = restoredDeletedDefaults;
+    setDeletedDefaultIds(restoredDeletedDefaults);
     setLastSavedAtIso(restoredAtIso);
     setLastSavedTarget(syncedCloud ? 'cloud' : 'local');
     setLastChangeSummary(`Khôi phục mốc ${formatSavedTimeVi(found.savedAtIso, true)}`);
@@ -2499,6 +3283,8 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     setRolePermissionsMatrix(DEFAULT_ROLE_PERMISSIONS_MATRIX);
     setPublishRecords(DEFAULT_PUBLISH_RECORDS);
     setSheetsConfig(null);
+    deletedDefaultIdsRef.current = EMPTY_DELETED_DEFAULT_IDS;
+    setDeletedDefaultIds(EMPTY_DELETED_DEFAULT_IDS);
     setActiveRoleOverride(null);
     setSyncNotice('Đã khôi phục bộ dữ liệu mẫu chuẩn ISO 17025/GLP và danh mục gốc.');
   };
@@ -2570,6 +3356,16 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         saveAllChangesNow,
         restoreFromCheckpoint,
         deleteCheckpoint,
+        cloudAutoBackupConfig,
+        updateCloudAutoBackupConfig,
+        cloudBackupStatus,
+        lastCloudBackupAtIso,
+        cloudBackupError,
+        cloudBackupHistory,
+        pendingLocalSnapshotMeta,
+        dismissPendingLocalSnapshot,
+        getCloudOverwritePreview,
+        overwriteCloudNow,
       }}
     >
       {children}

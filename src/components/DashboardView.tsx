@@ -8,6 +8,7 @@ import {
   Microscope,
   ShieldAlert,
 } from 'lucide-react';
+import { sortAreasByCodeAsc } from '../domain/catalogData';
 import {
   ACTIVE_MONITORING_CATEGORIES,
   CATEGORY_LABELS,
@@ -71,8 +72,14 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
     return map;
   }, [logs]);
 
-  const microAreas = areas.filter((a) => a.labType === 'micro');
-  const chemAreas = areas.filter((a) => a.labType === 'chem');
+  const microAreas = useMemo(
+    () => sortAreasByCodeAsc(areas.filter((a) => a.labType === 'micro')),
+    [areas]
+  );
+  const chemAreas = useMemo(
+    () => sortAreasByCodeAsc(areas.filter((a) => a.labType === 'chem')),
+    [areas]
+  );
 
   // SVG Chart dimensions
   const svgW = 680;

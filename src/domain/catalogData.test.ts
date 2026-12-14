@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildMonitoringCatalogOptions,
+  buildTempRhStandardOptions,
   DEFAULT_EQUIPMENT_CATALOG,
   DEFAULT_PERSONNEL_CATALOG,
   evaluateCalibrationStatus,
+  extractStandardLabScope,
+  filterAreasByLabo,
   findAreaCodeConflict,
   findDuplicateAreaCodes,
   findDuplicateEquipmentCodes,
@@ -13,11 +16,23 @@ import {
   findPersonnelCodeConflict,
   formatAreaCategoryLabels,
   formatPersonnelResponsibilities,
+  formatStandardAreaSummary,
+  formatStandardCategories,
+  formatStandardParameters,
+  formatStandardZoneScope,
   generateAreasCsv,
   generateStandardsCsv,
+  getDefaultAcceptanceGroupForCategory,
+  getDefaultLaboForLabScope,
+  getLabScopeForLabo,
+  hasAcceptanceCriterion,
   inferLaboFromAreaCode,
   ISO_STANDARDS_CATALOG,
   parsePersonnelResponsibilities,
+  parseStandardParameters,
+  parseTempRhLimitsFromText,
+  resolveAreaLaboCode,
+  PRESET_ACCEPTANCE_CRITERIA_GROUPS,
   PRESET_AREA_CODES,
   PRESET_AREA_NAMES,
   PRESET_PERSONNEL_CODES,
@@ -26,7 +41,9 @@ import {
   PRESET_STANDARD_PARAMETERS,
   resolveMonitoringTarget,
   slugifyAreaCodeToAsciiId,
+  sortAreasByCodeAsc,
   sortPersonnelByCodeAsc,
+  toggleAcceptanceCriterion,
   validateAreaDraft,
   validateEquipmentDraft,
   validatePersonnelDraft,
@@ -48,6 +65,13 @@ import {
   getDefaultUvLimits,
   LAB_AREAS,
 } from './isoRules';
+import {
+  applyAllExceedanceSuggestions,
+  getSopExceedanceSuggestionsForCategories,
+  hasExceedanceSuggestion,
+  SOP_BRANCHES,
+  toggleExceedanceSuggestion,
+} from './sopData';
 import {
   SEED_CAPA_TICKETS,
   SEED_MONITORING_LOGS,
@@ -715,8 +739,8 @@ test('validateStandardDraft validates required fields, preserves ID on edit, gen
 
   assert.deepEqual(PRESET_STANDARD_LABOS, ['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP']);
   assert.deepEqual(PRESET_STANDARD_LAB_SCOPES, ['Sinh học', 'Hóa học']);
-  assert.equal(PRESET_STANDARD_PARAMETERS.length, 12);
-  assert.equal(PRESET_STANDARD_PARAMETERS.includes('Độ ẩm'), true);
+  assert.equal(PRESET_STANDARD_PARAMETERS.length, 11);
+  assert.equal(PRESET_STANDARD_PARAMETERS[0], 'Nhiệt độ & Độ ẩm');
   assert.equal(PRESET_STANDARD_PARAMETERS.includes('DNA ngoại nhiễm'), true);
 
   const pttpStandard = validateStandardDraft(
@@ -896,5 +920,379 @@ test('validateAreaDraft and helpers support Khối lượng, UV, balance mass, a
   );
   assert.equal(invalidOven.ok, false);
 });
+
+test('sortAreasByCodeAsc sorts area codes naturally in Vietnamese order and applies to CSV and monitoring options', () => {
+  const unsorted = [
+    { ...LAB_AREAS[0], id: 'a-10', code: 'VSCĐ-10', name: 'Khu 10' },
+    { ...LAB_AREAS[0], id: 'a-blank', code: '-', name: 'Chưa gán' },
+    { ...LAB_AREAS[0], id: 'a-02', code: 'VSCĐ-02', name: 'Khu 2' },
+    { ...LAB_AREAS[0], id: 'a-hccd', code: 'HCCĐ-01', name: 'Hóa cơ bản' },
+    { ...LAB_AREAS[0], id: 'a-01', code: 'VSCĐ-01', name: 'Khu 1' },
+    { ...LAB_AREAS[0], id: 'a-shpt', code: 'SHPT-02', name: 'SHPT 2' },
+  ];
+
+  const sorted = sortAreasByCodeAsc(unsorted);
+  assert.deepEqual(
+    sorted.map((a) => a.code),
+    ['HCCĐ-01', 'SHPT-02', 'VSCĐ-01', 'VSCĐ-02', 'VSCĐ-10', '-']
+  );
+
+  // CSV export rows follow sorted area code order
+  const csvLines = generateAreasCsv(unsorted).replace(/^\uFEFF/, '').split('\r\n');
+  assert.equal(csvLines[1].startsWith('HCCĐ-01,'), true);
+  assert.equal(csvLines[2].startsWith('SHPT-02,'), true);
+  assert.equal(csvLines[3].startsWith('VSCĐ-01,'), true);
+  assert.equal(csvLines[4].startsWith('VSCĐ-02,'), true);
+  assert.equal(csvLines[5].startsWith('VSCĐ-10,'), true);
+
+  // Monitoring catalog options sort matchingAreas by code ascending
+  const groups = buildMonitoringCatalogOptions(unsorted, DEFAULT_EQUIPMENT_CATALOG, 'temp_rh');
+  assert.deepEqual(
+    groups.matchingAreas.map((a) => a.code),
+    ['HCCĐ-01', 'SHPT-02', 'VSCĐ-01', 'VSCĐ-02', 'VSCĐ-10', '-']
+  );
+});
+
+test('standard multi-select parameters (merged Nhiệt độ & Độ ẩm) and multi-select areas format, parse, and validate cleanly', () => {
+  const formattedParams = formatStandardParameters(['TPC', 'Nhiệt độ & Độ ẩm']);
+  assert.equal(formattedParams, 'Nhiệt độ & Độ ẩm · TPC');
+
+  const parsedFromText = parseStandardParameters(formattedParams);
+  assert.deepEqual(parsedFromText.selected, ['Nhiệt độ & Độ ẩm', 'TPC']);
+  assert.equal(parsedFromText.customLabel, '');
+
+  const parsedLegacySplit = parseStandardParameters({ parameters: ['Nhiệt độ', 'Độ ẩm', 'TPC'] });
+  assert.deepEqual(parsedLegacySplit.selected, ['Nhiệt độ & Độ ẩm', 'TPC']);
+  assert.equal(parsedLegacySplit.customLabel, '');
+
+  const parsedLegacy = parseStandardParameters('Nhiệt độ & Độ ẩm khu vực thử nghiệm Vi sinh');
+  assert.deepEqual(parsedLegacy.selected, []);
+  assert.equal(parsedLegacy.customLabel, 'Nhiệt độ & Độ ẩm khu vực thử nghiệm Vi sinh');
+
+  const areaA = LAB_AREAS[0];
+  const areaB = LAB_AREAS[1];
+  const multiScope = formatStandardZoneScope(
+    'Sinh học',
+    [areaA.id, areaB.id],
+    LAB_AREAS
+  );
+  assert.equal(multiScope, 'Sinh học · PTN-SHPT-02, PTN-VS-01');
+  assert.equal(extractStandardLabScope(multiScope, 'micro', true), 'Sinh học');
+
+  const saved = validateStandardDraft(
+    {
+      labType: 'micro',
+      laboCode: 'VSCĐ',
+      category: 'temp_rh',
+      formCode: 'BMCL-05/23',
+      sopRef: 'HDVS 001 (§4.1)',
+      parameterName: formattedParams,
+      parameters: ['Nhiệt độ & Độ ẩm', 'TPC'],
+      zoneScope: multiScope,
+      areaIds: [areaA.id, areaB.id],
+      acceptanceCriteria: '18–27 °C · ≤ 70% RH',
+      frequency: 'Hàng ngày',
+      exceedanceAction: 'Điều chỉnh HVAC và ghi nhận lại.',
+    },
+    ISO_STANDARDS_CATALOG
+  );
+  assert.equal(saved.ok, true);
+  if (saved.ok) {
+    assert.deepEqual(saved.item.parameters, ['Nhiệt độ & Độ ẩm', 'TPC']);
+    assert.deepEqual(saved.item.areaIds, [areaA.id, areaB.id]);
+    assert.equal(saved.item.parameterName, 'Nhiệt độ & Độ ẩm · TPC');
+    assert.equal(saved.item.zoneScope, 'Sinh học · PTN-SHPT-02, PTN-VS-01');
+  }
+});
+
+test('PRESET_ACCEPTANCE_CRITERIA_GROUPS merges Nhiệt độ & Độ ẩm and toggles criteria cleanly', () => {
+  const groupLabels = PRESET_ACCEPTANCE_CRITERIA_GROUPS.map((g) => g.label);
+  assert.deepEqual(groupLabels, [
+    'Nhiệt độ & Độ ẩm',
+    'Vi sinh bề mặt',
+    'Vi sinh không khí',
+    'Hiệu năng đèn UV',
+    'Chất lượng nước cất',
+  ]);
+  for (const group of PRESET_ACCEPTANCE_CRITERIA_GROUPS) {
+    assert.ok(group.options.length >= 3, `Group ${group.label} should have preset options`);
+  }
+
+  const surfaceGroup = PRESET_ACCEPTANCE_CRITERIA_GROUPS[1];
+  assert.equal(surfaceGroup.options.length, 3);
+  assert.equal(
+    surfaceGroup.options[0].label,
+    'Tủ An toàn sinh học: < 1 CFU/cm² · VSV gây bệnh/DNA: Không có'
+  );
+  assert.equal(
+    surfaceGroup.options[1].label,
+    'Khu vực Chuẩn bị mẫu/Cấy mẫu: ≤ 5 CFU/cm² · VSV gây bệnh/DNA: Không có'
+  );
+
+  const tempRhGroup = PRESET_ACCEPTANCE_CRITERIA_GROUPS[0];
+  assert.equal(tempRhGroup.options[0].label, 'Lab Sinh (18,0–27,0 °C)');
+  assert.equal(
+    tempRhGroup.options[1].label,
+    'Lưu và bảo quản môi trường nuôi cấy chưa pha chế (10,0–30,0 °C)'
+  );
+  assert.equal(tempRhGroup.options[1].value, 'Nhiệt độ: 10,0–30,0 °C');
+  assert.equal(tempRhGroup.options[2].label, 'Khu vực cân Lab Hóa (20,0–25,0 °C)');
+  assert.equal(tempRhGroup.options[3].label, 'Lưu hóa chất & chất chuẩn (15,0–25,0 °C)');
+  assert.equal(tempRhGroup.options.some((o) => o.id === 'temp-media-store'), false);
+  assert.equal(tempRhGroup.options.some((o) => o.id === 'temp-fridge-2-8'), false);
+  assert.equal(tempRhGroup.options.some((o) => o.id === 'temp-freezer-neg20'), false);
+  assert.equal(tempRhGroup.options.some((o) => o.id === 'temp-incubator-37'), false);
+  assert.equal(tempRhGroup.options.some((o) => o.id === 'temp-incubator-30'), false);
+  assert.equal(tempRhGroup.options[4].label, 'Labo VSCĐ (≤ 70 %RH)');
+  assert.equal(
+    tempRhGroup.options[5].label,
+    'Lưu và bảo quản môi trường nuôi cấy chưa pha chế/Hóa chất (< 60,0 %RH)'
+  );
+  assert.equal(tempRhGroup.options[6].label, 'Khu vực cân (35,0–60,0 %RH)');
+  assert.equal(tempRhGroup.options[7].label, 'Labo SHPT (40,0–65,0 %RH)');
+
+  const tempOpt = tempRhGroup.options[0].value;
+  const rhOpt = tempRhGroup.options.find((o) => o.id === 'rh-lab-70')!.value;
+  const waterOpt = PRESET_ACCEPTANCE_CRITERIA_GROUPS[4].options[0].value;
+
+  let val = toggleAcceptanceCriterion('', tempOpt);
+  assert.equal(val, tempOpt);
+  assert.equal(hasAcceptanceCriterion(val, tempOpt), true);
+
+  val = toggleAcceptanceCriterion(val, rhOpt);
+  assert.equal(val, `${tempOpt} · ${rhOpt}`);
+  assert.equal(hasAcceptanceCriterion(val, tempOpt), true);
+  assert.equal(hasAcceptanceCriterion(val, rhOpt), true);
+
+  val = toggleAcceptanceCriterion(val, waterOpt);
+  assert.equal(hasAcceptanceCriterion(val, waterOpt), true);
+
+  // Removing the middle item preserves leading & trailing items cleanly
+  val = toggleAcceptanceCriterion(val, rhOpt);
+  assert.equal(val, `${tempOpt} · ${waterOpt}`);
+  assert.equal(hasAcceptanceCriterion(val, rhOpt), false);
+
+  // Removing remaining items returns empty string
+  val = toggleAcceptanceCriterion(val, tempOpt);
+  assert.equal(val, waterOpt);
+  val = toggleAcceptanceCriterion(val, waterOpt);
+  assert.equal(val, '');
+
+  assert.equal(getDefaultAcceptanceGroupForCategory('temp_rh'), 'temp_rh');
+  assert.equal(getDefaultAcceptanceGroupForCategory('surface_micro'), 'surface_micro');
+  assert.equal(getDefaultAcceptanceGroupForCategory('air_micro'), 'air_micro');
+  assert.equal(getDefaultAcceptanceGroupForCategory('uv_efficacy'), 'uv_efficacy');
+
+  // Multi-category validation rejects empty categories and preserves multiple categories
+  const emptyCatResult = validateStandardDraft(
+    {
+      labType: 'micro',
+      laboCode: 'VSCĐ',
+      category: 'temp_rh',
+      categories: [],
+      formCode: 'BM-MULTI-01',
+      sopRef: 'HDVS 001',
+      parameterName: 'Nhiệt độ · Độ ẩm',
+      parameters: ['Nhiệt độ', 'Độ ẩm'],
+      zoneScope: 'Sinh học',
+      acceptanceCriteria: 'Nhiệt độ: 18,0–27,0 °C',
+      frequency: 'Hàng ngày',
+      exceedanceAction: 'Kiểm tra và lập CAPA',
+    },
+    ISO_STANDARDS_CATALOG
+  );
+  assert.equal(emptyCatResult.ok, false);
+
+  const multiCatResult = validateStandardDraft(
+    {
+      labType: 'micro',
+      laboCode: 'VSCĐ',
+      category: 'temp_rh',
+      categories: ['temp_rh', 'surface_micro', 'air_micro', 'uv_efficacy'],
+      formCode: 'BM-MULTI-01',
+      sopRef: 'HDVS 001',
+      parameterName: 'Nhiệt độ · Độ ẩm',
+      parameters: ['Nhiệt độ', 'Độ ẩm'],
+      zoneScope: 'Sinh học',
+      acceptanceCriteria: 'Nhiệt độ: 18,0–27,0 °C',
+      frequency: 'Hàng ngày',
+      exceedanceAction: 'Kiểm tra và lập CAPA',
+    },
+    ISO_STANDARDS_CATALOG
+  );
+  assert.equal(multiCatResult.ok, true);
+  if (multiCatResult.ok) {
+    assert.equal(multiCatResult.item.category, 'temp_rh');
+    assert.deepEqual(multiCatResult.item.categories, [
+      'temp_rh',
+      'surface_micro',
+      'air_micro',
+      'uv_efficacy',
+    ]);
+  }
+});
+
+test('filterAreasByLabo, Lab/Labo sync helpers, and Standards table formatters work accurately', () => {
+  assert.equal(getLabScopeForLabo('VSCĐ'), 'Sinh học');
+  assert.equal(getLabScopeForLabo('SHPT'), 'Sinh học');
+  assert.equal(getLabScopeForLabo('HCCĐ'), 'Hóa học');
+  assert.equal(getLabScopeForLabo('PTTP'), 'Hóa học');
+  assert.equal(getDefaultLaboForLabScope('Sinh học'), 'VSCĐ');
+  assert.equal(getDefaultLaboForLabScope('Hóa học'), 'HCCĐ');
+
+  const vscdAreas = filterAreasByLabo(LAB_AREAS, 'VSCĐ');
+  const shptAreas = filterAreasByLabo(LAB_AREAS, 'SHPT');
+  const hccdAreas = filterAreasByLabo(LAB_AREAS, 'HCCĐ');
+  const pttpAreas = filterAreasByLabo(LAB_AREAS, 'PTTP');
+
+  assert.equal(vscdAreas.length, 5);
+  assert.ok(vscdAreas.every((a) => resolveAreaLaboCode(a) === 'VSCĐ'));
+  assert.deepEqual(
+    shptAreas.map((a) => a.code),
+    ['PTN-SHPT-02']
+  );
+  assert.deepEqual(
+    hccdAreas.map((a) => a.code),
+    ['KHO-HH-CRM', 'PTN-HH-01']
+  );
+  assert.deepEqual(
+    pttpAreas.map((a) => a.code),
+    ['PTN-HH-CAN']
+  );
+
+  // Fallback labo resolution when laboCode is omitted
+  const inferredShpt = resolveAreaLaboCode({
+    ...LAB_AREAS[0],
+    code: 'SHPT-03',
+    laboCode: undefined,
+  });
+  assert.equal(inferredShpt, 'SHPT');
+
+  const multiStd = {
+    ...ISO_STANDARDS_CATALOG[0],
+    categories: ['temp_rh', 'surface_micro', 'uv_efficacy'] as ('temp_rh' | 'surface_micro' | 'uv_efficacy')[],
+    areaIds: ['vs-testing-1', 'vs-media-store'],
+  };
+  assert.deepEqual(formatStandardCategories(multiStd), [
+    'Nhiệt độ & Độ ẩm',
+    'Vi sinh bề mặt',
+    'Hiệu năng đèn UV',
+  ]);
+  assert.deepEqual(formatStandardAreaSummary(multiStd, LAB_AREAS), [
+    'KHO-MT-01 — Kho Môi trường chưa pha & Hóa chất Vi sinh',
+    'PTN-VS-01 — Phòng Thử nghiệm Vi sinh chính',
+  ]);
+
+  // Legacy standard without areaIds falls back to zoneScope and single category
+  assert.deepEqual(formatStandardCategories(ISO_STANDARDS_CATALOG[2]), ['Vi sinh bề mặt']);
+  assert.deepEqual(formatStandardAreaSummary(ISO_STANDARDS_CATALOG[0], LAB_AREAS), [
+    ISO_STANDARDS_CATALOG[0].zoneScope,
+  ]);
+});
+
+test('SOP-linked exceedance suggestions map each monitoring category to Quy trình and toggle/apply cleanly', () => {
+  assert.equal(SOP_BRANCHES.length, 4);
+
+  const tempSuggestions = getSopExceedanceSuggestionsForCategories(['temp_rh']);
+  assert.equal(tempSuggestions.length, 3);
+  assert.equal(
+    tempSuggestions[0].value,
+    'RH > 70%: Tăng cường kiểm tra TPC và Nấm mốc/men.'
+  );
+  assert.equal(
+    tempSuggestions[2].value,
+    'RH vượt ngưỡng (35–60%): Tạm ngưng cân, kiểm tra lại độ ổn định.'
+  );
+
+  const surfSuggestions = getSopExceedanceSuggestionsForCategories(['surface_micro']);
+  assert.equal(surfSuggestions.length, 1);
+  assert.match(surfSuggestions[0].value, /HDVS 002/);
+
+  const airSuggestions = getSopExceedanceSuggestionsForCategories(['air_micro']);
+  assert.equal(airSuggestions.length, 4);
+  assert.match(airSuggestions[0].value, /Chiếu UV/);
+
+  const uvSuggestions = getSopExceedanceSuggestionsForCategories(['uv_efficacy']);
+  assert.equal(uvSuggestions.length, 1);
+  assert.match(uvSuggestions[0].value, /bóng đèn UV mới/);
+
+  // Multi-category combination includes suggestions from all selected categories in order
+  const multiSuggestions = getSopExceedanceSuggestionsForCategories([
+    'surface_micro',
+    'uv_efficacy',
+  ]);
+  assert.equal(multiSuggestions.length, 2);
+  assert.equal(multiSuggestions[0].category, 'surface_micro');
+  assert.equal(multiSuggestions[1].category, 'uv_efficacy');
+
+  // Toggle add & remove preserves other selections cleanly
+  let actionText = toggleExceedanceSuggestion('', tempSuggestions[0].value);
+  assert.equal(hasExceedanceSuggestion(actionText, tempSuggestions[0].value), true);
+  actionText = toggleExceedanceSuggestion(actionText, tempSuggestions[1].value);
+  assert.equal(
+    actionText,
+    `${tempSuggestions[0].value} · ${tempSuggestions[1].value}`
+  );
+  actionText = toggleExceedanceSuggestion(actionText, tempSuggestions[0].value);
+  assert.equal(actionText, tempSuggestions[1].value);
+
+  // Apply all adds missing suggestions without duplicating existing ones
+  const allApplied = applyAllExceedanceSuggestions(actionText, tempSuggestions);
+  for (const s of tempSuggestions) {
+    assert.equal(hasExceedanceSuggestion(allApplied, s.value), true);
+  }
+});
+
+test('buildTempRhStandardOptions and parseTempRhLimitsFromText link Ngưỡng tham chiếu to Area Temp/RH selector', () => {
+  const opts = buildTempRhStandardOptions(ISO_STANDARDS_CATALOG, LAB_AREAS);
+  assert.equal(opts.length, 3);
+  assert.equal(opts[0].value, 'std::std-vs-temp-1');
+  assert.deepEqual(opts[0].limits, {
+    minTempC: 18,
+    maxTempC: 27,
+    minRhPct: null,
+    maxRhPct: 70,
+    maxRhStrict: false,
+  });
+
+  assert.equal(opts[1].value, 'std::std-vs-temp-2');
+  assert.deepEqual(opts[1].limits, {
+    minTempC: null,
+    maxTempC: 25,
+    minRhPct: null,
+    maxRhPct: 60,
+    maxRhStrict: true,
+  });
+
+  const parsedBalance = parseTempRhLimitsFromText(
+    'Nhiệt độ: 20,0–25,0 °C · Độ ẩm: 35,0–60,0 %RH',
+    'chem_balance_instrument'
+  );
+  assert.deepEqual(parsedBalance, {
+    minTempC: 20,
+    maxTempC: 25,
+    minRhPct: 35,
+    maxRhPct: 60,
+    maxRhStrict: false,
+  });
+
+  const parsedCustomStorage = parseTempRhLimitsFromText(
+    'Nhiệt độ: 10,0–30,0 °C · Độ ẩm: < 60,0 %RH',
+    'storage_media_chem'
+  );
+  assert.deepEqual(parsedCustomStorage, {
+    minTempC: 10,
+    maxTempC: 30,
+    minRhPct: null,
+    maxRhPct: 60,
+    maxRhStrict: true,
+  });
+});
+
+
+
+
+
+
 
 
