@@ -40,6 +40,12 @@ import {
   evaluateAirMicro,
   evaluateSurfaceMicro,
   evaluateTempRh,
+  formatMassLimitsShort,
+  formatOvenTempLimitsShort,
+  formatUvLimitsShort,
+  getDefaultMassLimits,
+  getDefaultOvenTempLimits,
+  getDefaultUvLimits,
   LAB_AREAS,
 } from './isoRules';
 import {
@@ -793,4 +799,102 @@ test('validateAreaDraft and formatAreaCategoryLabels support splitting Nhiệt �
   );
   assert.equal(neitherSelected.ok, false);
 });
+
+test('validateAreaDraft and helpers support Khối lượng, UV, balance mass, and oven temperature thresholds', () => {
+  assert.equal(formatUvLimitsShort(getDefaultUvLimits('uv_strict')), 'Giảm ≥ 90% · ≤ 1500 giờ');
+  assert.equal(
+    formatMassLimitsShort(getDefaultMassLimits('analytical_balance')),
+    '± 0.2 mg · Quả chuẩn 100 g'
+  );
+  assert.equal(
+    formatOvenTempLimitsShort(getDefaultOvenTempLimits('drying_oven_105')),
+    'Đặt 105 °C · 103–107 °C'
+  );
+
+  // Standalone Khối lượng + Oven temp without room Temp/RH
+  const balanceOvenArea = validateAreaDraft(
+    {
+      code: 'PTTP-05',
+      name: 'Cân kỹ thuật & Tủ sấy',
+      labType: 'chem',
+      laboCode: 'PTTP',
+      categories: [],
+      monitorTemperature: false,
+      monitorHumidity: false,
+      monitorMass: true,
+      monitorOvenTemp: true,
+      massZone: 'precision_balance',
+      customMass: { maxTolerance: 1.5, unit: 'mg', checkWeightG: 200 },
+      ovenTempZone: 'drying_oven_105',
+      customOvenTemp: { targetTempC: 105, minTempC: 103, maxTempC: 107 },
+    },
+    LAB_AREAS
+  );
+  assert.equal(balanceOvenArea.ok, true);
+  if (balanceOvenArea.ok) {
+    assert.equal(balanceOvenArea.area.monitorMass, true);
+    assert.equal(balanceOvenArea.area.monitorOvenTemp, true);
+    assert.equal(balanceOvenArea.area.monitorTemperature, false);
+    assert.equal(balanceOvenArea.area.monitorHumidity, false);
+    assert.deepEqual(formatAreaCategoryLabels(balanceOvenArea.area), [
+      'Khối lượng',
+      'Nhiệt độ tủ ấm/tủ sấy',
+    ]);
+    assert.deepEqual(balanceOvenArea.area.customMass, {
+      maxTolerance: 1.5,
+      unit: 'mg',
+      checkWeightG: 200,
+    });
+    assert.deepEqual(balanceOvenArea.area.customOvenTemp, {
+      targetTempC: 105,
+      minTempC: 103,
+      maxTempC: 107,
+    });
+  }
+
+  // Invalid custom bounds are rejected
+  const invalidUv = validateAreaDraft(
+    {
+      code: 'VSCĐ-09',
+      name: 'Đèn UV thử nghiệm',
+      labType: 'micro',
+      categories: ['uv_efficacy'],
+      uvZone: 'uv_standard',
+      customUv: { minReductionPct: 120, maxLampHours: 2000 },
+    },
+    LAB_AREAS
+  );
+  assert.equal(invalidUv.ok, false);
+
+  const invalidMass = validateAreaDraft(
+    {
+      code: 'PTTP-04',
+      name: 'Cân phân tích 01',
+      labType: 'chem',
+      categories: [],
+      monitorTemperature: false,
+      monitorHumidity: false,
+      monitorMass: true,
+      customMass: { maxTolerance: 0, unit: 'mg', checkWeightG: 100 },
+    },
+    LAB_AREAS
+  );
+  assert.equal(invalidMass.ok, false);
+
+  const invalidOven = validateAreaDraft(
+    {
+      code: 'VSCĐ-10',
+      name: 'Tủ ấm 37 độ',
+      labType: 'micro',
+      categories: [],
+      monitorTemperature: false,
+      monitorHumidity: false,
+      monitorOvenTemp: true,
+      customOvenTemp: { targetTempC: 37, minTempC: 39, maxTempC: 36 },
+    },
+    LAB_AREAS
+  );
+  assert.equal(invalidOven.ok, false);
+});
+
 

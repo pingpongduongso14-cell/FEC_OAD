@@ -195,7 +195,9 @@ export function DataCatalogView({
   const [customMassLimits, setCustomMassLimits] = useState<CustomMassLimits | null>(null);
   const [editingOvenTempLimits, setEditingOvenTempLimits] = useState<boolean>(false);
   const [customOvenTempLimits, setCustomOvenTempLimits] = useState<CustomOvenTempLimits | null>(null);
-  const [activeSpecializedTab, setActiveSpecializedTab] = useState<'uv' | 'mass' | 'oven'>('uv');
+  const [activeThresholdTab, setActiveThresholdTab] = useState<
+    'temp_rh' | 'surface' | 'air' | 'uv' | 'mass' | 'oven'
+  >('temp_rh');
 
   // Equipment form state
   const [editingEqId, setEditingEqId] = useState<string | undefined>(undefined);
@@ -413,7 +415,7 @@ export function DataCatalogView({
     setCustomMassLimits(null);
     setEditingOvenTempLimits(false);
     setCustomOvenTempLimits(null);
-    setActiveSpecializedTab('uv');
+    setActiveThresholdTab('temp_rh');
 
     setEditingEqId(undefined);
     setEqCode('');
@@ -487,14 +489,20 @@ export function DataCatalogView({
     setEditingMassLimits(Boolean(area.customMass));
     setCustomOvenTempLimits(area.customOvenTemp ? { ...area.customOvenTemp } : null);
     setEditingOvenTempLimits(Boolean(area.customOvenTemp));
-    if (nextCats.includes('uv_efficacy')) {
-      setActiveSpecializedTab('uv');
+    if (hasTempRh && (area.monitorTemperature !== false || area.monitorHumidity !== false)) {
+      setActiveThresholdTab('temp_rh');
+    } else if (nextCats.includes('surface_micro')) {
+      setActiveThresholdTab('surface');
+    } else if (nextCats.includes('air_micro')) {
+      setActiveThresholdTab('air');
+    } else if (nextCats.includes('uv_efficacy')) {
+      setActiveThresholdTab('uv');
     } else if (area.monitorMass) {
-      setActiveSpecializedTab('mass');
+      setActiveThresholdTab('mass');
     } else if (area.monitorOvenTemp) {
-      setActiveSpecializedTab('oven');
+      setActiveThresholdTab('oven');
     } else {
-      setActiveSpecializedTab('uv');
+      setActiveThresholdTab('temp_rh');
     }
     setFormOpen(true);
   };
@@ -576,8 +584,10 @@ export function DataCatalogView({
   const toggleAreaCategory = (cat: MonitoringCategory) => {
     setAreaCategories((prev) => {
       const exists = prev.includes(cat);
-      if (!exists && cat === 'uv_efficacy') {
-        setActiveSpecializedTab('uv');
+      if (!exists) {
+        if (cat === 'surface_micro') setActiveThresholdTab('surface');
+        else if (cat === 'air_micro') setActiveThresholdTab('air');
+        else if (cat === 'uv_efficacy') setActiveThresholdTab('uv');
       }
       return exists ? prev.filter((c) => c !== cat) : [...prev, cat];
     });
@@ -586,7 +596,7 @@ export function DataCatalogView({
   const toggleAreaMassFlag = () => {
     setAreaMonitorMass((prev) => {
       const next = !prev;
-      if (next) setActiveSpecializedTab('mass');
+      if (next) setActiveThresholdTab('mass');
       return next;
     });
   };
@@ -594,6 +604,7 @@ export function DataCatalogView({
   const toggleAreaTempFlag = () => {
     const nextTemp = !areaMonitorTemp;
     setAreaMonitorTemp(nextTemp);
+    if (nextTemp) setActiveThresholdTab('temp_rh');
     setAreaCategories((prev) => {
       const without = prev.filter((c) => c !== 'temp_rh');
       return nextTemp || areaMonitorRh ? ['temp_rh', ...without] : without;
@@ -603,6 +614,7 @@ export function DataCatalogView({
   const toggleAreaRhFlag = () => {
     const nextRh = !areaMonitorRh;
     setAreaMonitorRh(nextRh);
+    if (nextRh) setActiveThresholdTab('temp_rh');
     setAreaCategories((prev) => {
       const without = prev.filter((c) => c !== 'temp_rh');
       return areaMonitorTemp || nextRh ? ['temp_rh', ...without] : without;
@@ -1212,427 +1224,41 @@ export function DataCatalogView({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-              {(areaMonitorTemp || areaMonitorRh) && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="cat-area-tempzone" className="block text-xs font-medium text-slate-700">
-                      {areaMonitorTemp && areaMonitorRh
-                        ? 'Ngưỡng Nhiệt độ & Độ ẩm'
-                        : areaMonitorTemp
-                        ? 'Ngưỡng Nhiệt độ'
-                        : 'Ngưỡng Độ ẩm'}
-                    </label>
-                    <button
-                      type="button"
-                      aria-expanded={editingTempLimits}
-                      aria-label="Chỉnh sửa ngưỡng Nhiệt độ & Độ ẩm"
-                      onClick={() => {
-                        if (!editingTempLimits && !customTempLimits) {
-                          setCustomTempLimits(getDefaultTempRhLimits(areaTempZone));
-                        }
-                        setEditingTempLimits((prev) => !prev);
-                      }}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
-                    >
-                      <Edit3 className="w-3 h-3" aria-hidden="true" />
-                      <span>{editingTempLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
-                    </button>
-                  </div>
-                  <select
-                    id="cat-area-tempzone"
-                    value={areaTempZone}
-                    onChange={(e) => {
-                      const nextZone = e.target.value as TempRhZoneType;
-                      setAreaTempZone(nextZone);
-                      if (customTempLimits) {
-                        setCustomTempLimits(getDefaultTempRhLimits(nextZone));
-                      }
-                    }}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
-                  >
-                    <option value="micro_testing">Vi sinh thử nghiệm (18–27 °C · ≤ 70% RH)</option>
-                    <option value="storage_media_chem">Kho môi trường/HC (≤ 25 °C · &lt; 60% RH)</option>
-                    <option value="chem_balance_instrument">Phòng Cân/HPLC (20–25 °C · 35–60% RH)</option>
-                    <option value="chem_testing">Phòng Hóa lý (18–27 °C · ≤ 70% RH)</option>
-                    <option value="chem_storage">Kho Hóa chất CRM (15–25 °C · &lt; 60% RH)</option>
-                  </select>
-                  {customTempLimits && !editingTempLimits && (
-                    <div className="text-[11px] font-mono text-teal-800">
-                      Tùy chỉnh: {formatTempRhLimitsShort(customTempLimits)}
-                    </div>
-                  )}
-                  {editingTempLimits && customTempLimits && (
-                    <div className="p-3 bg-white border border-slate-200 rounded-md space-y-2.5">
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label htmlFor="cat-temp-min" className="block text-[11px] text-slate-600 mb-1">
-                            Nhiệt độ min (°C)
-                          </label>
-                          <input
-                            id="cat-temp-min"
-                            type="number"
-                            step="0.5"
-                            value={customTempLimits.minTempC ?? ''}
-                            onChange={(e) =>
-                              setCustomTempLimits({
-                                ...customTempLimits,
-                                minTempC: e.target.value === '' ? null : Number(e.target.value),
-                              })
-                            }
-                            placeholder="Không giới hạn"
-                            className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded"
-                          />
-                        </div>
-                        <div>
-                          <label htmlFor="cat-temp-max" className="block text-[11px] text-slate-600 mb-1">
-                            Nhiệt độ max (°C)
-                          </label>
-                          <input
-                            id="cat-temp-max"
-                            type="number"
-                            step="0.5"
-                            value={customTempLimits.maxTempC}
-                            onChange={(e) =>
-                              setCustomTempLimits({
-                                ...customTempLimits,
-                                maxTempC: Number(e.target.value),
-                              })
-                            }
-                            className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded"
-                          />
-                        </div>
-                        <div>
-                          <label htmlFor="cat-rh-min" className="block text-[11px] text-slate-600 mb-1">
-                            Độ ẩm min (%RH)
-                          </label>
-                          <input
-                            id="cat-rh-min"
-                            type="number"
-                            step="1"
-                            value={customTempLimits.minRhPct ?? ''}
-                            onChange={(e) =>
-                              setCustomTempLimits({
-                                ...customTempLimits,
-                                minRhPct: e.target.value === '' ? null : Number(e.target.value),
-                              })
-                            }
-                            placeholder="Không giới hạn"
-                            className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded"
-                          />
-                        </div>
-                        <div>
-                          <label htmlFor="cat-rh-max" className="block text-[11px] text-slate-600 mb-1">
-                            Độ ẩm max (%RH)
-                          </label>
-                          <input
-                            id="cat-rh-max"
-                            type="number"
-                            step="1"
-                            value={customTempLimits.maxRhPct}
-                            onChange={(e) =>
-                              setCustomTempLimits({
-                                ...customTempLimits,
-                                maxRhPct: Number(e.target.value),
-                              })
-                            }
-                            className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded"
-                          />
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
-                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(customTempLimits.maxRhStrict)}
-                            onChange={(e) =>
-                              setCustomTempLimits({
-                                ...customTempLimits,
-                                maxRhStrict: e.target.checked,
-                              })
-                            }
-                            className="w-3 h-3 rounded border-slate-300 text-teal-700"
-                          />
-                          <span>Nghiêm ngặt (&lt; RH max)</span>
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCustomTempLimits(null);
-                            setEditingTempLimits(false);
-                          }}
-                          className="text-[11px] text-slate-500 hover:text-slate-800"
-                        >
-                          Khôi phục mặc định
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-              {areaCategories.includes('surface_micro') && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="cat-area-surfzone" className="block text-xs font-medium text-slate-700">
-                      Ngưỡng vi sinh bề mặt
-                    </label>
-                    <button
-                      type="button"
-                      aria-expanded={editingSurfaceLimits}
-                      aria-label="Chỉnh sửa ngưỡng vi sinh bề mặt"
-                      onClick={() => {
-                        if (!editingSurfaceLimits && !customSurfaceLimits) {
-                          setCustomSurfaceLimits(getDefaultSurfaceLimits(areaSurfaceZone));
-                        }
-                        setEditingSurfaceLimits((prev) => !prev);
-                      }}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
-                    >
-                      <Edit3 className="w-3 h-3" aria-hidden="true" />
-                      <span>{editingSurfaceLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
-                    </button>
-                  </div>
-                  <select
-                    id="cat-area-surfzone"
-                    value={areaSurfaceZone}
-                    onChange={(e) => {
-                      const nextZone = e.target.value as SurfaceZoneType;
-                      setAreaSurfaceZone(nextZone);
-                      if (customSurfaceLimits) {
-                        setCustomSurfaceLimits(getDefaultSurfaceLimits(nextZone));
-                      }
-                    }}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
-                  >
-                    <option value="bsc">&lt; 01 CFU/cm²</option>
-                    <option value="processing">≤ 05 CFU/cm²</option>
-                    <option value="other">≤ 10 CFU/cm²</option>
-                  </select>
-                  {customSurfaceLimits && !editingSurfaceLimits && (
-                    <div className="text-[11px] font-mono text-teal-800">
-                      Tùy chỉnh: {formatSurfaceLimitsShort(customSurfaceLimits)}
-                    </div>
-                  )}
-                  {editingSurfaceLimits && customSurfaceLimits && (
-                    <div className="p-3 bg-white border border-slate-200 rounded-md space-y-2.5">
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label htmlFor="cat-surf-tpc" className="block text-[11px] text-slate-600 mb-1">
-                            TPC max (CFU/cm²)
-                          </label>
-                          <input
-                            id="cat-surf-tpc"
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={customSurfaceLimits.maxTpcCfu}
-                            onChange={(e) =>
-                              setCustomSurfaceLimits({
-                                ...customSurfaceLimits,
-                                maxTpcCfu: Number(e.target.value),
-                              })
-                            }
-                            className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded"
-                          />
-                        </div>
-                        <div>
-                          <label htmlFor="cat-surf-mold" className="block text-[11px] text-slate-600 mb-1">
-                            Nấm max (CFU/cm²)
-                          </label>
-                          <input
-                            id="cat-surf-mold"
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={customSurfaceLimits.maxMoldCfu}
-                            onChange={(e) =>
-                              setCustomSurfaceLimits({
-                                ...customSurfaceLimits,
-                                maxMoldCfu: Number(e.target.value),
-                              })
-                            }
-                            className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded"
-                          />
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
-                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(customSurfaceLimits.strictLess)}
-                            onChange={(e) =>
-                              setCustomSurfaceLimits({
-                                ...customSurfaceLimits,
-                                strictLess: e.target.checked,
-                              })
-                            }
-                            className="w-3 h-3 rounded border-slate-300 text-teal-700"
-                          />
-                          <span>Nghiêm ngặt (&lt; ngưỡng)</span>
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCustomSurfaceLimits(null);
-                            setEditingSurfaceLimits(false);
-                          }}
-                          className="text-[11px] text-slate-500 hover:text-slate-800"
-                        >
-                          Khôi phục mặc định
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-              {areaCategories.includes('air_micro') && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="cat-area-airzone" className="block text-xs font-medium text-slate-700">
-                      Ngưỡng vi sinh không khí
-                    </label>
-                    <button
-                      type="button"
-                      aria-expanded={editingAirLimits}
-                      aria-label="Chỉnh sửa ngưỡng vi sinh không khí"
-                      onClick={() => {
-                        if (!editingAirLimits && !customAirLimits) {
-                          setCustomAirLimits(getDefaultAirLimits(areaAirZone));
-                        }
-                        setEditingAirLimits((prev) => !prev);
-                      }}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
-                    >
-                      <Edit3 className="w-3 h-3" aria-hidden="true" />
-                      <span>{editingAirLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
-                    </button>
-                  </div>
-                  <select
-                    id="cat-area-airzone"
-                    value={areaAirZone}
-                    onChange={(e) => {
-                      const nextZone = e.target.value as AirZoneType;
-                      setAreaAirZone(nextZone);
-                      if (customAirLimits) {
-                        setCustomAirLimits(getDefaultAirLimits(nextZone));
-                      }
-                    }}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
-                  >
-                    <option value="bsc">Tủ ATSH (&lt; 1 CFU)</option>
-                    <option value="processing">Xử lý / Cấy (≤ 5 lắng / ≤ 10 m³)</option>
-                    <option value="other">Khu vực khác (≤ 15 lắng / ≤ 30 m³)</option>
-                  </select>
-                  {customAirLimits && !editingAirLimits && (
-                    <div className="text-[11px] font-mono text-teal-800">
-                      Tùy chỉnh: {formatAirLimitsShort(customAirLimits)}
-                    </div>
-                  )}
-                  {editingAirLimits && customAirLimits && (
-                    <div className="p-3 bg-white border border-slate-200 rounded-md space-y-2.5">
-                      <div className="grid grid-cols-3 gap-2">
-                        <div>
-                          <label htmlFor="cat-air-settle" className="block text-[11px] text-slate-600 mb-1">
-                            Lắng bụi
-                          </label>
-                          <input
-                            id="cat-air-settle"
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={customAirLimits.settleMaxTpc}
-                            onChange={(e) =>
-                              setCustomAirLimits({
-                                ...customAirLimits,
-                                settleMaxTpc: Number(e.target.value),
-                              })
-                            }
-                            className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded"
-                          />
-                        </div>
-                        <div>
-                          <label htmlFor="cat-air-sampler" className="block text-[11px] text-slate-600 mb-1">
-                            Hút khí (m³)
-                          </label>
-                          <input
-                            id="cat-air-sampler"
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={customAirLimits.samplerMaxTpc}
-                            onChange={(e) =>
-                              setCustomAirLimits({
-                                ...customAirLimits,
-                                samplerMaxTpc: Number(e.target.value),
-                              })
-                            }
-                            className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded"
-                          />
-                        </div>
-                        <div>
-                          <label htmlFor="cat-air-mold" className="block text-[11px] text-slate-600 mb-1">
-                            Nấm max
-                          </label>
-                          <input
-                            id="cat-air-mold"
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={customAirLimits.maxMold}
-                            onChange={(e) =>
-                              setCustomAirLimits({
-                                ...customAirLimits,
-                                maxMold: Number(e.target.value),
-                              })
-                            }
-                            className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded"
-                          />
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
-                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(customAirLimits.strictLess)}
-                            onChange={(e) =>
-                              setCustomAirLimits({
-                                ...customAirLimits,
-                                strictLess: e.target.checked,
-                              })
-                            }
-                            className="w-3 h-3 rounded border-slate-300 text-teal-700"
-                          />
-                          <span>Nghiêm ngặt (&lt; ngưỡng)</span>
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCustomAirLimits(null);
-                            setEditingAirLimits(false);
-                          }}
-                          className="text-[11px] text-slate-500 hover:text-slate-800"
-                        >
-                          Khôi phục mặc định
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Specialized Equipment & Threshold Tabs */}
+            {/* Unified Threshold Configuration Tabs */}
             <div
-              data-testid="area-specialized-threshold-tabs"
+              data-testid="area-threshold-tabs"
               className="bg-white border border-slate-200 rounded-md overflow-hidden"
             >
               <div
                 role="tablist"
-                aria-label="Thiết lập ngưỡng chuyên biệt"
-                className="flex flex-wrap items-center gap-1 p-1.5 bg-slate-100 border-b border-slate-200"
+                aria-label="Thiết lập ngưỡng kiểm soát"
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 p-1.5 bg-slate-100 border-b border-slate-200"
               >
                 {(
                   [
+                    {
+                      id: 'temp_rh' as const,
+                      label:
+                        areaMonitorTemp && !areaMonitorRh
+                          ? 'Ngưỡng Nhiệt độ'
+                          : !areaMonitorTemp && areaMonitorRh
+                          ? 'Ngưỡng Độ ẩm'
+                          : 'Ngưỡng Nhiệt độ & Độ ẩm',
+                      enabled: areaMonitorTemp || areaMonitorRh,
+                      testId: 'threshold-tab-temp-rh',
+                    },
+                    {
+                      id: 'surface' as const,
+                      label: 'Ngưỡng vi sinh bề mặt',
+                      enabled: areaCategories.includes('surface_micro'),
+                      testId: 'threshold-tab-surface',
+                    },
+                    {
+                      id: 'air' as const,
+                      label: 'Ngưỡng vi sinh không khí',
+                      enabled: areaCategories.includes('air_micro'),
+                      testId: 'threshold-tab-air',
+                    },
                     {
                       id: 'uv' as const,
                       label: 'Ngưỡng hiệu năng đèn UV',
@@ -1653,7 +1279,7 @@ export function DataCatalogView({
                     },
                   ]
                 ).map((tab) => {
-                  const isActive = activeSpecializedTab === tab.id;
+                  const isActive = activeThresholdTab === tab.id;
                   return (
                     <button
                       key={tab.id}
@@ -1661,28 +1287,514 @@ export function DataCatalogView({
                       role="tab"
                       data-testid={tab.testId}
                       aria-selected={isActive}
-                      onClick={() => setActiveSpecializedTab(tab.id)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                      onClick={() => setActiveThresholdTab(tab.id)}
+                      className={`flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded transition-colors text-left ${
                         isActive
                           ? 'bg-white text-teal-800 shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
                       <span
-                        className={`w-1.5 h-1.5 rounded-full ${
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                           tab.enabled ? 'bg-emerald-500' : 'bg-slate-300'
                         }`}
                         aria-hidden="true"
                       />
-                      <span>{tab.label}</span>
+                      <span className="truncate">{tab.label}</span>
                     </button>
                   );
                 })}
               </div>
 
-              <div role="tabpanel" className="p-3.5 space-y-3">
-                {activeSpecializedTab === 'uv' && (
-                  <div className="space-y-2.5" data-testid="threshold-panel-uv">
+              <div role="tabpanel" className="p-3.5">
+                {activeThresholdTab === 'temp_rh' && (
+                  <div className="space-y-2.5 max-w-xl" data-testid="threshold-panel-temp-rh">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={areaMonitorTemp || areaMonitorRh}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setAreaMonitorTemp(checked);
+                            setAreaMonitorRh(checked);
+                            setAreaCategories((prev) => {
+                              const without = prev.filter((c) => c !== 'temp_rh');
+                              return checked ? ['temp_rh', ...without] : without;
+                            });
+                          }}
+                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
+                        />
+                        <span>
+                          {areaMonitorTemp && !areaMonitorRh
+                            ? 'Áp dụng Ngưỡng Nhiệt độ (BMCL 05/23)'
+                            : !areaMonitorTemp && areaMonitorRh
+                            ? 'Áp dụng Ngưỡng Độ ẩm (BMCL 05/23)'
+                            : 'Áp dụng Ngưỡng Nhiệt độ & Độ ẩm (BMCL 05/23)'}
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        aria-expanded={editingTempLimits}
+                        aria-label="Chỉnh sửa ngưỡng Nhiệt độ & Độ ẩm"
+                        onClick={() => {
+                          if (!editingTempLimits && !customTempLimits) {
+                            setCustomTempLimits(getDefaultTempRhLimits(areaTempZone));
+                          }
+                          if (!areaMonitorTemp && !areaMonitorRh) {
+                            setAreaMonitorTemp(true);
+                            setAreaMonitorRh(true);
+                            setAreaCategories((prev) =>
+                              prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                            );
+                          }
+                          setEditingTempLimits((prev) => !prev);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
+                      >
+                        <Edit3 className="w-3 h-3" aria-hidden="true" />
+                        <span>{editingTempLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
+                      </button>
+                    </div>
+                    <div>
+                      <label htmlFor="cat-area-tempzone" className="sr-only">
+                        Ngưỡng Nhiệt độ &amp; Độ ẩm
+                      </label>
+                      <select
+                        id="cat-area-tempzone"
+                        value={areaTempZone}
+                        onChange={(e) => {
+                          const nextZone = e.target.value as TempRhZoneType;
+                          setAreaTempZone(nextZone);
+                          if (!areaMonitorTemp && !areaMonitorRh) {
+                            setAreaMonitorTemp(true);
+                            setAreaMonitorRh(true);
+                            setAreaCategories((prev) =>
+                              prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                            );
+                          }
+                          if (customTempLimits) {
+                            setCustomTempLimits(getDefaultTempRhLimits(nextZone));
+                          }
+                        }}
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
+                      >
+                        <option value="micro_testing">Vi sinh thử nghiệm (18–27 °C · ≤ 70% RH)</option>
+                        <option value="storage_media_chem">Kho môi trường/HC (≤ 25 °C · &lt; 60% RH)</option>
+                        <option value="chem_balance_instrument">Phòng Cân/HPLC (20–25 °C · 35–60% RH)</option>
+                        <option value="chem_testing">Phòng Hóa lý (18–27 °C · ≤ 70% RH)</option>
+                        <option value="chem_storage">Kho Hóa chất CRM (15–25 °C · &lt; 60% RH)</option>
+                      </select>
+                    </div>
+                    {customTempLimits && !editingTempLimits && (
+                      <div className="text-[11px] font-mono text-teal-800">
+                        Tùy chỉnh: {formatTempRhLimitsShort(customTempLimits)}
+                      </div>
+                    )}
+                    {editingTempLimits && customTempLimits && (
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label htmlFor="cat-temp-min" className="block text-[11px] text-slate-600 mb-1">
+                              Nhiệt độ min (°C)
+                            </label>
+                            <input
+                              id="cat-temp-min"
+                              type="number"
+                              step="0.5"
+                              value={customTempLimits.minTempC ?? ''}
+                              onChange={(e) =>
+                                setCustomTempLimits({
+                                  ...customTempLimits,
+                                  minTempC: e.target.value === '' ? null : Number(e.target.value),
+                                })
+                              }
+                              placeholder="Không giới hạn"
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="cat-temp-max" className="block text-[11px] text-slate-600 mb-1">
+                              Nhiệt độ max (°C)
+                            </label>
+                            <input
+                              id="cat-temp-max"
+                              type="number"
+                              step="0.5"
+                              value={customTempLimits.maxTempC}
+                              onChange={(e) =>
+                                setCustomTempLimits({
+                                  ...customTempLimits,
+                                  maxTempC: Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="cat-rh-min" className="block text-[11px] text-slate-600 mb-1">
+                              Độ ẩm min (%RH)
+                            </label>
+                            <input
+                              id="cat-rh-min"
+                              type="number"
+                              step="1"
+                              value={customTempLimits.minRhPct ?? ''}
+                              onChange={(e) =>
+                                setCustomTempLimits({
+                                  ...customTempLimits,
+                                  minRhPct: e.target.value === '' ? null : Number(e.target.value),
+                                })
+                              }
+                              placeholder="Không giới hạn"
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="cat-rh-max" className="block text-[11px] text-slate-600 mb-1">
+                              Độ ẩm max (%RH)
+                            </label>
+                            <input
+                              id="cat-rh-max"
+                              type="number"
+                              step="1"
+                              value={customTempLimits.maxRhPct}
+                              onChange={(e) =>
+                                setCustomTempLimits({
+                                  ...customTempLimits,
+                                  maxRhPct: Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(customTempLimits.maxRhStrict)}
+                              onChange={(e) =>
+                                setCustomTempLimits({
+                                  ...customTempLimits,
+                                  maxRhStrict: e.target.checked,
+                                })
+                              }
+                              className="w-3 h-3 rounded border-slate-300 text-teal-700"
+                            />
+                            <span>Nghiêm ngặt (&lt; RH max)</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCustomTempLimits(null);
+                              setEditingTempLimits(false);
+                            }}
+                            className="text-[11px] text-slate-500 hover:text-slate-800"
+                          >
+                            Khôi phục mặc định
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeThresholdTab === 'surface' && (
+                  <div className="space-y-2.5 max-w-xl" data-testid="threshold-panel-surface">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={areaCategories.includes('surface_micro')}
+                          onChange={() => toggleAreaCategory('surface_micro')}
+                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
+                        />
+                        <span>Áp dụng Ngưỡng vi sinh bề mặt (BHVS 001/1)</span>
+                      </label>
+                      <button
+                        type="button"
+                        aria-expanded={editingSurfaceLimits}
+                        aria-label="Chỉnh sửa ngưỡng vi sinh bề mặt"
+                        onClick={() => {
+                          if (!editingSurfaceLimits && !customSurfaceLimits) {
+                            setCustomSurfaceLimits(getDefaultSurfaceLimits(areaSurfaceZone));
+                          }
+                          if (!areaCategories.includes('surface_micro')) {
+                            setAreaCategories((prev) =>
+                              prev.includes('surface_micro') ? prev : [...prev, 'surface_micro']
+                            );
+                          }
+                          setEditingSurfaceLimits((prev) => !prev);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
+                      >
+                        <Edit3 className="w-3 h-3" aria-hidden="true" />
+                        <span>{editingSurfaceLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
+                      </button>
+                    </div>
+                    <div>
+                      <label htmlFor="cat-area-surfzone" className="sr-only">
+                        Ngưỡng vi sinh bề mặt
+                      </label>
+                      <select
+                        id="cat-area-surfzone"
+                        value={areaSurfaceZone}
+                        onChange={(e) => {
+                          const nextZone = e.target.value as SurfaceZoneType;
+                          setAreaSurfaceZone(nextZone);
+                          if (!areaCategories.includes('surface_micro')) {
+                            setAreaCategories((prev) =>
+                              prev.includes('surface_micro') ? prev : [...prev, 'surface_micro']
+                            );
+                          }
+                          if (customSurfaceLimits) {
+                            setCustomSurfaceLimits(getDefaultSurfaceLimits(nextZone));
+                          }
+                        }}
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
+                      >
+                        <option value="bsc">&lt; 01 CFU/cm²</option>
+                        <option value="processing">≤ 05 CFU/cm²</option>
+                        <option value="other">≤ 10 CFU/cm²</option>
+                      </select>
+                    </div>
+                    {customSurfaceLimits && !editingSurfaceLimits && (
+                      <div className="text-[11px] font-mono text-teal-800">
+                        Tùy chỉnh: {formatSurfaceLimitsShort(customSurfaceLimits)}
+                      </div>
+                    )}
+                    {editingSurfaceLimits && customSurfaceLimits && (
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label htmlFor="cat-surf-tpc" className="block text-[11px] text-slate-600 mb-1">
+                              TPC max (CFU/cm²)
+                            </label>
+                            <input
+                              id="cat-surf-tpc"
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={customSurfaceLimits.maxTpcCfu}
+                              onChange={(e) =>
+                                setCustomSurfaceLimits({
+                                  ...customSurfaceLimits,
+                                  maxTpcCfu: Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="cat-surf-mold" className="block text-[11px] text-slate-600 mb-1">
+                              Nấm max (CFU/cm²)
+                            </label>
+                            <input
+                              id="cat-surf-mold"
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={customSurfaceLimits.maxMoldCfu}
+                              onChange={(e) =>
+                                setCustomSurfaceLimits({
+                                  ...customSurfaceLimits,
+                                  maxMoldCfu: Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(customSurfaceLimits.strictLess)}
+                              onChange={(e) =>
+                                setCustomSurfaceLimits({
+                                  ...customSurfaceLimits,
+                                  strictLess: e.target.checked,
+                                })
+                              }
+                              className="w-3 h-3 rounded border-slate-300 text-teal-700"
+                            />
+                            <span>Nghiêm ngặt (&lt; ngưỡng)</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCustomSurfaceLimits(null);
+                              setEditingSurfaceLimits(false);
+                            }}
+                            className="text-[11px] text-slate-500 hover:text-slate-800"
+                          >
+                            Khôi phục mặc định
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeThresholdTab === 'air' && (
+                  <div className="space-y-2.5 max-w-xl" data-testid="threshold-panel-air">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={areaCategories.includes('air_micro')}
+                          onChange={() => toggleAreaCategory('air_micro')}
+                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
+                        />
+                        <span>Áp dụng Ngưỡng vi sinh không khí (BHVS 001/2)</span>
+                      </label>
+                      <button
+                        type="button"
+                        aria-expanded={editingAirLimits}
+                        aria-label="Chỉnh sửa ngưỡng vi sinh không khí"
+                        onClick={() => {
+                          if (!editingAirLimits && !customAirLimits) {
+                            setCustomAirLimits(getDefaultAirLimits(areaAirZone));
+                          }
+                          if (!areaCategories.includes('air_micro')) {
+                            setAreaCategories((prev) =>
+                              prev.includes('air_micro') ? prev : [...prev, 'air_micro']
+                            );
+                          }
+                          setEditingAirLimits((prev) => !prev);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
+                      >
+                        <Edit3 className="w-3 h-3" aria-hidden="true" />
+                        <span>{editingAirLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
+                      </button>
+                    </div>
+                    <div>
+                      <label htmlFor="cat-area-airzone" className="sr-only">
+                        Ngưỡng vi sinh không khí
+                      </label>
+                      <select
+                        id="cat-area-airzone"
+                        value={areaAirZone}
+                        onChange={(e) => {
+                          const nextZone = e.target.value as AirZoneType;
+                          setAreaAirZone(nextZone);
+                          if (!areaCategories.includes('air_micro')) {
+                            setAreaCategories((prev) =>
+                              prev.includes('air_micro') ? prev : [...prev, 'air_micro']
+                            );
+                          }
+                          if (customAirLimits) {
+                            setCustomAirLimits(getDefaultAirLimits(nextZone));
+                          }
+                        }}
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
+                      >
+                        <option value="bsc">Tủ ATSH (&lt; 1 CFU)</option>
+                        <option value="processing">Xử lý / Cấy (≤ 5 lắng / ≤ 10 m³)</option>
+                        <option value="other">Khu vực khác (≤ 15 lắng / ≤ 30 m³)</option>
+                      </select>
+                    </div>
+                    {customAirLimits && !editingAirLimits && (
+                      <div className="text-[11px] font-mono text-teal-800">
+                        Tùy chỉnh: {formatAirLimitsShort(customAirLimits)}
+                      </div>
+                    )}
+                    {editingAirLimits && customAirLimits && (
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label htmlFor="cat-air-settle" className="block text-[11px] text-slate-600 mb-1">
+                              Lắng bụi
+                            </label>
+                            <input
+                              id="cat-air-settle"
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={customAirLimits.settleMaxTpc}
+                              onChange={(e) =>
+                                setCustomAirLimits({
+                                  ...customAirLimits,
+                                  settleMaxTpc: Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="cat-air-sampler" className="block text-[11px] text-slate-600 mb-1">
+                              Hút khí (m³)
+                            </label>
+                            <input
+                              id="cat-air-sampler"
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={customAirLimits.samplerMaxTpc}
+                              onChange={(e) =>
+                                setCustomAirLimits({
+                                  ...customAirLimits,
+                                  samplerMaxTpc: Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="cat-air-mold" className="block text-[11px] text-slate-600 mb-1">
+                              Nấm max
+                            </label>
+                            <input
+                              id="cat-air-mold"
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={customAirLimits.maxMold}
+                              onChange={(e) =>
+                                setCustomAirLimits({
+                                  ...customAirLimits,
+                                  maxMold: Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(customAirLimits.strictLess)}
+                              onChange={(e) =>
+                                setCustomAirLimits({
+                                  ...customAirLimits,
+                                  strictLess: e.target.checked,
+                                })
+                              }
+                              className="w-3 h-3 rounded border-slate-300 text-teal-700"
+                            />
+                            <span>Nghiêm ngặt (&lt; ngưỡng)</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCustomAirLimits(null);
+                              setEditingAirLimits(false);
+                            }}
+                            className="text-[11px] text-slate-500 hover:text-slate-800"
+                          >
+                            Khôi phục mặc định
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeThresholdTab === 'uv' && (
+                  <div className="space-y-2.5 max-w-xl" data-testid="threshold-panel-uv">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
                         <input
@@ -1714,7 +1826,7 @@ export function DataCatalogView({
                         <span>{editingUvLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
                       </button>
                     </div>
-                    <div className="max-w-md">
+                    <div>
                       <label htmlFor="cat-area-uvzone" className="sr-only">
                         Ngưỡng hiệu năng đèn UV
                       </label>
@@ -1746,7 +1858,7 @@ export function DataCatalogView({
                       </div>
                     )}
                     {editingUvLimits && customUvLimits && (
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5 max-w-md">
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
                         <div className="grid grid-cols-2 gap-2.5">
                           <div>
                             <label htmlFor="cat-uv-minpct" className="block text-[11px] text-slate-600 mb-1">
@@ -1806,8 +1918,8 @@ export function DataCatalogView({
                   </div>
                 )}
 
-                {activeSpecializedTab === 'mass' && (
-                  <div className="space-y-2.5" data-testid="threshold-panel-mass">
+                {activeThresholdTab === 'mass' && (
+                  <div className="space-y-2.5 max-w-xl" data-testid="threshold-panel-mass">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
                         <input
@@ -1837,7 +1949,7 @@ export function DataCatalogView({
                         <span>{editingMassLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
                       </button>
                     </div>
-                    <div className="max-w-md">
+                    <div>
                       <label htmlFor="cat-area-masszone" className="sr-only">
                         Ngưỡng khối lượng cân kỹ thuật
                       </label>
@@ -1868,7 +1980,7 @@ export function DataCatalogView({
                       </div>
                     )}
                     {editingMassLimits && customMassLimits && (
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5 max-w-lg">
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
                         <div className="grid grid-cols-3 gap-2.5">
                           <div>
                             <label htmlFor="cat-mass-tol" className="block text-[11px] text-slate-600 mb-1">
@@ -1946,8 +2058,8 @@ export function DataCatalogView({
                   </div>
                 )}
 
-                {activeSpecializedTab === 'oven' && (
-                  <div className="space-y-2.5" data-testid="threshold-panel-oven">
+                {activeThresholdTab === 'oven' && (
+                  <div className="space-y-2.5 max-w-xl" data-testid="threshold-panel-oven">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
                         <input
@@ -1977,7 +2089,7 @@ export function DataCatalogView({
                         <span>{editingOvenTempLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
                       </button>
                     </div>
-                    <div className="max-w-md">
+                    <div>
                       <label htmlFor="cat-area-ovenzone" className="sr-only">
                         Ngưỡng nhiệt độ tủ ấm/tủ sấy
                       </label>
@@ -2011,7 +2123,7 @@ export function DataCatalogView({
                       </div>
                     )}
                     {editingOvenTempLimits && customOvenTempLimits && (
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5 max-w-lg">
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
                         <div className="grid grid-cols-3 gap-2.5">
                           <div>
                             <label htmlFor="cat-oven-target" className="block text-[11px] text-slate-600 mb-1">
