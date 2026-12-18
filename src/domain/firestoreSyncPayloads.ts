@@ -206,6 +206,407 @@ export function buildAreaCatalogPayload(area: LabAreaConfig): Record<string, unk
   if (area.customSurface) payload.customSurface = area.customSurface;
   if (area.customAir) payload.customAir = area.customAir;
   if (area.customUv) payload.customUv = area.customUv;
+  if (area.assignments) {
+    const cleanAssignments: Record<string, unknown> = {};
+    if (area.assignments.performerId) cleanAssignments.performerId = validString(area.assignments.performerId, 64);
+    if (area.assignments.performerName) cleanAssignments.performerName = validString(area.assignments.performerName, 100);
+    if (area.assignments.supervisorId) cleanAssignments.supervisorId = validString(area.assignments.supervisorId, 64);
+    if (area.assignments.supervisorName) cleanAssignments.supervisorName = validString(area.assignments.supervisorName, 100);
+    if (area.assignments.approverId) cleanAssignments.approverId = validString(area.assignments.approverId, 64);
+    if (area.assignments.approverName) cleanAssignments.approverName = validString(area.assignments.approverName, 100);
+    if (area.assignments.tempRhFrequency) {
+      cleanAssignments.tempRhFrequency = validString(area.assignments.tempRhFrequency, 160);
+    }
+    if (area.assignments.tempRhEquipmentId) {
+      cleanAssignments.tempRhEquipmentId = validString(area.assignments.tempRhEquipmentId, 64);
+    }
+    if (area.assignments.tempRhEquipmentCode) {
+      cleanAssignments.tempRhEquipmentCode = validString(area.assignments.tempRhEquipmentCode, 40);
+    }
+    if (area.assignments.tempRhEquipmentName) {
+      cleanAssignments.tempRhEquipmentName = validString(area.assignments.tempRhEquipmentName, 120);
+    }
+    if (area.assignments.tempRhPerformerId) {
+      cleanAssignments.tempRhPerformerId = validString(area.assignments.tempRhPerformerId, 64);
+    }
+    if (area.assignments.tempRhPerformerName) {
+      cleanAssignments.tempRhPerformerName = validString(area.assignments.tempRhPerformerName, 100);
+    }
+    if (area.assignments.tempRhApproverId) {
+      cleanAssignments.tempRhApproverId = validString(area.assignments.tempRhApproverId, 64);
+    }
+    if (area.assignments.tempRhApproverName) {
+      cleanAssignments.tempRhApproverName = validString(area.assignments.tempRhApproverName, 100);
+    }
+    if (area.assignments.tempRhExceedanceAction) {
+      cleanAssignments.tempRhExceedanceAction = validString(
+        area.assignments.tempRhExceedanceAction,
+        400
+      );
+    }
+    if (area.assignments.surfaceSamplingMethod) {
+      cleanAssignments.surfaceSamplingMethod = validString(
+        area.assignments.surfaceSamplingMethod,
+        160
+      );
+    }
+    if (area.assignments.surfaceLocationSamplingMethod) {
+      cleanAssignments.surfaceLocationSamplingMethod = validString(
+        area.assignments.surfaceLocationSamplingMethod,
+        160
+      );
+    }
+    if (
+      area.assignments.surfaceLocationSamplingMethods &&
+      typeof area.assignments.surfaceLocationSamplingMethods === 'object' &&
+      !Array.isArray(area.assignments.surfaceLocationSamplingMethods)
+    ) {
+      const cleanMethods: Record<string, string> = {};
+      for (const [k, v] of Object.entries(area.assignments.surfaceLocationSamplingMethods)) {
+        if (Object.keys(cleanMethods).length >= 30) break;
+        const cleanKey = validString(k, 60);
+        const cleanVal = validString(v, 160);
+        if (cleanKey && cleanVal) {
+          cleanMethods[cleanKey] = cleanVal;
+        }
+      }
+      if (Object.keys(cleanMethods).length > 0) {
+        cleanAssignments.surfaceLocationSamplingMethods = cleanMethods;
+      }
+    }
+    if (
+      area.assignments.surfaceBscSamplingMethods &&
+      typeof area.assignments.surfaceBscSamplingMethods === 'object' &&
+      !Array.isArray(area.assignments.surfaceBscSamplingMethods)
+    ) {
+      const cleanMethods: Record<string, string> = {};
+      for (const [k, v] of Object.entries(area.assignments.surfaceBscSamplingMethods)) {
+        if (Object.keys(cleanMethods).length >= 20) break;
+        const cleanKey = validString(k, 60);
+        const cleanVal = validString(v, 160);
+        if (cleanKey && cleanVal) {
+          cleanMethods[cleanKey] = cleanVal;
+        }
+      }
+      if (Object.keys(cleanMethods).length > 0) {
+        cleanAssignments.surfaceBscSamplingMethods = cleanMethods;
+      }
+    }
+    if (Array.isArray(area.assignments.surfaceParameters) && area.assignments.surfaceParameters.length > 0) {
+      const cleanParams = Array.from(
+        new Set(
+          area.assignments.surfaceParameters
+            .map((p) => validString(p, 60))
+            .filter(Boolean)
+        )
+      ).slice(0, 20);
+      if (cleanParams.length > 0) {
+        cleanAssignments.surfaceParameters = cleanParams;
+      }
+    }
+    if (area.assignments.surfaceCustomParameter) {
+      cleanAssignments.surfaceCustomParameter = validString(
+        area.assignments.surfaceCustomParameter,
+        120
+      );
+    }
+    if (
+      area.assignments.surfaceCultureMedia &&
+      typeof area.assignments.surfaceCultureMedia === 'object' &&
+      !Array.isArray(area.assignments.surfaceCultureMedia)
+    ) {
+      const cleanMedia: Record<string, string> = {};
+      for (const [k, v] of Object.entries(area.assignments.surfaceCultureMedia)) {
+        if (Object.keys(cleanMedia).length >= 20) break;
+        const cleanKey = validString(k, 60);
+        const cleanVal = validString(v, 160);
+        if (cleanKey && cleanVal) {
+          cleanMedia[cleanKey] = cleanVal;
+        }
+      }
+      if (Object.keys(cleanMedia).length > 0) {
+        cleanAssignments.surfaceCultureMedia = cleanMedia;
+      }
+    }
+    if (
+      area.assignments.surfaceParameterThresholds &&
+      typeof area.assignments.surfaceParameterThresholds === 'object' &&
+      !Array.isArray(area.assignments.surfaceParameterThresholds)
+    ) {
+      const cleanThresholds: Record<string, string> = {};
+      for (const [k, v] of Object.entries(area.assignments.surfaceParameterThresholds)) {
+        if (Object.keys(cleanThresholds).length >= 20) break;
+        const cleanKey = validString(k, 60);
+        const cleanVal = validString(v, 120);
+        if (cleanKey && cleanVal) {
+          cleanThresholds[cleanKey] = cleanVal;
+        }
+      }
+      if (Object.keys(cleanThresholds).length > 0) {
+        cleanAssignments.surfaceParameterThresholds = cleanThresholds;
+      }
+    }
+    if (Array.isArray(area.assignments.surfaceLocations) && area.assignments.surfaceLocations.length > 0) {
+      const cleanLocations = area.assignments.surfaceLocations
+        .map((loc) => validString(loc, 100))
+        .filter(Boolean)
+        .slice(0, 30);
+      if (cleanLocations.length > 0) {
+        cleanAssignments.surfaceLocations = cleanLocations;
+      }
+    }
+    if (Array.isArray(area.assignments.surfaceBscCodes) && area.assignments.surfaceBscCodes.length > 0) {
+      const cleanBsc = Array.from(
+        new Set(area.assignments.surfaceBscCodes.map((c) => validString(c, 60)).filter(Boolean))
+      ).slice(0, 20);
+      if (cleanBsc.length > 0) {
+        cleanAssignments.surfaceBscCodes = cleanBsc;
+      }
+    }
+    if (area.assignments.surfaceFrequency) {
+      cleanAssignments.surfaceFrequency = validString(area.assignments.surfaceFrequency, 160);
+    }
+    if (area.assignments.surfaceEquipmentId) {
+      cleanAssignments.surfaceEquipmentId = validString(area.assignments.surfaceEquipmentId, 64);
+    }
+    if (area.assignments.surfaceEquipmentCode) {
+      cleanAssignments.surfaceEquipmentCode = validString(area.assignments.surfaceEquipmentCode, 40);
+    }
+    if (area.assignments.surfaceEquipmentName) {
+      cleanAssignments.surfaceEquipmentName = validString(area.assignments.surfaceEquipmentName, 120);
+    }
+    if (area.assignments.surfacePerformerId) {
+      cleanAssignments.surfacePerformerId = validString(area.assignments.surfacePerformerId, 64);
+    }
+    if (area.assignments.surfacePerformerName) {
+      cleanAssignments.surfacePerformerName = validString(area.assignments.surfacePerformerName, 100);
+    }
+    if (area.assignments.surfaceApproverId) {
+      cleanAssignments.surfaceApproverId = validString(area.assignments.surfaceApproverId, 64);
+    }
+    if (area.assignments.surfaceApproverName) {
+      cleanAssignments.surfaceApproverName = validString(area.assignments.surfaceApproverName, 100);
+    }
+    if (area.assignments.surfacePresetId) {
+      cleanAssignments.surfacePresetId = validString(area.assignments.surfacePresetId, 80);
+    }
+    if (area.assignments.surfaceAcceptanceCriteria) {
+      cleanAssignments.surfaceAcceptanceCriteria = validString(
+        area.assignments.surfaceAcceptanceCriteria,
+        600
+      );
+    }
+    if (area.assignments.surfaceExceedanceAction) {
+      cleanAssignments.surfaceExceedanceAction = validString(
+        area.assignments.surfaceExceedanceAction,
+        400
+      );
+    }
+    if (area.assignments.airSamplingMethod) {
+      cleanAssignments.airSamplingMethod = validString(area.assignments.airSamplingMethod, 160);
+    }
+    if (area.assignments.airLocationSamplingMethod) {
+      cleanAssignments.airLocationSamplingMethod = validString(
+        area.assignments.airLocationSamplingMethod,
+        160
+      );
+    }
+    if (
+      area.assignments.airLocationSamplingMethods &&
+      typeof area.assignments.airLocationSamplingMethods === 'object' &&
+      !Array.isArray(area.assignments.airLocationSamplingMethods)
+    ) {
+      const cleanMethods: Record<string, string> = {};
+      for (const [k, v] of Object.entries(area.assignments.airLocationSamplingMethods)) {
+        if (Object.keys(cleanMethods).length >= 30) break;
+        const cleanKey = validString(k, 60);
+        const cleanVal = validString(v, 160);
+        if (cleanKey && cleanVal) {
+          cleanMethods[cleanKey] = cleanVal;
+        }
+      }
+      if (Object.keys(cleanMethods).length > 0) {
+        cleanAssignments.airLocationSamplingMethods = cleanMethods;
+      }
+    }
+    if (
+      area.assignments.airBscSamplingMethods &&
+      typeof area.assignments.airBscSamplingMethods === 'object' &&
+      !Array.isArray(area.assignments.airBscSamplingMethods)
+    ) {
+      const cleanMethods: Record<string, string> = {};
+      for (const [k, v] of Object.entries(area.assignments.airBscSamplingMethods)) {
+        if (Object.keys(cleanMethods).length >= 20) break;
+        const cleanKey = validString(k, 60);
+        const cleanVal = validString(v, 160);
+        if (cleanKey && cleanVal) {
+          cleanMethods[cleanKey] = cleanVal;
+        }
+      }
+      if (Object.keys(cleanMethods).length > 0) {
+        cleanAssignments.airBscSamplingMethods = cleanMethods;
+      }
+    }
+    if (Array.isArray(area.assignments.airParameters) && area.assignments.airParameters.length > 0) {
+      const cleanParams = Array.from(
+        new Set(area.assignments.airParameters.map((p) => validString(p, 60)).filter(Boolean))
+      ).slice(0, 20);
+      if (cleanParams.length > 0) {
+        cleanAssignments.airParameters = cleanParams;
+      }
+    }
+    if (area.assignments.airCustomParameter) {
+      cleanAssignments.airCustomParameter = validString(area.assignments.airCustomParameter, 120);
+    }
+    if (
+      area.assignments.airCultureMedia &&
+      typeof area.assignments.airCultureMedia === 'object' &&
+      !Array.isArray(area.assignments.airCultureMedia)
+    ) {
+      const cleanMedia: Record<string, string> = {};
+      for (const [k, v] of Object.entries(area.assignments.airCultureMedia)) {
+        if (Object.keys(cleanMedia).length >= 20) break;
+        const cleanKey = validString(k, 60);
+        const cleanVal = validString(v, 160);
+        if (cleanKey && cleanVal) {
+          cleanMedia[cleanKey] = cleanVal;
+        }
+      }
+      if (Object.keys(cleanMedia).length > 0) {
+        cleanAssignments.airCultureMedia = cleanMedia;
+      }
+    }
+    if (
+      area.assignments.airParameterThresholds &&
+      typeof area.assignments.airParameterThresholds === 'object' &&
+      !Array.isArray(area.assignments.airParameterThresholds)
+    ) {
+      const cleanThresholds: Record<string, string> = {};
+      for (const [k, v] of Object.entries(area.assignments.airParameterThresholds)) {
+        if (Object.keys(cleanThresholds).length >= 20) break;
+        const cleanKey = validString(k, 60);
+        const cleanVal = validString(v, 120);
+        if (cleanKey && cleanVal) {
+          cleanThresholds[cleanKey] = cleanVal;
+        }
+      }
+      if (Object.keys(cleanThresholds).length > 0) {
+        cleanAssignments.airParameterThresholds = cleanThresholds;
+      }
+    }
+    if (Array.isArray(area.assignments.airLocations) && area.assignments.airLocations.length > 0) {
+      const cleanLocations = area.assignments.airLocations
+        .map((loc) => validString(loc, 100))
+        .filter(Boolean)
+        .slice(0, 30);
+      if (cleanLocations.length > 0) {
+        cleanAssignments.airLocations = cleanLocations;
+      }
+    }
+    if (Array.isArray(area.assignments.airBscCodes) && area.assignments.airBscCodes.length > 0) {
+      const cleanBsc = Array.from(
+        new Set(area.assignments.airBscCodes.map((c) => validString(c, 60)).filter(Boolean))
+      ).slice(0, 20);
+      if (cleanBsc.length > 0) {
+        cleanAssignments.airBscCodes = cleanBsc;
+      }
+    }
+    if (area.assignments.airFrequency) {
+      cleanAssignments.airFrequency = validString(area.assignments.airFrequency, 160);
+    }
+    if (area.assignments.airEquipmentId) {
+      cleanAssignments.airEquipmentId = validString(area.assignments.airEquipmentId, 64);
+    }
+    if (area.assignments.airEquipmentCode) {
+      cleanAssignments.airEquipmentCode = validString(area.assignments.airEquipmentCode, 40);
+    }
+    if (area.assignments.airEquipmentName) {
+      cleanAssignments.airEquipmentName = validString(area.assignments.airEquipmentName, 120);
+    }
+    if (area.assignments.airPerformerId) {
+      cleanAssignments.airPerformerId = validString(area.assignments.airPerformerId, 64);
+    }
+    if (area.assignments.airPerformerName) {
+      cleanAssignments.airPerformerName = validString(area.assignments.airPerformerName, 100);
+    }
+    if (area.assignments.airApproverId) {
+      cleanAssignments.airApproverId = validString(area.assignments.airApproverId, 64);
+    }
+    if (area.assignments.airApproverName) {
+      cleanAssignments.airApproverName = validString(area.assignments.airApproverName, 100);
+    }
+    if (area.assignments.airAcceptanceCriteria) {
+      cleanAssignments.airAcceptanceCriteria = validString(
+        area.assignments.airAcceptanceCriteria,
+        600
+      );
+    }
+    if (area.assignments.airExceedanceAction) {
+      cleanAssignments.airExceedanceAction = validString(
+        area.assignments.airExceedanceAction,
+        400
+      );
+    }
+    if (Array.isArray(area.assignments.uvLocations) && area.assignments.uvLocations.length > 0) {
+      const cleanLocations = area.assignments.uvLocations
+        .map((loc) => validString(loc, 100))
+        .filter(Boolean)
+        .slice(0, 30);
+      if (cleanLocations.length > 0) {
+        cleanAssignments.uvLocations = cleanLocations;
+      }
+    }
+    if (Array.isArray(area.assignments.uvBscCodes) && area.assignments.uvBscCodes.length > 0) {
+      const cleanBsc = Array.from(
+        new Set(area.assignments.uvBscCodes.map((c) => validString(c, 60)).filter(Boolean))
+      ).slice(0, 20);
+      if (cleanBsc.length > 0) {
+        cleanAssignments.uvBscCodes = cleanBsc;
+      }
+    }
+    if (area.assignments.uvStrainAtccCode) {
+      cleanAssignments.uvStrainAtccCode = validString(area.assignments.uvStrainAtccCode, 80);
+    }
+    if (area.assignments.uvStrainLabCode) {
+      cleanAssignments.uvStrainLabCode = validString(area.assignments.uvStrainLabCode, 60);
+    }
+    if (area.assignments.uvPcaLotNumber) {
+      cleanAssignments.uvPcaLotNumber = validString(area.assignments.uvPcaLotNumber, 60);
+    }
+    if (area.assignments.uvFrequency) {
+      cleanAssignments.uvFrequency = validString(area.assignments.uvFrequency, 160);
+    }
+    if (area.assignments.uvEquipmentId) {
+      cleanAssignments.uvEquipmentId = validString(area.assignments.uvEquipmentId, 64);
+    }
+    if (area.assignments.uvEquipmentCode) {
+      cleanAssignments.uvEquipmentCode = validString(area.assignments.uvEquipmentCode, 40);
+    }
+    if (area.assignments.uvEquipmentName) {
+      cleanAssignments.uvEquipmentName = validString(area.assignments.uvEquipmentName, 120);
+    }
+    if (area.assignments.uvPerformerId) {
+      cleanAssignments.uvPerformerId = validString(area.assignments.uvPerformerId, 64);
+    }
+    if (area.assignments.uvPerformerName) {
+      cleanAssignments.uvPerformerName = validString(area.assignments.uvPerformerName, 100);
+    }
+    if (area.assignments.uvApproverId) {
+      cleanAssignments.uvApproverId = validString(area.assignments.uvApproverId, 64);
+    }
+    if (area.assignments.uvApproverName) {
+      cleanAssignments.uvApproverName = validString(area.assignments.uvApproverName, 100);
+    }
+    if (area.assignments.uvAcceptanceCriteria) {
+      cleanAssignments.uvAcceptanceCriteria = validString(
+        area.assignments.uvAcceptanceCriteria,
+        600
+      );
+    }
+    if (Object.keys(cleanAssignments).length > 0) {
+      payload.assignments = cleanAssignments;
+    }
+  }
   if (area.customMass) payload.customMass = area.customMass;
   if (area.customOvenTemp) payload.customOvenTemp = area.customOvenTemp;
   return sanitizeCatalogPayload(payload);

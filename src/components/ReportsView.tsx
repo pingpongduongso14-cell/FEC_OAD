@@ -14,6 +14,13 @@ import {
   LAB_TYPE_LABELS,
 } from '../domain/isoRules';
 import {
+  filterCapasForMonth,
+  filterLogsForMonth,
+  formatMonthLabelVi,
+  getDefaultReportMonth,
+  listAvailableReportMonths,
+} from '../domain/monthlyReport';
+import {
   CapaTicket,
   LabType,
   MonitoringCategory,
@@ -50,32 +57,46 @@ export function ReportsView({
   defaultPreparedBy,
   onSaveReport,
 }: ReportsViewProps) {
+  const availableMonths = useMemo(() => listAvailableReportMonths(logs), [logs]);
+  const [selectedMonth, setSelectedMonth] = useState<string>(() =>
+    getDefaultReportMonth(logs)
+  );
   const [labScope, setLabScope] = useState<'all' | LabType>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | MonitoringCategory>('all');
   const [periodLabel, setPeriodLabel] = useState<string>(() => {
-    const now = new Date();
-    const mm = String(now.getMonth() + 1).padStart(2, '0');
-    return `Tháng ${mm}/${now.getFullYear()} (ISO 17025/GLP)`;
+    const defMonth = getDefaultReportMonth(logs);
+    return `${formatMonthLabelVi(defMonth)} (ISO 17025/GLP)`;
   });
   const [preparedBy, setPreparedBy] = useState<string>(defaultPreparedBy || 'TS. Vũ Đình Long');
   const [statusNotice, setStatusNotice] = useState<string>('');
   const [archiving, setArchiving] = useState<boolean>(false);
 
+  const handleSelectMonth = (nextMonth: string) => {
+    setSelectedMonth(nextMonth);
+    setPeriodLabel(`${formatMonthLabelVi(nextMonth)} (ISO 17025/GLP)`);
+  };
+
+  const monthLogs = useMemo(
+    () => filterLogsForMonth(logs, selectedMonth, 'asc'),
+    [logs, selectedMonth]
+  );
+
   const filteredLogs = useMemo(() => {
-    return logs.filter((l) => {
+    return monthLogs.filter((l) => {
       if (labScope !== 'all' && l.labType !== labScope) return false;
       if (categoryFilter !== 'all' && l.category !== categoryFilter) return false;
       return true;
     });
-  }, [logs, labScope, categoryFilter]);
+  }, [monthLogs, labScope, categoryFilter]);
 
   const filteredCapas = useMemo(() => {
-    return capas.filter((c) => {
+    const monthCapas = filterCapasForMonth(capas, monthLogs, selectedMonth);
+    return monthCapas.filter((c) => {
       if (labScope !== 'all' && c.labType !== labScope) return false;
       if (categoryFilter !== 'all' && c.category !== categoryFilter) return false;
       return true;
     });
-  }, [capas, labScope, categoryFilter]);
+  }, [capas, monthLogs, selectedMonth, labScope, categoryFilter]);
 
   const summary = useMemo(
     () => computeComplianceSummary(filteredLogs, filteredCapas),
@@ -144,7 +165,27 @@ export function ReportsView({
     <div className="space-y-6">
       {/* Report Configuration & Automated Export Bar */}
       <section className="no-print bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <div>
+            <label htmlFor="rpt-month" className="block text-xs font-medium text-slate-700 mb-1.5">
+              Tháng kiểm soát
+            </label>
+            <select
+              id="rpt-month"
+              data-testid="reports-month-select"
+              value={selectedMonth}
+              onChange={(e) => handleSelectMonth(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
+            >
+              {availableMonths.map((m) => (
+                <option key={m} value={m}>
+                  {formatMonthLabelVi(m)}
+                </option>
+              ))}
+              <option value="all">Tất cả các tháng</option>
+            </select>
+          </div>
+
           <div>
             <label htmlFor="rpt-scope" className="block text-xs font-medium text-slate-700 mb-1.5">
               Phạm vi lĩnh vực PTN
@@ -210,11 +251,12 @@ export function ReportsView({
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
+              data-testid="reports-print-monthly-btn"
               onClick={handlePrintPdf}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors whitespace-nowrap"
             >
-              <Printer className="w-3.5 h-3.5" />
-              In / Xuất PDF chuẩn A4
+              <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+              In kết quả theo tháng
             </button>
             <button
               type="button"

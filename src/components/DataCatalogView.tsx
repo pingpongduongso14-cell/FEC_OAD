@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Download,
   Edit3,
   Plus,
   RotateCcw,
@@ -13,6 +12,8 @@ import {
   AcceptanceCriteriaGroupId,
   ACTIVE_PERSONNEL_ROLES,
   ACTIVE_PERSONNEL_SCOPES,
+  collectUniqueAssignmentNames,
+  DEFAULT_SURFACE_LOCATIONS,
   EQUIPMENT_KIND_LABELS,
   evaluateCalibrationStatus,
   filterAreasByLabo,
@@ -23,6 +24,13 @@ import {
   findEquipmentCodeConflict,
   findPersonnelCodeConflict,
   formatAreaCategoryLabels,
+  formatEquipmentDisplayLabel,
+  formatEquipmentInputValue,
+  formatHumidityLimitShort,
+  formatSurfaceCultureMediaSummary,
+  formatSurfaceLocationEntry,
+  formatTemperatureLimitShort,
+  formatUvStrainSummary,
   normalizeAreaCodeKey,
   formatPersonnelResponsibilities,
   formatPersonnelScopeLabel,
@@ -37,12 +45,17 @@ import {
   getDefaultAcceptanceGroupForCategory,
   getDefaultLaboForLabScope,
   getLabScopeForLabo,
+  getNextSurfaceLocationCode,
   hasAcceptanceCriterion,
   inferLaboFromAreaCode,
+  isMicrobiologicalParameter,
   ISO_STANDARDS_CATALOG,
+  normalizeAirSamplingMethodLabel,
   normalizePersonnelRole,
+  normalizeSurfaceSamplingMethodLabel,
   parsePersonnelResponsibilities,
   parseStandardParameters,
+  parseSurfaceLocationEntry,
   PERSONNEL_RESPONSIBILITY_OPTIONS,
   PERSONNEL_ROLE_LABELS,
   PersonnelResponsibility,
@@ -53,8 +66,11 @@ import {
   PRESET_PERSONNEL_CODES,
   PRESET_STANDARD_LAB_SCOPES,
   PRESET_STANDARD_LABOS,
+  PRESET_MICRO_PARAMETERS,
   PRESET_STANDARD_PARAMETERS,
   resolveAreaLaboCode,
+  resolveEquipmentInput,
+  resolvePersonnelInput,
   resolvePersonnelLabScopes,
   sortAreasByCodeAsc,
   sortPersonnelByCodeAsc,
@@ -65,11 +81,14 @@ import {
   validateStandardDraft,
 } from '../domain/catalogData';
 import {
+  getManagedDefaultCultureMedium,
+  loadManagedCultureMediaCatalog,
+} from '../domain/cultureMediaPresets';
+import {
   ACTIVE_MONITORING_CATEGORIES,
   CATEGORY_LABELS,
   formatAirLimitsShort,
   formatSurfaceLimitsShort,
-  formatTempRhLimitsShort,
   formatUvLimitsShort,
   getDefaultAirLimits,
   getDefaultSurfaceLimits,
@@ -83,6 +102,20 @@ import {
   hasExceedanceSuggestion,
   toggleExceedanceSuggestion,
 } from '../domain/sopData';
+import { AreaControlItemsPanel } from './AreaControlItemsPanel';
+import {
+  CONTROL_ITEM_SECTION_LABELS,
+  ControlItemSectionKey,
+  mergeSingleControlItemIntoArea,
+} from '../domain/controlItemSave';
+import {
+  AllowableThresholdCatalog,
+  formatAirThresholdSummary,
+  formatSurfaceThresholdSummary,
+  getDefaultParameterThreshold,
+  loadThresholdPresetsCatalog,
+  saveThresholdPresetsCatalog,
+} from '../domain/thresholdPresets';
 import { stripVietnameseDiacritics } from '../domain/vietnameseTelex';
 import {
   AirZoneType,
@@ -164,12 +197,17 @@ export function DataCatalogView({
   onDeleteStandard,
   onResetStandards,
   canManageCatalog = true,
-  onQuickMonitorArea,
 }: DataCatalogViewProps) {
-  const [activeSubTab, setActiveSubTab] = useState<CatalogTab>(initialSubTab);
+  const normalizeSubTab = (_tab: CatalogTab): 'areas' => 'areas';
+
+  const [activeSubTab, setActiveSubTab] = useState<'areas' | 'equipment' | 'personnel'>(() =>
+    normalizeSubTab(initialSubTab)
+  );
+  const [activeFormType, setActiveFormType] = useState<CatalogTab>('areas');
+  const formDrawerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setActiveSubTab(initialSubTab);
+    setActiveSubTab(normalizeSubTab(initialSubTab));
   }, [initialSubTab]);
   const [labFilter, setLabFilter] = useState<'all' | LabType>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -177,6 +215,17 @@ export function DataCatalogView({
   const [formError, setFormError] = useState<string>('');
   const [statusNotice, setStatusNotice] = useState<string>('');
   const [saving, setSaving] = useState<boolean>(false);
+  const [savingControlItem, setSavingControlItem] = useState<ControlItemSectionKey | null>(null);
+  const [controlItemSaveFeedback, setControlItemSaveFeedback] = useState<
+    Partial<Record<ControlItemSectionKey, { type: 'success' | 'error'; message: string }>>
+  >({});
+  const [thresholdPresets, setThresholdPresets] = useState<AllowableThresholdCatalog>(() =>
+    loadThresholdPresetsCatalog()
+  );
+  const handleChangeThresholdPresets = (next: AllowableThresholdCatalog) => {
+    setThresholdPresets(next);
+    saveThresholdPresetsCatalog(next);
+  };
 
   // Area form state
   const [editingAreaId, setEditingAreaId] = useState<string | undefined>(undefined);
@@ -194,6 +243,7 @@ export function DataCatalogView({
   const [rhMaxInput, setRhMaxInput] = useState<string>('70');
   const [rhMaxStrict, setRhMaxStrict] = useState<boolean>(false);
   const [areaSurfaceZone, setAreaSurfaceZone] = useState<SurfaceZoneType>('processing');
+  const [areaSurfacePresetId, setAreaSurfacePresetId] = useState<string>('');
   const [areaAirZone, setAreaAirZone] = useState<AirZoneType>('processing');
   const [areaUvZone, setAreaUvZone] = useState<UvZoneType>('uv_standard');
   const [areaPressureZone, setAreaPressureZone] = useState<ChemPressureZone>('negative_chem_lab');
@@ -203,9 +253,59 @@ export function DataCatalogView({
   const [customAirLimits, setCustomAirLimits] = useState<CustomAirLimits | null>(null);
   const [editingUvLimits, setEditingUvLimits] = useState<boolean>(false);
   const [customUvLimits, setCustomUvLimits] = useState<CustomUvLimits | null>(null);
-  const [activeThresholdTab, setActiveThresholdTab] = useState<
-    'temp_rh' | 'surface' | 'air' | 'uv'
-  >('temp_rh');
+  const [areaPerformerId, setAreaPerformerId] = useState<string>('');
+  const [areaPerformerFallbackName, setAreaPerformerFallbackName] = useState<string>('');
+  const [areaSupervisorId, setAreaSupervisorId] = useState<string>('');
+  const [areaSupervisorFallbackName, setAreaSupervisorFallbackName] = useState<string>('');
+  const [areaApproverId, setAreaApproverId] = useState<string>('');
+  const [areaApproverFallbackName, setAreaApproverFallbackName] = useState<string>('');
+  const [tempRhFrequencyInput, setTempRhFrequencyInput] = useState<string>('');
+  const [tempRhEquipmentInput, setTempRhEquipmentInput] = useState<string>('');
+  const [tempRhPerformerInput, setTempRhPerformerInput] = useState<string>('');
+  const [tempRhApproverInput, setTempRhApproverInput] = useState<string>('');
+  const [tempRhExceedanceAction, setTempRhExceedanceAction] = useState<string>('');
+  const [surfaceLocationSamplingMethod, setSurfaceLocationSamplingMethod] = useState<string>('');
+  const [surfaceCultureMedia, setSurfaceCultureMedia] = useState<Record<string, string>>({});
+  const [surfaceParameterThresholds, setSurfaceParameterThresholds] = useState<Record<string, string>>({});
+  const [surfaceLocations, setSurfaceLocations] = useState<string[]>(() => [
+    ...DEFAULT_SURFACE_LOCATIONS,
+  ]);
+  const [surfaceBscCodes, setSurfaceBscCodes] = useState<string[]>(['']);
+  const [surfaceBscSamplingMethods, setSurfaceBscSamplingMethods] = useState<string[]>(['']);
+  const [surfaceFrequencyInput, setSurfaceFrequencyInput] = useState<string>('');
+  const [surfaceEquipmentInput, setSurfaceEquipmentInput] = useState<string>('');
+  const [surfacePerformerInput, setSurfacePerformerInput] = useState<string>('');
+  const [surfaceApproverInput, setSurfaceApproverInput] = useState<string>('');
+  const [surfaceAcceptanceCriteria, setSurfaceAcceptanceCriteria] = useState<string>('');
+  const [surfaceExceedanceAction, setSurfaceExceedanceAction] = useState<string>('');
+  const [airLocationSamplingMethod, setAirLocationSamplingMethod] = useState<string>('');
+  const [airSelectedParams, setAirSelectedParams] = useState<string[]>([]);
+  const [airCustomParam, setAirCustomParam] = useState<string>('');
+  const [airCultureMedia, setAirCultureMedia] = useState<Record<string, string>>({});
+  const [airParameterThresholds, setAirParameterThresholds] = useState<Record<string, string>>({});
+  const [airLocations, setAirLocations] = useState<string[]>(() => [
+    ...DEFAULT_SURFACE_LOCATIONS,
+  ]);
+  const [airBscCodes, setAirBscCodes] = useState<string[]>(['']);
+  const [airBscSamplingMethods, setAirBscSamplingMethods] = useState<string[]>(['']);
+  const [airFrequencyInput, setAirFrequencyInput] = useState<string>('');
+  const [airEquipmentInput, setAirEquipmentInput] = useState<string>('');
+  const [airPerformerInput, setAirPerformerInput] = useState<string>('');
+  const [airApproverInput, setAirApproverInput] = useState<string>('');
+  const [airAcceptanceCriteria, setAirAcceptanceCriteria] = useState<string>('');
+  const [airExceedanceAction, setAirExceedanceAction] = useState<string>('');
+  const [uvLocations, setUvLocations] = useState<string[]>(() => [
+    ...DEFAULT_SURFACE_LOCATIONS,
+  ]);
+  const [uvBscCodes, setUvBscCodes] = useState<string[]>(['']);
+  const [uvStrainAtccInput, setUvStrainAtccInput] = useState<string>('');
+  const [uvStrainLabCodeInput, setUvStrainLabCodeInput] = useState<string>('');
+  const [uvPcaLotInput, setUvPcaLotInput] = useState<string>('');
+  const [uvFrequencyInput, setUvFrequencyInput] = useState<string>('');
+  const [uvEquipmentInput, setUvEquipmentInput] = useState<string>('');
+  const [uvPerformerInput, setUvPerformerInput] = useState<string>('');
+  const [uvApproverInput, setUvApproverInput] = useState<string>('');
+  const [uvAcceptanceCriteria, setUvAcceptanceCriteria] = useState<string>('');
 
   // Equipment form state
   const [editingEqId, setEditingEqId] = useState<string | undefined>(undefined);
@@ -291,10 +391,11 @@ export function DataCatalogView({
       const n = Number(trimmed);
       return Number.isFinite(n) ? n : Number.NaN;
     };
-    const minTempC = parseOpt(tempMinInput);
-    const maxTempC = parseReq(tempMaxInput);
-    const minRhPct = parseOpt(rhMinInput);
-    const maxRhPct = parseReq(rhMaxInput);
+    const fallback = getDefaultTempRhLimits(areaTempZone);
+    const minTempC = areaMonitorTemp ? parseOpt(tempMinInput) : fallback.minTempC ?? null;
+    const maxTempC = areaMonitorTemp ? parseReq(tempMaxInput) : fallback.maxTempC;
+    const minRhPct = areaMonitorRh ? parseOpt(rhMinInput) : fallback.minRhPct ?? null;
+    const maxRhPct = areaMonitorRh ? parseReq(rhMaxInput) : fallback.maxRhPct;
     if (
       Number.isNaN(maxTempC) ||
       Number.isNaN(maxRhPct) ||
@@ -308,27 +409,109 @@ export function DataCatalogView({
       maxTempC,
       minRhPct,
       maxRhPct,
-      maxRhStrict: rhMaxStrict,
+      maxRhStrict: areaMonitorRh ? rhMaxStrict : Boolean(fallback.maxRhStrict),
     };
-  }, [tempMinInput, tempMaxInput, rhMinInput, rhMaxInput, rhMaxStrict]);
+  }, [areaTempZone, areaMonitorTemp, areaMonitorRh, tempMinInput, tempMaxInput, rhMinInput, rhMaxInput, rhMaxStrict]);
 
   const filteredAreas = useMemo(() => {
     const matched = sortedAreas.filter((a) => {
       if (labFilter !== 'all' && a.labType !== labFilter) return false;
       if (!q) return true;
-      const codeLower = a.code.toLocaleLowerCase('vi-VN');
-      const nameLower = a.name.toLocaleLowerCase('vi-VN');
-      if (codeLower.includes(q) || nameLower.includes(q)) return true;
-      if (
-        stripVietnameseDiacritics(codeLower).includes(qAscii) ||
-        stripVietnameseDiacritics(nameLower).includes(qAscii)
-      ) {
-        return true;
-      }
-      return false;
+      const fields = [
+        a.code,
+        a.name,
+        a.assignments?.performerName || '',
+        a.assignments?.supervisorName || '',
+        a.assignments?.approverName || '',
+        a.assignments?.tempRhFrequency || '',
+        a.assignments?.tempRhEquipmentCode || '',
+        a.assignments?.tempRhEquipmentName || '',
+        a.assignments?.tempRhPerformerName || '',
+        a.assignments?.tempRhApproverName || '',
+        a.assignments?.surfaceFrequency || '',
+        a.assignments?.surfaceEquipmentCode || '',
+        a.assignments?.surfaceEquipmentName || '',
+        a.assignments?.surfacePerformerName || '',
+        a.assignments?.surfaceApproverName || '',
+        a.assignments?.surfaceExceedanceAction || '',
+        a.assignments?.airFrequency || '',
+        a.assignments?.airEquipmentCode || '',
+        a.assignments?.airEquipmentName || '',
+        a.assignments?.airPerformerName || '',
+        a.assignments?.airApproverName || '',
+        a.assignments?.airExceedanceAction || '',
+        ...(a.assignments?.surfaceBscCodes || []),
+        ...(a.assignments?.airBscCodes || []),
+        ...(a.assignments?.uvLocations || []),
+        ...(a.assignments?.uvBscCodes || []),
+        a.assignments?.uvStrainAtccCode || '',
+        a.assignments?.uvStrainLabCode || '',
+        a.assignments?.uvPcaLotNumber || '',
+        a.assignments?.uvFrequency || '',
+        a.assignments?.uvEquipmentCode || '',
+        a.assignments?.uvEquipmentName || '',
+        a.assignments?.uvPerformerName || '',
+        a.assignments?.uvApproverName || '',
+      ];
+      return fields.some((val) => {
+        const lower = val.toLocaleLowerCase('vi-VN');
+        return lower.includes(q) || stripVietnameseDiacritics(lower).includes(qAscii);
+      });
     });
     return sortAreasByCodeAsc(matched);
   }, [sortedAreas, labFilter, q, qAscii]);
+
+  const savedAssignmentSuggestions = useMemo(() => {
+    const eqs: Array<string | undefined> = [];
+    const performers: Array<string | undefined> = [];
+    const approvers: Array<string | undefined> = [];
+    const frequencies: Array<string | undefined> = [];
+    const uvStrainAtccs: Array<string | undefined> = [];
+    const uvStrainLabs: Array<string | undefined> = [];
+    const uvPcaLots: Array<string | undefined> = [];
+    for (const a of areas) {
+      const asg = a.assignments;
+      if (!asg) continue;
+      eqs.push(
+        formatEquipmentDisplayLabel(asg.tempRhEquipmentCode, asg.tempRhEquipmentName),
+        formatEquipmentDisplayLabel(asg.surfaceEquipmentCode, asg.surfaceEquipmentName),
+        formatEquipmentDisplayLabel(asg.airEquipmentCode, asg.airEquipmentName),
+        formatEquipmentDisplayLabel(asg.uvEquipmentCode, asg.uvEquipmentName)
+      );
+      performers.push(
+        asg.performerName,
+        asg.tempRhPerformerName,
+        asg.surfacePerformerName,
+        asg.airPerformerName,
+        asg.uvPerformerName
+      );
+      approvers.push(
+        asg.approverName,
+        asg.tempRhApproverName,
+        asg.surfaceApproverName,
+        asg.airApproverName,
+        asg.uvApproverName
+      );
+      frequencies.push(
+        asg.tempRhFrequency,
+        asg.surfaceFrequency,
+        asg.airFrequency,
+        asg.uvFrequency
+      );
+      uvStrainAtccs.push(asg.uvStrainAtccCode);
+      uvStrainLabs.push(asg.uvStrainLabCode);
+      uvPcaLots.push(asg.uvPcaLotNumber);
+    }
+    return {
+      equipment: collectUniqueAssignmentNames(eqs),
+      performers: collectUniqueAssignmentNames(performers),
+      approvers: collectUniqueAssignmentNames(approvers),
+      frequencies: collectUniqueAssignmentNames(frequencies),
+      uvStrainAtccs: collectUniqueAssignmentNames(uvStrainAtccs),
+      uvStrainLabs: collectUniqueAssignmentNames(uvStrainLabs),
+      uvPcaLots: collectUniqueAssignmentNames(uvPcaLots),
+    };
+  }, [areas]);
 
   const filteredEquipment = useMemo(() => {
     return equipment.filter((e) => {
@@ -465,6 +648,7 @@ export function DataCatalogView({
     setRhMaxInput(String(defaultTempRh.maxRhPct));
     setRhMaxStrict(Boolean(defaultTempRh.maxRhStrict));
     setAreaSurfaceZone('processing');
+    setAreaSurfacePresetId('');
     setAreaAirZone('processing');
     setAreaUvZone('uv_standard');
     setAreaPressureZone('negative_chem_lab');
@@ -474,7 +658,54 @@ export function DataCatalogView({
     setCustomAirLimits(null);
     setEditingUvLimits(false);
     setCustomUvLimits(null);
-    setActiveThresholdTab('temp_rh');
+    setAreaPerformerId('');
+    setAreaPerformerFallbackName('');
+    setAreaSupervisorId('');
+    setAreaSupervisorFallbackName('');
+    setAreaApproverId('');
+    setAreaApproverFallbackName('');
+    setTempRhFrequencyInput('');
+    setTempRhEquipmentInput('');
+    setTempRhPerformerInput('');
+    setTempRhApproverInput('');
+    setTempRhExceedanceAction('');
+    setControlItemSaveFeedback({});
+    setSurfaceLocationSamplingMethod('');
+    setSurfaceCultureMedia({});
+    setSurfaceParameterThresholds({});
+    setSurfaceLocations([...DEFAULT_SURFACE_LOCATIONS]);
+    setSurfaceBscCodes(['']);
+    setSurfaceBscSamplingMethods(['']);
+    setSurfaceFrequencyInput('');
+    setSurfaceEquipmentInput('');
+    setSurfacePerformerInput('');
+    setSurfaceApproverInput('');
+    setSurfaceAcceptanceCriteria('');
+    setSurfaceExceedanceAction('');
+    setAirLocationSamplingMethod('');
+    setAirSelectedParams([]);
+    setAirCustomParam('');
+    setAirCultureMedia({});
+    setAirParameterThresholds({});
+    setAirLocations([...DEFAULT_SURFACE_LOCATIONS]);
+    setAirBscCodes(['']);
+    setAirBscSamplingMethods(['']);
+    setAirFrequencyInput('');
+    setAirEquipmentInput('');
+    setAirPerformerInput('');
+    setAirApproverInput('');
+    setAirAcceptanceCriteria('');
+    setAirExceedanceAction('');
+    setUvLocations([...DEFAULT_SURFACE_LOCATIONS]);
+    setUvBscCodes(['']);
+    setUvStrainAtccInput('');
+    setUvStrainLabCodeInput('');
+    setUvPcaLotInput('');
+    setUvFrequencyInput('');
+    setUvEquipmentInput('');
+    setUvPerformerInput('');
+    setUvApproverInput('');
+    setUvAcceptanceCriteria('');
 
     setEditingEqId(undefined);
     setEqCode('');
@@ -511,15 +742,24 @@ export function DataCatalogView({
     setStdAction('');
   };
 
-  const openAddForm = () => {
+  const scrollToFormDrawer = () => {
+    requestAnimationFrame(() => {
+      formDrawerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  };
+
+  const openAddForm = (targetType?: CatalogTab) => {
     resetForms();
     setStatusNotice('');
+    setActiveFormType(targetType || activeSubTab);
     setFormOpen(true);
+    scrollToFormDrawer();
   };
 
   const openEditArea = (area: LabAreaConfig) => {
     resetForms();
     setActiveSubTab('areas');
+    setActiveFormType('areas');
     setEditingAreaId(area.id);
     setAreaCode(area.code);
     setAreaName(area.name);
@@ -551,6 +791,7 @@ export function DataCatalogView({
     setRhMaxInput(String(resolvedTempLimits.maxRhPct));
     setRhMaxStrict(Boolean(resolvedTempLimits.maxRhStrict));
     setAreaSurfaceZone(area.surfaceZone || 'processing');
+    setAreaSurfacePresetId(area.assignments?.surfacePresetId || '');
     setAreaAirZone(area.airZone || 'processing');
     setAreaUvZone(area.uvZone || 'uv_standard');
     setAreaPressureZone(area.chemPressureZone || 'negative_chem_lab');
@@ -560,23 +801,258 @@ export function DataCatalogView({
     setEditingAirLimits(Boolean(area.customAir));
     setCustomUvLimits(area.customUv ? { ...area.customUv } : null);
     setEditingUvLimits(Boolean(area.customUv));
-    if (hasTempRh && (area.monitorTemperature !== false || area.monitorHumidity !== false)) {
-      setActiveThresholdTab('temp_rh');
-    } else if (nextCats.includes('surface_micro')) {
-      setActiveThresholdTab('surface');
-    } else if (nextCats.includes('air_micro')) {
-      setActiveThresholdTab('air');
-    } else if (nextCats.includes('uv_efficacy')) {
-      setActiveThresholdTab('uv');
-    } else {
-      setActiveThresholdTab('temp_rh');
+    setAreaPerformerId(area.assignments?.performerId || '');
+    setAreaPerformerFallbackName(area.assignments?.performerName || '');
+    setAreaSupervisorId(area.assignments?.supervisorId || '');
+    setAreaSupervisorFallbackName(area.assignments?.supervisorName || '');
+    setAreaApproverId(area.assignments?.approverId || '');
+    setAreaApproverFallbackName(area.assignments?.approverName || '');
+    setTempRhFrequencyInput(area.assignments?.tempRhFrequency || '');
+    setTempRhEquipmentInput(
+      formatEquipmentInputValue(
+        equipment,
+        area.assignments?.tempRhEquipmentId,
+        area.assignments?.tempRhEquipmentCode,
+        area.assignments?.tempRhEquipmentName
+      )
+    );
+    setTempRhPerformerInput(
+      area.assignments?.tempRhPerformerName ||
+        personnel.find((p) => p.id === area.assignments?.tempRhPerformerId)?.fullName ||
+        ''
+    );
+    setTempRhApproverInput(
+      area.assignments?.tempRhApproverName ||
+        personnel.find((p) => p.id === area.assignments?.tempRhApproverId)?.fullName ||
+        ''
+    );
+    setTempRhExceedanceAction(area.assignments?.tempRhExceedanceAction || '');
+    const savedSurfaceParams = Array.isArray(area.assignments?.surfaceParameters)
+      ? area.assignments.surfaceParameters.filter((p) => PRESET_MICRO_PARAMETERS.includes(p))
+      : [];
+    const savedSurfaceMedia: Record<string, string> = {
+      ...(area.assignments?.surfaceCultureMedia || {}),
+    };
+    const savedSurfaceThresholds: Record<string, string> = {
+      ...(area.assignments?.surfaceParameterThresholds || {}),
+    };
+    const managedMediaCatalog = loadManagedCultureMediaCatalog();
+    savedSurfaceParams.forEach((p) => {
+      if (isMicrobiologicalParameter(p) && !savedSurfaceMedia[p]) {
+        savedSurfaceMedia[p] = getManagedDefaultCultureMedium(managedMediaCatalog, p);
+      }
+      if (p !== 'TPC' && p !== 'Men-Mốc' && !savedSurfaceThresholds[p]) {
+        savedSurfaceThresholds[p] = getDefaultParameterThreshold(p, 'surface');
+      }
+    });
+    const nextSurfaceLocations =
+      Array.isArray(area.assignments?.surfaceLocations) && area.assignments.surfaceLocations.length > 0
+        ? [...area.assignments.surfaceLocations]
+        : [...DEFAULT_SURFACE_LOCATIONS];
+    const nextSurfaceBscCodes =
+      Array.isArray(area.assignments?.surfaceBscCodes) && area.assignments.surfaceBscCodes.length > 0
+        ? [...area.assignments.surfaceBscCodes]
+        : [''];
+    const legacySurfaceMethod = normalizeSurfaceSamplingMethodLabel(
+      area.assignments?.surfaceSamplingMethod
+    );
+    const savedSurfaceSharedLocMethod = normalizeSurfaceSamplingMethodLabel(
+      area.assignments?.surfaceLocationSamplingMethod
+    );
+    const savedSurfaceLocMethodsRaw = area.assignments?.surfaceLocationSamplingMethods || {};
+    const firstLegacySurfaceLocMethod = normalizeSurfaceSamplingMethodLabel(
+      Object.values(savedSurfaceLocMethodsRaw).find((v) => typeof v === 'string' && v.trim())
+    );
+    const savedSurfaceBscMethodsRaw = area.assignments?.surfaceBscSamplingMethods || {};
+    const hasExplicitSurfaceSplit =
+      Boolean(savedSurfaceSharedLocMethod) ||
+      Boolean(firstLegacySurfaceLocMethod) ||
+      Object.keys(savedSurfaceBscMethodsRaw).length > 0;
+    const loadedSurfaceLocMethod =
+      savedSurfaceSharedLocMethod ||
+      firstLegacySurfaceLocMethod ||
+      (!hasExplicitSurfaceSplit ? legacySurfaceMethod : '');
+    const loadedSurfaceBscMethods = nextSurfaceBscCodes.map((code) => {
+      const trimmed = code.trim();
+      if (trimmed && savedSurfaceBscMethodsRaw[trimmed]) {
+        return normalizeSurfaceSamplingMethodLabel(savedSurfaceBscMethodsRaw[trimmed]);
+      }
+      if (!hasExplicitSurfaceSplit && legacySurfaceMethod && trimmed) {
+        return legacySurfaceMethod;
+      }
+      return '';
+    });
+    setSurfaceLocationSamplingMethod(loadedSurfaceLocMethod);
+    setSurfaceCultureMedia(savedSurfaceMedia);
+    setSurfaceParameterThresholds(savedSurfaceThresholds);
+    setSurfaceLocations(nextSurfaceLocations);
+    setSurfaceBscCodes(nextSurfaceBscCodes);
+    setSurfaceBscSamplingMethods(loadedSurfaceBscMethods);
+    setSurfaceFrequencyInput(area.assignments?.surfaceFrequency || '');
+    setSurfaceEquipmentInput(
+      formatEquipmentInputValue(
+        equipment,
+        area.assignments?.surfaceEquipmentId,
+        area.assignments?.surfaceEquipmentCode,
+        area.assignments?.surfaceEquipmentName
+      )
+    );
+    setSurfacePerformerInput(
+      area.assignments?.surfacePerformerName ||
+        personnel.find((p) => p.id === area.assignments?.surfacePerformerId)?.fullName ||
+        ''
+    );
+    setSurfaceApproverInput(
+      area.assignments?.surfaceApproverName ||
+        personnel.find((p) => p.id === area.assignments?.surfaceApproverId)?.fullName ||
+        ''
+    );
+    setSurfaceAcceptanceCriteria(area.assignments?.surfaceAcceptanceCriteria || '');
+    setSurfaceExceedanceAction(area.assignments?.surfaceExceedanceAction || '');
+    const savedAirParams = Array.isArray(area.assignments?.airParameters)
+      ? area.assignments.airParameters.filter((p) => PRESET_MICRO_PARAMETERS.includes(p))
+      : [];
+    const savedAirMedia: Record<string, string> = {
+      ...(area.assignments?.airCultureMedia || {}),
+    };
+    const savedAirThresholds: Record<string, string> = {
+      ...(area.assignments?.airParameterThresholds || {}),
+    };
+    savedAirParams.forEach((p) => {
+      if (isMicrobiologicalParameter(p) && !savedAirMedia[p]) {
+        savedAirMedia[p] = getManagedDefaultCultureMedium(managedMediaCatalog, p);
+      }
+      if (p !== 'TPC' && p !== 'Men-Mốc' && !savedAirThresholds[p]) {
+        savedAirThresholds[p] = getDefaultParameterThreshold(p, 'air');
+      }
+    });
+    const nextAirLocations =
+      Array.isArray(area.assignments?.airLocations) && area.assignments.airLocations.length > 0
+        ? [...area.assignments.airLocations]
+        : [...DEFAULT_SURFACE_LOCATIONS];
+    const nextAirBscCodes =
+      Array.isArray(area.assignments?.airBscCodes) && area.assignments.airBscCodes.length > 0
+        ? [...area.assignments.airBscCodes]
+        : [''];
+    const legacyAirMethod = normalizeAirSamplingMethodLabel(area.assignments?.airSamplingMethod);
+    const savedAirSharedLocMethod = normalizeAirSamplingMethodLabel(
+      area.assignments?.airLocationSamplingMethod
+    );
+    const savedAirLocMethodsRaw = area.assignments?.airLocationSamplingMethods || {};
+    const firstLegacyAirLocMethod = normalizeAirSamplingMethodLabel(
+      Object.values(savedAirLocMethodsRaw).find((v) => typeof v === 'string' && v.trim())
+    );
+    const savedAirBscMethodsRaw = area.assignments?.airBscSamplingMethods || {};
+    const hasExplicitAirSplit =
+      Boolean(savedAirSharedLocMethod) ||
+      Boolean(firstLegacyAirLocMethod) ||
+      Object.keys(savedAirBscMethodsRaw).length > 0;
+    const loadedAirLocMethod =
+      savedAirSharedLocMethod ||
+      firstLegacyAirLocMethod ||
+      (!hasExplicitAirSplit ? legacyAirMethod : '');
+    const loadedAirBscMethods = nextAirBscCodes.map((code) => {
+      const trimmed = code.trim();
+      if (trimmed && savedAirBscMethodsRaw[trimmed]) {
+        return normalizeAirSamplingMethodLabel(savedAirBscMethodsRaw[trimmed]);
+      }
+      if (!hasExplicitAirSplit && legacyAirMethod && trimmed) {
+        return legacyAirMethod;
+      }
+      return '';
+    });
+    setAirLocationSamplingMethod(loadedAirLocMethod);
+    setAirSelectedParams(savedAirParams);
+    setAirCustomParam(area.assignments?.airCustomParameter || '');
+    setAirCultureMedia(savedAirMedia);
+    setAirParameterThresholds(savedAirThresholds);
+    setAirLocations(nextAirLocations);
+    setAirBscCodes(nextAirBscCodes);
+    setAirBscSamplingMethods(loadedAirBscMethods);
+    setAirFrequencyInput(area.assignments?.airFrequency || '');
+    setAirEquipmentInput(
+      formatEquipmentInputValue(
+        equipment,
+        area.assignments?.airEquipmentId,
+        area.assignments?.airEquipmentCode,
+        area.assignments?.airEquipmentName
+      )
+    );
+    setAirPerformerInput(
+      area.assignments?.airPerformerName ||
+        personnel.find((p) => p.id === area.assignments?.airPerformerId)?.fullName ||
+        ''
+    );
+    setAirApproverInput(
+      area.assignments?.airApproverName ||
+        personnel.find((p) => p.id === area.assignments?.airApproverId)?.fullName ||
+        ''
+    );
+    setAirAcceptanceCriteria(area.assignments?.airAcceptanceCriteria || '');
+    setAirExceedanceAction(area.assignments?.airExceedanceAction || '');
+    setUvLocations(
+      Array.isArray(area.assignments?.uvLocations) && area.assignments.uvLocations.length > 0
+        ? [...area.assignments.uvLocations]
+        : [...DEFAULT_SURFACE_LOCATIONS]
+    );
+    setUvBscCodes(
+      Array.isArray(area.assignments?.uvBscCodes) && area.assignments.uvBscCodes.length > 0
+        ? [...area.assignments.uvBscCodes]
+        : ['']
+    );
+    setUvStrainAtccInput(area.assignments?.uvStrainAtccCode || '');
+    setUvStrainLabCodeInput(area.assignments?.uvStrainLabCode || '');
+    setUvPcaLotInput(area.assignments?.uvPcaLotNumber || '');
+    setUvFrequencyInput(area.assignments?.uvFrequency || '');
+    setUvEquipmentInput(
+      formatEquipmentInputValue(
+        equipment,
+        area.assignments?.uvEquipmentId,
+        area.assignments?.uvEquipmentCode,
+        area.assignments?.uvEquipmentName
+      )
+    );
+    setUvPerformerInput(
+      area.assignments?.uvPerformerName ||
+        personnel.find((p) => p.id === area.assignments?.uvPerformerId)?.fullName ||
+        ''
+    );
+    setUvApproverInput(
+      area.assignments?.uvApproverName ||
+        personnel.find((p) => p.id === area.assignments?.uvApproverId)?.fullName ||
+        ''
+    );
+    setUvAcceptanceCriteria(area.assignments?.uvAcceptanceCriteria || '');
+    const linkedStd = standards.find(
+      (s) => Array.isArray(s.areaIds) && s.areaIds.includes(area.id)
+    );
+    const parsedLinkedParams = linkedStd
+      ? parseStandardParameters({
+          parameterName: linkedStd.parameterName,
+          parameters: linkedStd.parameters,
+        })
+      : null;
+    const parsedLinkedMicroParams = parsedLinkedParams
+      ? parsedLinkedParams.selected.filter((p) => PRESET_MICRO_PARAMETERS.includes(p))
+      : [];
+    if (savedSurfaceParams.length > 0) {
+      setStdSelectedParams(savedSurfaceParams);
+    } else if (parsedLinkedMicroParams.length > 0) {
+      setStdSelectedParams(parsedLinkedMicroParams);
+    }
+    if (area.assignments?.surfaceCustomParameter) {
+      setStdCustomParam(area.assignments.surfaceCustomParameter);
+    } else if (parsedLinkedParams && parsedLinkedParams.customLabel) {
+      setStdCustomParam(parsedLinkedParams.customLabel);
     }
     setFormOpen(true);
+    scrollToFormDrawer();
   };
 
   const openEditEquipment = (item: LabEquipmentItem) => {
     resetForms();
     setActiveSubTab('equipment');
+    setActiveFormType('equipment');
     setEditingEqId(item.id);
     setEqCode(item.code);
     setEqName(item.name);
@@ -592,6 +1068,7 @@ export function DataCatalogView({
   const openEditPersonnel = (person: LabPersonnelItem) => {
     resetForms();
     setActiveSubTab('personnel');
+    setActiveFormType('personnel');
     setEditingPerId(person.id);
     setPerCode(person.code);
     setPerName(person.fullName);
@@ -604,7 +1081,8 @@ export function DataCatalogView({
 
   const openEditStandard = (std: CatalogStandardItem) => {
     resetForms();
-    setActiveSubTab('standards');
+    setActiveSubTab('areas');
+    setActiveFormType('standards');
     setEditingStdId(std.id);
     setStdFormCode(std.formCode);
     setStdSopRef(std.sopRef);
@@ -651,6 +1129,7 @@ export function DataCatalogView({
     setStdFrequency(std.frequency);
     setStdAction(std.exceedanceAction);
     setFormOpen(true);
+    scrollToFormDrawer();
   };
 
   const toggleStdCategory = (cat: MonitoringCategory) => {
@@ -668,11 +1147,251 @@ export function DataCatalogView({
   };
 
   const toggleStdParam = (param: string) => {
-    setStdSelectedParams((prev) =>
-      prev.includes(param)
+    setStdSelectedParams((prev) => {
+      const exists = prev.includes(param);
+      if (!exists && isMicrobiologicalParameter(param)) {
+        const defaultMedium = getManagedDefaultCultureMedium(
+          loadManagedCultureMediaCatalog(),
+          param
+        );
+        setSurfaceCultureMedia((mediaPrev) =>
+          mediaPrev[param] ? mediaPrev : { ...mediaPrev, [param]: defaultMedium }
+        );
+        if (param !== 'TPC' && param !== 'Men-Mốc') {
+          setSurfaceParameterThresholds((threshPrev) =>
+            threshPrev[param]
+              ? threshPrev
+              : { ...threshPrev, [param]: getDefaultParameterThreshold(param, 'surface') }
+          );
+        }
+      }
+      return exists
         ? prev.filter((p) => p !== param)
-        : PRESET_STANDARD_PARAMETERS.filter((p) => p === param || prev.includes(p))
+        : PRESET_STANDARD_PARAMETERS.filter((p) => p === param || prev.includes(p));
+    });
+  };
+
+  const handleSelectAllSurfaceParams = () => {
+    const mediaCatalog = loadManagedCultureMediaCatalog();
+    setStdSelectedParams([...PRESET_MICRO_PARAMETERS]);
+    setSurfaceCultureMedia((prev) => {
+      const next = { ...prev };
+      for (const p of PRESET_MICRO_PARAMETERS) {
+        if (isMicrobiologicalParameter(p) && !next[p]) {
+          next[p] = getManagedDefaultCultureMedium(mediaCatalog, p);
+        }
+      }
+      return next;
+    });
+    setSurfaceParameterThresholds((prev) => {
+      const next = { ...prev };
+      for (const p of PRESET_MICRO_PARAMETERS) {
+        if (p !== 'TPC' && p !== 'Men-Mốc' && !next[p]) {
+          next[p] = getDefaultParameterThreshold(p, 'surface');
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleClearSurfaceParams = () => {
+    setStdSelectedParams([]);
+    setSurfaceCultureMedia({});
+    setSurfaceParameterThresholds({});
+  };
+
+  const handleAddSurfaceLocation = () => {
+    setSurfaceLocations((prev) => [...prev, getNextSurfaceLocationCode(prev)]);
+  };
+
+  const handleUpdateSurfaceLocationNote = (index: number, note: string) => {
+    setSurfaceLocations((prev) =>
+      prev.map((entry, idx) => {
+        if (idx !== index) return entry;
+        const { code } = parseSurfaceLocationEntry(entry, idx, true);
+        return formatSurfaceLocationEntry(code, note, true);
+      })
     );
+  };
+
+  const handleRemoveSurfaceLocation = (index: number) => {
+    setSurfaceLocations((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleRenameSurfaceSamplingMethod = (oldVal: string, newVal: string) => {
+    setSurfaceLocationSamplingMethod((prev) => (prev === oldVal ? newVal : prev));
+    setSurfaceBscSamplingMethods((prev) =>
+      prev.map((m) => (m === oldVal ? newVal : m))
+    );
+  };
+
+  const handleDeleteSurfaceSamplingMethod = (deletedVal: string) => {
+    setSurfaceLocationSamplingMethod((prev) => (prev === deletedVal ? '' : prev));
+    setSurfaceBscSamplingMethods((prev) =>
+      prev.map((m) => (m === deletedVal ? '' : m))
+    );
+  };
+
+  const toggleAirParam = (param: string) => {
+    setAirSelectedParams((prev) => {
+      const exists = prev.includes(param);
+      if (!exists && isMicrobiologicalParameter(param)) {
+        const defaultMedium = getManagedDefaultCultureMedium(
+          loadManagedCultureMediaCatalog(),
+          param
+        );
+        setAirCultureMedia((mediaPrev) =>
+          mediaPrev[param] ? mediaPrev : { ...mediaPrev, [param]: defaultMedium }
+        );
+        if (param !== 'TPC' && param !== 'Men-Mốc') {
+          setAirParameterThresholds((threshPrev) =>
+            threshPrev[param]
+              ? threshPrev
+              : { ...threshPrev, [param]: getDefaultParameterThreshold(param, 'air') }
+          );
+        }
+      }
+      return exists
+        ? prev.filter((p) => p !== param)
+        : PRESET_MICRO_PARAMETERS.filter((p) => p === param || prev.includes(p));
+    });
+  };
+
+  const handleSelectAllAirParams = () => {
+    const mediaCatalog = loadManagedCultureMediaCatalog();
+    setAirSelectedParams([...PRESET_MICRO_PARAMETERS]);
+    setAirCultureMedia((prev) => {
+      const next = { ...prev };
+      for (const p of PRESET_MICRO_PARAMETERS) {
+        if (isMicrobiologicalParameter(p) && !next[p]) {
+          next[p] = getManagedDefaultCultureMedium(mediaCatalog, p);
+        }
+      }
+      return next;
+    });
+    setAirParameterThresholds((prev) => {
+      const next = { ...prev };
+      for (const p of PRESET_MICRO_PARAMETERS) {
+        if (p !== 'TPC' && p !== 'Men-Mốc' && !next[p]) {
+          next[p] = getDefaultParameterThreshold(p, 'air');
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleClearAirParams = () => {
+    setAirSelectedParams([]);
+    setAirCultureMedia({});
+    setAirParameterThresholds({});
+  };
+
+  const handleAddAirLocation = () => {
+    setAirLocations((prev) => [...prev, getNextSurfaceLocationCode(prev)]);
+  };
+
+  const handleUpdateAirLocationNote = (index: number, note: string) => {
+    setAirLocations((prev) =>
+      prev.map((entry, idx) => {
+        if (idx !== index) return entry;
+        const { code } = parseSurfaceLocationEntry(entry, idx, true);
+        return formatSurfaceLocationEntry(code, note, true);
+      })
+    );
+  };
+
+  const handleRemoveAirLocation = (index: number) => {
+    setAirLocations((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleRenameAirSamplingMethod = (oldVal: string, newVal: string) => {
+    setAirLocationSamplingMethod((prev) => (prev === oldVal ? newVal : prev));
+    setAirBscSamplingMethods((prev) =>
+      prev.map((m) => (m === oldVal ? newVal : m))
+    );
+  };
+
+  const handleDeleteAirSamplingMethod = (deletedVal: string) => {
+    setAirLocationSamplingMethod((prev) => (prev === deletedVal ? '' : prev));
+    setAirBscSamplingMethods((prev) =>
+      prev.map((m) => (m === deletedVal ? '' : m))
+    );
+  };
+
+  const handleAddUvLocation = () => {
+    setUvLocations((prev) => [...prev, getNextSurfaceLocationCode(prev)]);
+  };
+
+  const handleUpdateUvLocationNote = (index: number, note: string) => {
+    setUvLocations((prev) =>
+      prev.map((entry, idx) => {
+        if (idx !== index) return entry;
+        const { code } = parseSurfaceLocationEntry(entry, idx, true);
+        return formatSurfaceLocationEntry(code, note, true);
+      })
+    );
+  };
+
+  const handleRemoveUvLocation = (index: number) => {
+    setUvLocations((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleAddSurfaceBscCode = () => {
+    setSurfaceBscCodes((prev) => [...prev, '']);
+    setSurfaceBscSamplingMethods((prev) => [...prev, '']);
+  };
+
+  const handleUpdateSurfaceBscCode = (index: number, code: string) => {
+    setSurfaceBscCodes((prev) => prev.map((entry, idx) => (idx === index ? code : entry)));
+  };
+
+  const handleUpdateSurfaceBscSamplingMethod = (index: number, method: string) => {
+    setSurfaceBscSamplingMethods((prev) => {
+      const next = [...prev];
+      while (next.length <= index) next.push('');
+      next[index] = method;
+      return next;
+    });
+  };
+
+  const handleRemoveSurfaceBscCode = (index: number) => {
+    setSurfaceBscCodes((prev) => prev.filter((_, idx) => idx !== index));
+    setSurfaceBscSamplingMethods((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleAddAirBscCode = () => {
+    setAirBscCodes((prev) => [...prev, '']);
+    setAirBscSamplingMethods((prev) => [...prev, '']);
+  };
+
+  const handleUpdateAirBscCode = (index: number, code: string) => {
+    setAirBscCodes((prev) => prev.map((entry, idx) => (idx === index ? code : entry)));
+  };
+
+  const handleUpdateAirBscSamplingMethod = (index: number, method: string) => {
+    setAirBscSamplingMethods((prev) => {
+      const next = [...prev];
+      while (next.length <= index) next.push('');
+      next[index] = method;
+      return next;
+    });
+  };
+
+  const handleRemoveAirBscCode = (index: number) => {
+    setAirBscCodes((prev) => prev.filter((_, idx) => idx !== index));
+    setAirBscSamplingMethods((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleAddUvBscCode = () => {
+    setUvBscCodes((prev) => [...prev, '']);
+  };
+
+  const handleUpdateUvBscCode = (index: number, code: string) => {
+    setUvBscCodes((prev) => prev.map((entry, idx) => (idx === index ? code : entry)));
+  };
+
+  const handleRemoveUvBscCode = (index: number) => {
+    setUvBscCodes((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   const toggleStdArea = (areaId: string) => {
@@ -724,9 +1443,13 @@ export function DataCatalogView({
     setAreaCategories((prev) => {
       const exists = prev.includes(cat);
       if (!exists) {
-        if (cat === 'surface_micro') setActiveThresholdTab('surface');
-        else if (cat === 'air_micro') setActiveThresholdTab('air');
-        else if (cat === 'uv_efficacy') setActiveThresholdTab('uv');
+        if (cat === 'surface_micro') {
+          setStdAcceptanceGroup('surface_micro');
+        } else if (cat === 'air_micro') {
+          setStdAcceptanceGroup('air_micro');
+        } else if (cat === 'uv_efficacy') {
+          setStdAcceptanceGroup('uv_efficacy');
+        }
       }
       return exists ? prev.filter((c) => c !== cat) : [...prev, cat];
     });
@@ -735,7 +1458,9 @@ export function DataCatalogView({
   const toggleAreaTempFlag = () => {
     const nextTemp = !areaMonitorTemp;
     setAreaMonitorTemp(nextTemp);
-    if (nextTemp) setActiveThresholdTab('temp_rh');
+    if (nextTemp) {
+      setStdAcceptanceGroup('temp_rh');
+    }
     setAreaCategories((prev) => {
       const without = prev.filter((c) => c !== 'temp_rh');
       return nextTemp || areaMonitorRh ? ['temp_rh', ...without] : without;
@@ -745,10 +1470,25 @@ export function DataCatalogView({
   const toggleAreaRhFlag = () => {
     const nextRh = !areaMonitorRh;
     setAreaMonitorRh(nextRh);
-    if (nextRh) setActiveThresholdTab('temp_rh');
+    if (nextRh) {
+      setStdAcceptanceGroup('temp_rh');
+    }
     setAreaCategories((prev) => {
       const without = prev.filter((c) => c !== 'temp_rh');
       return areaMonitorTemp || nextRh ? ['temp_rh', ...without] : without;
+    });
+  };
+
+  const toggleAreaTempRhCombined = () => {
+    const nextEnabled = !(areaMonitorTemp || areaMonitorRh);
+    setAreaMonitorTemp(nextEnabled);
+    setAreaMonitorRh(nextEnabled);
+    if (nextEnabled) {
+      setStdAcceptanceGroup('temp_rh');
+    }
+    setAreaCategories((prev) => {
+      const without = prev.filter((c) => c !== 'temp_rh');
+      return nextEnabled ? ['temp_rh', ...without] : without;
     });
   };
 
@@ -761,6 +1501,9 @@ export function DataCatalogView({
       setAreaLabo(inferredLabo);
       setAreaLabType(nextLab);
       setAreaTempZone(nextLab === 'micro' ? 'micro_testing' : 'chem_testing');
+      setStdLabo(inferredLabo);
+      setStdLabType(nextLab);
+      setStdZoneScope(getLabScopeForLabo(inferredLabo));
     }
   };
 
@@ -772,6 +1515,336 @@ export function DataCatalogView({
       setFormError('Vui lòng nhập giá trị số hợp lệ cho Ngưỡng Nhiệt độ & Độ ẩm.');
       return;
     }
+    const resolvedPerformer = personnel.find((p) => p.id === areaPerformerId);
+    const resolvedSupervisor = personnel.find((p) => p.id === areaSupervisorId);
+    const resolvedApprover = personnel.find((p) => p.id === areaApproverId);
+    const resolvedTempRhEq = resolveEquipmentInput(tempRhEquipmentInput, equipment);
+    const resolvedTempRhPerformer = resolvePersonnelInput(tempRhPerformerInput, personnel);
+    const resolvedTempRhApprover = resolvePersonnelInput(tempRhApproverInput, personnel);
+    const resolvedSurfaceEq = resolveEquipmentInput(surfaceEquipmentInput, equipment);
+    const resolvedSurfacePerformer = resolvePersonnelInput(surfacePerformerInput, personnel);
+    const resolvedSurfaceApprover = resolvePersonnelInput(surfaceApproverInput, personnel);
+    const resolvedAirEq = resolveEquipmentInput(airEquipmentInput, equipment);
+    const resolvedAirPerformer = resolvePersonnelInput(airPerformerInput, personnel);
+    const resolvedAirApprover = resolvePersonnelInput(airApproverInput, personnel);
+    const resolvedUvEq = resolveEquipmentInput(uvEquipmentInput, equipment);
+    const resolvedUvPerformer = resolvePersonnelInput(uvPerformerInput, personnel);
+    const resolvedUvApprover = resolvePersonnelInput(uvApproverInput, personnel);
+    const hasSurfaceCategory = areaCategories.includes('surface_micro');
+    const hasAirCategory = areaCategories.includes('air_micro');
+    const hasUvCategory = areaCategories.includes('uv_efficacy');
+    const areaAssignments = {
+      ...(areaPerformerId
+        ? {
+            performerId: areaPerformerId,
+            performerName: resolvedPerformer?.fullName || areaPerformerFallbackName,
+          }
+        : {}),
+      ...(areaSupervisorId
+        ? {
+            supervisorId: areaSupervisorId,
+            supervisorName: resolvedSupervisor?.fullName || areaSupervisorFallbackName,
+          }
+        : {}),
+      ...(areaApproverId
+        ? {
+            approverId: areaApproverId,
+            approverName: resolvedApprover?.fullName || areaApproverFallbackName,
+          }
+        : {}),
+      ...(usesTempRh && tempRhFrequencyInput.trim()
+        ? {
+            tempRhFrequency: tempRhFrequencyInput.trim(),
+          }
+        : {}),
+      ...(usesTempRh && resolvedTempRhEq
+        ? {
+            ...(resolvedTempRhEq.id ? { tempRhEquipmentId: resolvedTempRhEq.id } : {}),
+            ...(resolvedTempRhEq.code ? { tempRhEquipmentCode: resolvedTempRhEq.code } : {}),
+            ...(resolvedTempRhEq.name ? { tempRhEquipmentName: resolvedTempRhEq.name } : {}),
+          }
+        : {}),
+      ...(usesTempRh && resolvedTempRhPerformer
+        ? {
+            ...(resolvedTempRhPerformer.id ? { tempRhPerformerId: resolvedTempRhPerformer.id } : {}),
+            tempRhPerformerName: resolvedTempRhPerformer.name,
+          }
+        : {}),
+      ...(usesTempRh && resolvedTempRhApprover
+        ? {
+            ...(resolvedTempRhApprover.id ? { tempRhApproverId: resolvedTempRhApprover.id } : {}),
+            tempRhApproverName: resolvedTempRhApprover.name,
+          }
+        : {}),
+      ...(usesTempRh && tempRhExceedanceAction.trim()
+        ? {
+            tempRhExceedanceAction: tempRhExceedanceAction.trim(),
+          }
+        : {}),
+      ...(hasSurfaceCategory && stdSelectedParams.length > 0
+        ? {
+            surfaceParameters: stdSelectedParams,
+            surfaceCultureMedia: stdSelectedParams.reduce<Record<string, string>>((acc, p) => {
+              if (isMicrobiologicalParameter(p)) {
+                const medium = (
+                  surfaceCultureMedia[p] ||
+                  getManagedDefaultCultureMedium(loadManagedCultureMediaCatalog(), p)
+                ).trim();
+                if (medium) acc[p] = medium;
+              }
+              return acc;
+            }, {}),
+            surfaceParameterThresholds: stdSelectedParams.reduce<Record<string, string>>(
+              (acc, p) => {
+                if (p !== 'TPC' && p !== 'Men-Mốc') {
+                  const val = (
+                    surfaceParameterThresholds[p] || getDefaultParameterThreshold(p, 'surface')
+                  ).trim();
+                  if (val) acc[p] = val;
+                }
+                return acc;
+              },
+              {}
+            ),
+          }
+        : {}),
+      ...(hasSurfaceCategory
+        ? (() => {
+            const locMethod = surfaceLocationSamplingMethod.trim();
+            const bscMap: Record<string, string> = {};
+            surfaceBscCodes.forEach((codeVal, idx) => {
+              const cleanCode = codeVal.trim();
+              const val = (surfaceBscSamplingMethods[idx] || '').trim();
+              if (cleanCode && val) bscMap[cleanCode] = val;
+            });
+            const firstMethod = locMethod || Object.values(bscMap)[0] || '';
+            return {
+              ...(firstMethod ? { surfaceSamplingMethod: firstMethod } : {}),
+              ...(locMethod ? { surfaceLocationSamplingMethod: locMethod } : {}),
+              ...(Object.keys(bscMap).length > 0 ? { surfaceBscSamplingMethods: bscMap } : {}),
+            };
+          })()
+        : {}),
+      ...(hasSurfaceCategory && stdCustomParam.trim()
+        ? {
+            surfaceCustomParameter: stdCustomParam.trim(),
+          }
+        : {}),
+      ...(hasSurfaceCategory && surfaceLocations.length > 0
+        ? {
+            surfaceLocations: surfaceLocations
+              .map((loc, idx) => {
+                const { code, note } = parseSurfaceLocationEntry(loc, idx);
+                return formatSurfaceLocationEntry(code, note);
+              })
+              .filter(Boolean),
+          }
+        : {}),
+      ...(hasSurfaceCategory && surfaceBscCodes.some((c) => c.trim().length > 0)
+        ? {
+            surfaceBscCodes: surfaceBscCodes.map((c) => c.trim()).filter(Boolean),
+          }
+        : {}),
+      ...(hasSurfaceCategory && surfaceFrequencyInput.trim()
+        ? {
+            surfaceFrequency: surfaceFrequencyInput.trim(),
+          }
+        : {}),
+      ...(hasSurfaceCategory && resolvedSurfaceEq
+        ? {
+            ...(resolvedSurfaceEq.id ? { surfaceEquipmentId: resolvedSurfaceEq.id } : {}),
+            ...(resolvedSurfaceEq.code ? { surfaceEquipmentCode: resolvedSurfaceEq.code } : {}),
+            ...(resolvedSurfaceEq.name ? { surfaceEquipmentName: resolvedSurfaceEq.name } : {}),
+          }
+        : {}),
+      ...(hasSurfaceCategory && resolvedSurfacePerformer
+        ? {
+            ...(resolvedSurfacePerformer.id
+              ? { surfacePerformerId: resolvedSurfacePerformer.id }
+              : {}),
+            surfacePerformerName: resolvedSurfacePerformer.name,
+          }
+        : {}),
+      ...(hasSurfaceCategory && resolvedSurfaceApprover
+        ? {
+            ...(resolvedSurfaceApprover.id ? { surfaceApproverId: resolvedSurfaceApprover.id } : {}),
+            surfaceApproverName: resolvedSurfaceApprover.name,
+          }
+        : {}),
+      ...(hasSurfaceCategory && areaSurfacePresetId.trim()
+        ? {
+            surfacePresetId: areaSurfacePresetId.trim(),
+          }
+        : {}),
+      ...(hasSurfaceCategory && surfaceAcceptanceCriteria.trim()
+        ? {
+            surfaceAcceptanceCriteria: surfaceAcceptanceCriteria.trim(),
+          }
+        : {}),
+      ...(hasSurfaceCategory && surfaceExceedanceAction.trim()
+        ? {
+            surfaceExceedanceAction: surfaceExceedanceAction.trim(),
+          }
+        : {}),
+      ...(hasAirCategory
+        ? (() => {
+            const locMethod = airLocationSamplingMethod.trim();
+            const bscMap: Record<string, string> = {};
+            airBscCodes.forEach((codeVal, idx) => {
+              const cleanCode = codeVal.trim();
+              const val = (airBscSamplingMethods[idx] || '').trim();
+              if (cleanCode && val) bscMap[cleanCode] = val;
+            });
+            const firstMethod = locMethod || Object.values(bscMap)[0] || '';
+            return {
+              ...(firstMethod ? { airSamplingMethod: firstMethod } : {}),
+              ...(locMethod ? { airLocationSamplingMethod: locMethod } : {}),
+              ...(Object.keys(bscMap).length > 0 ? { airBscSamplingMethods: bscMap } : {}),
+            };
+          })()
+        : {}),
+      ...(hasAirCategory && airSelectedParams.length > 0
+        ? {
+            airParameters: airSelectedParams,
+            airCultureMedia: airSelectedParams.reduce<Record<string, string>>((acc, p) => {
+              if (isMicrobiologicalParameter(p)) {
+                const medium = (
+                  airCultureMedia[p] ||
+                  getManagedDefaultCultureMedium(loadManagedCultureMediaCatalog(), p)
+                ).trim();
+                if (medium) acc[p] = medium;
+              }
+              return acc;
+            }, {}),
+            airParameterThresholds: airSelectedParams.reduce<Record<string, string>>(
+              (acc, p) => {
+                if (p !== 'TPC' && p !== 'Men-Mốc') {
+                  const val = (
+                    airParameterThresholds[p] || getDefaultParameterThreshold(p, 'air')
+                  ).trim();
+                  if (val) acc[p] = val;
+                }
+                return acc;
+              },
+              {}
+            ),
+          }
+        : {}),
+      ...(hasAirCategory && airCustomParam.trim()
+        ? {
+            airCustomParameter: airCustomParam.trim(),
+          }
+        : {}),
+      ...(hasAirCategory && airLocations.length > 0
+        ? {
+            airLocations: airLocations
+              .map((loc, idx) => {
+                const { code, note } = parseSurfaceLocationEntry(loc, idx);
+                return formatSurfaceLocationEntry(code, note);
+              })
+              .filter(Boolean),
+          }
+        : {}),
+      ...(hasAirCategory && airBscCodes.some((c) => c.trim().length > 0)
+        ? {
+            airBscCodes: airBscCodes.map((c) => c.trim()).filter(Boolean),
+          }
+        : {}),
+      ...(hasAirCategory && airFrequencyInput.trim()
+        ? {
+            airFrequency: airFrequencyInput.trim(),
+          }
+        : {}),
+      ...(hasAirCategory && resolvedAirEq
+        ? {
+            ...(resolvedAirEq.id ? { airEquipmentId: resolvedAirEq.id } : {}),
+            ...(resolvedAirEq.code ? { airEquipmentCode: resolvedAirEq.code } : {}),
+            ...(resolvedAirEq.name ? { airEquipmentName: resolvedAirEq.name } : {}),
+          }
+        : {}),
+      ...(hasAirCategory && resolvedAirPerformer
+        ? {
+            ...(resolvedAirPerformer.id ? { airPerformerId: resolvedAirPerformer.id } : {}),
+            airPerformerName: resolvedAirPerformer.name,
+          }
+        : {}),
+      ...(hasAirCategory && resolvedAirApprover
+        ? {
+            ...(resolvedAirApprover.id ? { airApproverId: resolvedAirApprover.id } : {}),
+            airApproverName: resolvedAirApprover.name,
+          }
+        : {}),
+      ...(hasAirCategory && airAcceptanceCriteria.trim()
+        ? {
+            airAcceptanceCriteria: airAcceptanceCriteria.trim(),
+          }
+        : {}),
+      ...(hasAirCategory && airExceedanceAction.trim()
+        ? {
+            airExceedanceAction: airExceedanceAction.trim(),
+          }
+        : {}),
+      ...(hasUvCategory && uvLocations.length > 0
+        ? {
+            uvLocations: uvLocations
+              .map((loc, idx) => {
+                const { code, note } = parseSurfaceLocationEntry(loc, idx);
+                return formatSurfaceLocationEntry(code, note);
+              })
+              .filter(Boolean),
+          }
+        : {}),
+      ...(hasUvCategory && uvBscCodes.some((c) => c.trim().length > 0)
+        ? {
+            uvBscCodes: uvBscCodes.map((c) => c.trim()).filter(Boolean),
+          }
+        : {}),
+      ...(hasUvCategory && uvStrainAtccInput.trim()
+        ? {
+            uvStrainAtccCode: uvStrainAtccInput.trim(),
+          }
+        : {}),
+      ...(hasUvCategory && uvStrainLabCodeInput.trim()
+        ? {
+            uvStrainLabCode: uvStrainLabCodeInput.trim(),
+          }
+        : {}),
+      ...(hasUvCategory && uvPcaLotInput.trim()
+        ? {
+            uvPcaLotNumber: uvPcaLotInput.trim(),
+          }
+        : {}),
+      ...(hasUvCategory && uvFrequencyInput.trim()
+        ? {
+            uvFrequency: uvFrequencyInput.trim(),
+          }
+        : {}),
+      ...(hasUvCategory && resolvedUvEq
+        ? {
+            ...(resolvedUvEq.id ? { uvEquipmentId: resolvedUvEq.id } : {}),
+            ...(resolvedUvEq.code ? { uvEquipmentCode: resolvedUvEq.code } : {}),
+            ...(resolvedUvEq.name ? { uvEquipmentName: resolvedUvEq.name } : {}),
+          }
+        : {}),
+      ...(hasUvCategory && resolvedUvPerformer
+        ? {
+            ...(resolvedUvPerformer.id ? { uvPerformerId: resolvedUvPerformer.id } : {}),
+            uvPerformerName: resolvedUvPerformer.name,
+          }
+        : {}),
+      ...(hasUvCategory && resolvedUvApprover
+        ? {
+            ...(resolvedUvApprover.id ? { uvApproverId: resolvedUvApprover.id } : {}),
+            uvApproverName: resolvedUvApprover.name,
+          }
+        : {}),
+      ...(hasUvCategory && uvAcceptanceCriteria.trim()
+        ? {
+            uvAcceptanceCriteria: uvAcceptanceCriteria.trim(),
+          }
+        : {}),
+    };
+
     const result = validateAreaDraft(
       {
         id: editingAreaId,
@@ -791,6 +1864,7 @@ export function DataCatalogView({
         ...(customSurfaceLimits ? { customSurface: customSurfaceLimits } : {}),
         ...(customAirLimits ? { customAir: customAirLimits } : {}),
         ...(customUvLimits ? { customUv: customUvLimits } : {}),
+        ...(Object.keys(areaAssignments).length > 0 ? { assignments: areaAssignments } : {}),
       },
       areas
     );
@@ -798,6 +1872,7 @@ export function DataCatalogView({
       setFormError(result.error);
       return;
     }
+
     setSaving(true);
     try {
       await onUpsertArea(result.area);
@@ -812,6 +1887,328 @@ export function DataCatalogView({
       setFormError(err instanceof Error ? err.message : 'Không thể lưu khu vực.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveControlItem = async (section: ControlItemSectionKey) => {
+    setFormError('');
+    setControlItemSaveFeedback((prev) => {
+      const next = { ...prev };
+      delete next[section];
+      return next;
+    });
+
+    const resolvedTempRhEq = resolveEquipmentInput(tempRhEquipmentInput, equipment);
+    const resolvedTempRhPerformer = resolvePersonnelInput(tempRhPerformerInput, personnel);
+    const resolvedTempRhApprover = resolvePersonnelInput(tempRhApproverInput, personnel);
+    const resolvedSurfaceEq = resolveEquipmentInput(surfaceEquipmentInput, equipment);
+    const resolvedSurfacePerformer = resolvePersonnelInput(surfacePerformerInput, personnel);
+    const resolvedSurfaceApprover = resolvePersonnelInput(surfaceApproverInput, personnel);
+    const resolvedAirEq = resolveEquipmentInput(airEquipmentInput, equipment);
+    const resolvedAirPerformer = resolvePersonnelInput(airPerformerInput, personnel);
+    const resolvedAirApprover = resolvePersonnelInput(airApproverInput, personnel);
+    const resolvedUvEq = resolveEquipmentInput(uvEquipmentInput, equipment);
+    const resolvedUvPerformer = resolvePersonnelInput(uvPerformerInput, personnel);
+    const resolvedUvApprover = resolvePersonnelInput(uvApproverInput, personnel);
+
+    let sectionAssignments: Record<string, unknown> = {};
+    if (section === 'temp_rh') {
+      sectionAssignments = {
+        ...(tempRhFrequencyInput.trim() ? { tempRhFrequency: tempRhFrequencyInput.trim() } : {}),
+        ...(resolvedTempRhEq
+          ? {
+              ...(resolvedTempRhEq.id ? { tempRhEquipmentId: resolvedTempRhEq.id } : {}),
+              ...(resolvedTempRhEq.code ? { tempRhEquipmentCode: resolvedTempRhEq.code } : {}),
+              ...(resolvedTempRhEq.name ? { tempRhEquipmentName: resolvedTempRhEq.name } : {}),
+            }
+          : {}),
+        ...(resolvedTempRhPerformer
+          ? {
+              ...(resolvedTempRhPerformer.id ? { tempRhPerformerId: resolvedTempRhPerformer.id } : {}),
+              tempRhPerformerName: resolvedTempRhPerformer.name,
+            }
+          : {}),
+        ...(resolvedTempRhApprover
+          ? {
+              ...(resolvedTempRhApprover.id ? { tempRhApproverId: resolvedTempRhApprover.id } : {}),
+              tempRhApproverName: resolvedTempRhApprover.name,
+            }
+          : {}),
+        ...(tempRhExceedanceAction.trim()
+          ? { tempRhExceedanceAction: tempRhExceedanceAction.trim() }
+          : {}),
+      };
+    } else if (section === 'surface_micro') {
+      const surfaceLocMethod = surfaceLocationSamplingMethod.trim();
+      const surfaceBscMethodMap: Record<string, string> = {};
+      surfaceBscCodes.forEach((codeVal, idx) => {
+        const cleanCode = codeVal.trim();
+        const val = (surfaceBscSamplingMethods[idx] || '').trim();
+        if (cleanCode && val) surfaceBscMethodMap[cleanCode] = val;
+      });
+      const firstSurfaceMethod =
+        surfaceLocMethod || Object.values(surfaceBscMethodMap)[0] || '';
+      sectionAssignments = {
+        ...(firstSurfaceMethod ? { surfaceSamplingMethod: firstSurfaceMethod } : {}),
+        ...(surfaceLocMethod ? { surfaceLocationSamplingMethod: surfaceLocMethod } : {}),
+        ...(Object.keys(surfaceBscMethodMap).length > 0
+          ? { surfaceBscSamplingMethods: surfaceBscMethodMap }
+          : {}),
+        ...(stdSelectedParams.length > 0
+          ? {
+              surfaceParameters: stdSelectedParams,
+              surfaceCultureMedia: stdSelectedParams.reduce<Record<string, string>>((acc, p) => {
+                if (isMicrobiologicalParameter(p)) {
+                  const medium = (
+                    surfaceCultureMedia[p] ||
+                    getManagedDefaultCultureMedium(loadManagedCultureMediaCatalog(), p)
+                  ).trim();
+                  if (medium) acc[p] = medium;
+                }
+                return acc;
+              }, {}),
+              surfaceParameterThresholds: stdSelectedParams.reduce<Record<string, string>>(
+                (acc, p) => {
+                  if (p !== 'TPC' && p !== 'Men-Mốc') {
+                    const val = (
+                      surfaceParameterThresholds[p] || getDefaultParameterThreshold(p, 'surface')
+                    ).trim();
+                    if (val) acc[p] = val;
+                  }
+                  return acc;
+                },
+                {}
+              ),
+            }
+          : {}),
+        ...(stdCustomParam.trim() ? { surfaceCustomParameter: stdCustomParam.trim() } : {}),
+        ...(surfaceLocations.length > 0
+          ? {
+              surfaceLocations: surfaceLocations
+                .map((loc, idx) => {
+                  const { code, note } = parseSurfaceLocationEntry(loc, idx);
+                  return formatSurfaceLocationEntry(code, note);
+                })
+                .filter(Boolean),
+            }
+          : {}),
+        ...(surfaceBscCodes.some((c) => c.trim().length > 0)
+          ? { surfaceBscCodes: surfaceBscCodes.map((c) => c.trim()).filter(Boolean) }
+          : {}),
+        ...(surfaceFrequencyInput.trim() ? { surfaceFrequency: surfaceFrequencyInput.trim() } : {}),
+        ...(resolvedSurfaceEq
+          ? {
+              ...(resolvedSurfaceEq.id ? { surfaceEquipmentId: resolvedSurfaceEq.id } : {}),
+              ...(resolvedSurfaceEq.code ? { surfaceEquipmentCode: resolvedSurfaceEq.code } : {}),
+              ...(resolvedSurfaceEq.name ? { surfaceEquipmentName: resolvedSurfaceEq.name } : {}),
+            }
+          : {}),
+        ...(resolvedSurfacePerformer
+          ? {
+              ...(resolvedSurfacePerformer.id
+                ? { surfacePerformerId: resolvedSurfacePerformer.id }
+                : {}),
+              surfacePerformerName: resolvedSurfacePerformer.name,
+            }
+          : {}),
+        ...(resolvedSurfaceApprover
+          ? {
+              ...(resolvedSurfaceApprover.id
+                ? { surfaceApproverId: resolvedSurfaceApprover.id }
+                : {}),
+              surfaceApproverName: resolvedSurfaceApprover.name,
+            }
+          : {}),
+        ...(areaSurfacePresetId.trim() ? { surfacePresetId: areaSurfacePresetId.trim() } : {}),
+        ...(surfaceAcceptanceCriteria.trim()
+          ? { surfaceAcceptanceCriteria: surfaceAcceptanceCriteria.trim() }
+          : {}),
+        ...(surfaceExceedanceAction.trim()
+          ? { surfaceExceedanceAction: surfaceExceedanceAction.trim() }
+          : {}),
+      };
+    } else if (section === 'air_micro') {
+      const airLocMethod = airLocationSamplingMethod.trim();
+      const airBscMethodMap: Record<string, string> = {};
+      airBscCodes.forEach((codeVal, idx) => {
+        const cleanCode = codeVal.trim();
+        const val = (airBscSamplingMethods[idx] || '').trim();
+        if (cleanCode && val) airBscMethodMap[cleanCode] = val;
+      });
+      const firstAirMethod = airLocMethod || Object.values(airBscMethodMap)[0] || '';
+      sectionAssignments = {
+        ...(firstAirMethod ? { airSamplingMethod: firstAirMethod } : {}),
+        ...(airLocMethod ? { airLocationSamplingMethod: airLocMethod } : {}),
+        ...(Object.keys(airBscMethodMap).length > 0
+          ? { airBscSamplingMethods: airBscMethodMap }
+          : {}),
+        ...(airSelectedParams.length > 0
+          ? {
+              airParameters: airSelectedParams,
+              airCultureMedia: airSelectedParams.reduce<Record<string, string>>((acc, p) => {
+                if (isMicrobiologicalParameter(p)) {
+                  const medium = (
+                    airCultureMedia[p] ||
+                    getManagedDefaultCultureMedium(loadManagedCultureMediaCatalog(), p)
+                  ).trim();
+                  if (medium) acc[p] = medium;
+                }
+                return acc;
+              }, {}),
+              airParameterThresholds: airSelectedParams.reduce<Record<string, string>>((acc, p) => {
+                if (p !== 'TPC' && p !== 'Men-Mốc') {
+                  const val = (
+                    airParameterThresholds[p] || getDefaultParameterThreshold(p, 'air')
+                  ).trim();
+                  if (val) acc[p] = val;
+                }
+                return acc;
+              }, {}),
+            }
+          : {}),
+        ...(airCustomParam.trim() ? { airCustomParameter: airCustomParam.trim() } : {}),
+        ...(airLocations.length > 0
+          ? {
+              airLocations: airLocations
+                .map((loc, idx) => {
+                  const { code, note } = parseSurfaceLocationEntry(loc, idx);
+                  return formatSurfaceLocationEntry(code, note);
+                })
+                .filter(Boolean),
+            }
+          : {}),
+        ...(airBscCodes.some((c) => c.trim().length > 0)
+          ? { airBscCodes: airBscCodes.map((c) => c.trim()).filter(Boolean) }
+          : {}),
+        ...(airFrequencyInput.trim() ? { airFrequency: airFrequencyInput.trim() } : {}),
+        ...(resolvedAirEq
+          ? {
+              ...(resolvedAirEq.id ? { airEquipmentId: resolvedAirEq.id } : {}),
+              ...(resolvedAirEq.code ? { airEquipmentCode: resolvedAirEq.code } : {}),
+              ...(resolvedAirEq.name ? { airEquipmentName: resolvedAirEq.name } : {}),
+            }
+          : {}),
+        ...(resolvedAirPerformer
+          ? {
+              ...(resolvedAirPerformer.id ? { airPerformerId: resolvedAirPerformer.id } : {}),
+              airPerformerName: resolvedAirPerformer.name,
+            }
+          : {}),
+        ...(resolvedAirApprover
+          ? {
+              ...(resolvedAirApprover.id ? { airApproverId: resolvedAirApprover.id } : {}),
+              airApproverName: resolvedAirApprover.name,
+            }
+          : {}),
+        ...(airAcceptanceCriteria.trim()
+          ? { airAcceptanceCriteria: airAcceptanceCriteria.trim() }
+          : {}),
+        ...(airExceedanceAction.trim()
+          ? { airExceedanceAction: airExceedanceAction.trim() }
+          : {}),
+      };
+    } else if (section === 'uv_efficacy') {
+      sectionAssignments = {
+        ...(uvLocations.length > 0
+          ? {
+              uvLocations: uvLocations
+                .map((loc, idx) => {
+                  const { code, note } = parseSurfaceLocationEntry(loc, idx);
+                  return formatSurfaceLocationEntry(code, note);
+                })
+                .filter(Boolean),
+            }
+          : {}),
+        ...(uvBscCodes.some((c) => c.trim().length > 0)
+          ? { uvBscCodes: uvBscCodes.map((c) => c.trim()).filter(Boolean) }
+          : {}),
+        ...(uvStrainAtccInput.trim() ? { uvStrainAtccCode: uvStrainAtccInput.trim() } : {}),
+        ...(uvStrainLabCodeInput.trim() ? { uvStrainLabCode: uvStrainLabCodeInput.trim() } : {}),
+        ...(uvPcaLotInput.trim() ? { uvPcaLotNumber: uvPcaLotInput.trim() } : {}),
+        ...(uvFrequencyInput.trim() ? { uvFrequency: uvFrequencyInput.trim() } : {}),
+        ...(resolvedUvEq
+          ? {
+              ...(resolvedUvEq.id ? { uvEquipmentId: resolvedUvEq.id } : {}),
+              ...(resolvedUvEq.code ? { uvEquipmentCode: resolvedUvEq.code } : {}),
+              ...(resolvedUvEq.name ? { uvEquipmentName: resolvedUvEq.name } : {}),
+            }
+          : {}),
+        ...(resolvedUvPerformer
+          ? {
+              ...(resolvedUvPerformer.id ? { uvPerformerId: resolvedUvPerformer.id } : {}),
+              uvPerformerName: resolvedUvPerformer.name,
+            }
+          : {}),
+        ...(resolvedUvApprover
+          ? {
+              ...(resolvedUvApprover.id ? { uvApproverId: resolvedUvApprover.id } : {}),
+              uvApproverName: resolvedUvApprover.name,
+            }
+          : {}),
+        ...(uvAcceptanceCriteria.trim()
+          ? { uvAcceptanceCriteria: uvAcceptanceCriteria.trim() }
+          : {}),
+      };
+    }
+
+    const result = mergeSingleControlItemIntoArea(
+      {
+        section,
+        editingAreaId,
+        code: areaCode,
+        name: areaName,
+        labType: areaLabType,
+        laboCode: areaLabo,
+        monitorTemperature: areaMonitorTemp,
+        monitorHumidity: areaMonitorRh,
+        tempRhZone: areaTempZone,
+        customTempRh: parsedTempRhLimits || undefined,
+        surfaceZone: areaSurfaceZone,
+        customSurface: customSurfaceLimits || undefined,
+        airZone: areaAirZone,
+        customAir: customAirLimits || undefined,
+        uvZone: areaUvZone,
+        customUv: customUvLimits || undefined,
+        sectionAssignments,
+      },
+      areas
+    );
+
+    if (!result.ok) {
+      setControlItemSaveFeedback((prev) => ({
+        ...prev,
+        [section]: { type: 'error', message: result.error },
+      }));
+      return;
+    }
+
+    setSavingControlItem(section);
+    try {
+      await onUpsertArea(result.area);
+      setEditingAreaId(result.area.id);
+      const timeStr = new Date().toLocaleTimeString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const label = CONTROL_ITEM_SECTION_LABELS[section];
+      setControlItemSaveFeedback((prev) => ({
+        ...prev,
+        [section]: {
+          type: 'success',
+          message: `Đã lưu ${label} cho ${result.area.code} lúc ${timeStr}.`,
+        },
+      }));
+      setStatusNotice(`Đã lưu riêng hạng mục ${label} cho khu vực ${result.area.code} (${result.area.name}).`);
+    } catch (err) {
+      setControlItemSaveFeedback((prev) => ({
+        ...prev,
+        [section]: {
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Không thể lưu hạng mục kiểm soát.',
+        },
+      }));
+    } finally {
+      setSavingControlItem(null);
     }
   };
 
@@ -933,6 +2330,7 @@ export function DataCatalogView({
     try {
       await onUpsertStandard(result.item);
       setFormOpen(false);
+      setActiveFormType('areas');
       setStatusNotice(
         editingStdId
           ? `Đã cập nhật ngưỡng chuẩn ${result.item.formCode} — ${result.item.parameterName}.`
@@ -952,6 +2350,7 @@ export function DataCatalogView({
     try {
       await onResetStandards();
       setFormOpen(false);
+      setActiveFormType('areas');
       resetForms();
       setStatusNotice('Đã khôi phục bộ Ngưỡng chuẩn & Biểu mẫu về giá trị mặc định ISO/HDVS.');
     } catch (err) {
@@ -961,22 +2360,28 @@ export function DataCatalogView({
     }
   };
 
+  const handleExportAreasCsv = () => {
+    downloadCsvFile(generateAreasCsv(filteredAreas), `FEC-danh-muc-khu-vuc-${todayIso}.csv`);
+    setStatusNotice('Đã xuất danh mục Khu vực & Phòng thử nghiệm ra tệp CSV.');
+  };
+
+  const handleExportStandardsCsv = () => {
+    downloadCsvFile(
+      generateStandardsCsv(filteredStandards),
+      `FEC-nguong-chuan-bieu-mau-${todayIso}.csv`
+    );
+    setStatusNotice('Đã xuất danh mục Ngưỡng chuẩn & Biểu mẫu ra tệp CSV.');
+  };
+
   const handleExportCurrentCsv = () => {
     if (activeSubTab === 'areas') {
-      downloadCsvFile(generateAreasCsv(filteredAreas), `FEC-danh-muc-khu-vuc-${todayIso}.csv`);
-      setStatusNotice('Đã xuất danh mục Khu vực & Phòng thử nghiệm ra tệp CSV.');
+      handleExportAreasCsv();
     } else if (activeSubTab === 'equipment') {
       downloadCsvFile(
         generateEquipmentCsv(filteredEquipment),
         `FEC-danh-muc-thiet-bi-${todayIso}.csv`
       );
       setStatusNotice('Đã xuất danh mục Thiết bị đo & Hiệu chuẩn ra tệp CSV.');
-    } else if (activeSubTab === 'standards') {
-      downloadCsvFile(
-        generateStandardsCsv(filteredStandards),
-        `FEC-nguong-chuan-bieu-mau-${todayIso}.csv`
-      );
-      setStatusNotice('Đã xuất danh mục Ngưỡng chuẩn & Biểu mẫu ra tệp CSV.');
     } else if (activeSubTab === 'personnel') {
       downloadCsvFile(
         generatePersonnelCsv(filteredPersonnel),
@@ -986,23 +2391,7 @@ export function DataCatalogView({
     }
   };
 
-  const subTabs: { id: CatalogTab; label: string; count: number }[] = [
-    { id: 'areas', label: 'Khu vực/Thiết bị', count: areas.length },
-    { id: 'equipment', label: 'Thiết bị đo', count: equipment.length },
-    { id: 'standards', label: 'Ngưỡng tham chiếu', count: standards.length },
-    { id: 'personnel', label: 'Nhân sự', count: personnel.length },
-  ];
 
-  const primaryAddLabel =
-    activeSubTab === 'areas'
-      ? 'Thêm khu vực'
-      : activeSubTab === 'equipment'
-      ? 'Thêm thiết bị'
-      : activeSubTab === 'standards'
-      ? 'Thêm ngưỡng chuẩn'
-      : activeSubTab === 'personnel'
-      ? 'Thêm nhân sự'
-      : null;
 
   return (
     <div className="space-y-6">
@@ -1082,74 +2471,9 @@ export function DataCatalogView({
         </div>
       )}
 
-      {/* Sub-Tabs + Toolbar */}
+      {/* Toolbar */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-slate-200 space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-            <div
-              role="tablist"
-              aria-label="Nhóm danh mục dữ liệu"
-              className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md"
-            >
-              {subTabs.map((tab) => {
-                const isActive = activeSubTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => {
-                      setActiveSubTab(tab.id);
-                      setFormOpen(false);
-                      setFormError('');
-                    }}
-                    className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                      isActive
-                        ? 'bg-white text-teal-800 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {tab.label}{' '}
-                    <span className="font-mono text-[11px] text-slate-400 ml-0.5">({tab.count})</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {canManageCatalog && activeSubTab === 'standards' && onResetStandards && (
-                <button
-                  type="button"
-                  onClick={() => void handleResetStandards()}
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:border-slate-400 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Khôi phục mặc định
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleExportCurrentCsv}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:border-slate-400 rounded-md transition-colors whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Xuất CSV
-              </button>
-              {canManageCatalog && primaryAddLabel && (
-                <button
-                  type="button"
-                  onClick={openAddForm}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {primaryAddLabel}
-                </button>
-              )}
-            </div>
-          </div>
-
+        <div className="p-4 sm:p-5 border-b border-slate-200">
           {/* Search & Lab Scope Filter */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="relative w-full sm:w-72">
@@ -1188,28 +2512,13 @@ export function DataCatalogView({
         </div>
 
         {/* Collapsible Add / Edit Form Drawer */}
-        {formOpen && activeSubTab === 'areas' && (
+        <div ref={formDrawerRef} />
+        {canManageCatalog && activeSubTab === 'areas' && activeFormType === 'areas' && (
           <form
             onSubmit={handleSaveArea}
             noValidate
             className="p-5 bg-slate-50 border-b border-slate-200 space-y-4"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">
-                {editingAreaId ? 'Chỉnh sửa khu vực/Thiết bị' : 'Thêm khu vực/Thiết bị'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setFormOpen(false);
-                  setFormError('');
-                }}
-                aria-label="Đóng biểu mẫu khu vực"
-                className="p-1 text-slate-400 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
               <div>
@@ -1299,6 +2608,9 @@ export function DataCatalogView({
                     setAreaLabType(nextLab);
                     const nextZone: TempRhZoneType = nextLab === 'micro' ? 'micro_testing' : 'chem_testing';
                     setAreaTempZone(nextZone);
+                    setStdLabo(nextLabo);
+                    setStdLabType(nextLab);
+                    setStdZoneScope(getLabScopeForLabo(nextLabo));
                   }}
                   className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
                 >
@@ -1310,705 +2622,349 @@ export function DataCatalogView({
               </div>
             </div>
 
-            <div>
-              <span className="block text-xs font-medium text-slate-700 mb-2">
-                Hạng mục kiểm soát áp dụng
-              </span>
-              <div className="flex flex-wrap gap-3">
-                <label className="inline-flex items-center gap-2 text-xs text-slate-800 bg-white border border-slate-200 px-3 py-1.5 rounded-md cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={areaMonitorTemp}
-                    onChange={toggleAreaTempFlag}
-                    className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
-                  />
-                  Nhiệt độ
-                </label>
-                <label className="inline-flex items-center gap-2 text-xs text-slate-800 bg-white border border-slate-200 px-3 py-1.5 rounded-md cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={areaMonitorRh}
-                    onChange={toggleAreaRhFlag}
-                    className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
-                  />
-                  Độ ẩm
-                </label>
-                {ALL_CATEGORIES.filter((cat) => cat !== 'temp_rh').map((cat) => (
-                  <label
-                    key={cat}
-                    className="inline-flex items-center gap-2 text-xs text-slate-800 bg-white border border-slate-200 px-3 py-1.5 rounded-md cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={areaCategories.includes(cat)}
-                      onChange={() => toggleAreaCategory(cat)}
-                      className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
-                    />
-                    {AREA_CATEGORY_CHECKBOX_LABELS[cat]}
-                  </label>
-                ))}
-              </div>
-            </div>
-
-            {/* Unified Threshold Configuration Tabs */}
-            <div
-              data-testid="area-threshold-tabs"
-              className="bg-white border border-slate-200 rounded-md overflow-hidden"
-            >
-              <div
-                role="tablist"
-                aria-label="Thiết lập ngưỡng kiểm soát"
-                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5 p-1.5 bg-slate-100 border-b border-slate-200"
-              >
-                {(
-                  [
-                    {
-                      id: 'temp_rh' as const,
-                      label:
-                        areaMonitorTemp && !areaMonitorRh
-                          ? 'Ngưỡng Nhiệt độ'
-                          : !areaMonitorTemp && areaMonitorRh
-                          ? 'Ngưỡng Độ ẩm'
-                          : 'Ngưỡng Nhiệt độ & Độ ẩm',
-                      enabled: areaMonitorTemp || areaMonitorRh,
-                      testId: 'threshold-tab-temp-rh',
-                    },
-                    {
-                      id: 'surface' as const,
-                      label: 'Ngưỡng vi sinh bề mặt',
-                      enabled: areaCategories.includes('surface_micro'),
-                      testId: 'threshold-tab-surface',
-                    },
-                    {
-                      id: 'air' as const,
-                      label: 'Ngưỡng vi sinh không khí',
-                      enabled: areaCategories.includes('air_micro'),
-                      testId: 'threshold-tab-air',
-                    },
-                    {
-                      id: 'uv' as const,
-                      label: 'Ngưỡng hiệu năng đèn UV',
-                      enabled: areaCategories.includes('uv_efficacy'),
-                      testId: 'threshold-tab-uv',
-                    },
-                  ]
-                ).map((tab) => {
-                  const isActive = activeThresholdTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      data-testid={tab.testId}
-                      aria-selected={isActive}
-                      onClick={() => setActiveThresholdTab(tab.id)}
-                      className={`flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded transition-colors text-left ${
-                        isActive
-                          ? 'bg-white text-teal-800 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          tab.enabled ? 'bg-emerald-500' : 'bg-slate-300'
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{tab.label}</span>
-                    </button>
+            <AreaControlItemsPanel
+              areaLabo={areaLabo}
+              areaLabType={areaLabType}
+              areaCategories={areaCategories}
+              areaMonitorTemp={areaMonitorTemp}
+              areaMonitorRh={areaMonitorRh}
+              tempMinInput={tempMinInput}
+              tempMaxInput={tempMaxInput}
+              rhMinInput={rhMinInput}
+              rhMaxInput={rhMaxInput}
+              rhMaxStrict={rhMaxStrict}
+              areaSurfaceZone={areaSurfaceZone}
+              areaSurfacePresetId={areaSurfacePresetId}
+              areaAirZone={areaAirZone}
+              areaUvZone={areaUvZone}
+              customSurfaceLimits={customSurfaceLimits}
+              editingSurfaceLimits={editingSurfaceLimits}
+              customAirLimits={customAirLimits}
+              editingAirLimits={editingAirLimits}
+              customUvLimits={customUvLimits}
+              editingUvLimits={editingUvLimits}
+              equipment={equipment}
+              customEquipmentSuggestions={savedAssignmentSuggestions.equipment}
+              customPerformerSuggestions={savedAssignmentSuggestions.performers}
+              customApproverSuggestions={savedAssignmentSuggestions.approvers}
+              customFrequencySuggestions={savedAssignmentSuggestions.frequencies}
+              customUvStrainAtccSuggestions={savedAssignmentSuggestions.uvStrainAtccs}
+              customUvStrainLabSuggestions={savedAssignmentSuggestions.uvStrainLabs}
+              customUvPcaLotSuggestions={savedAssignmentSuggestions.uvPcaLots}
+              tempRhFrequencyInput={tempRhFrequencyInput}
+              tempRhEquipmentInput={tempRhEquipmentInput}
+              tempRhPerformerInput={tempRhPerformerInput}
+              tempRhApproverInput={tempRhApproverInput}
+              tempRhExceedanceAction={tempRhExceedanceAction}
+              surfaceLocationSamplingMethod={surfaceLocationSamplingMethod}
+              surfaceBscSamplingMethods={surfaceBscSamplingMethods}
+              surfaceSelectedParams={stdSelectedParams}
+              surfaceCustomParam={stdCustomParam}
+              surfaceCultureMedia={surfaceCultureMedia}
+              surfaceParameterThresholds={surfaceParameterThresholds}
+              surfaceLocations={surfaceLocations}
+              surfaceBscCodes={surfaceBscCodes}
+              surfaceFrequencyInput={surfaceFrequencyInput}
+              surfaceEquipmentInput={surfaceEquipmentInput}
+              surfacePerformerInput={surfacePerformerInput}
+              surfaceApproverInput={surfaceApproverInput}
+              surfaceAcceptanceCriteria={surfaceAcceptanceCriteria}
+              surfaceExceedanceAction={surfaceExceedanceAction}
+              airLocationSamplingMethod={airLocationSamplingMethod}
+              airBscSamplingMethods={airBscSamplingMethods}
+              airSelectedParams={airSelectedParams}
+              airCustomParam={airCustomParam}
+              airCultureMedia={airCultureMedia}
+              airParameterThresholds={airParameterThresholds}
+              airLocations={airLocations}
+              airBscCodes={airBscCodes}
+              airFrequencyInput={airFrequencyInput}
+              airEquipmentInput={airEquipmentInput}
+              airPerformerInput={airPerformerInput}
+              airApproverInput={airApproverInput}
+              airAcceptanceCriteria={airAcceptanceCriteria}
+              airExceedanceAction={airExceedanceAction}
+              uvLocations={uvLocations}
+              uvBscCodes={uvBscCodes}
+              uvStrainAtccInput={uvStrainAtccInput}
+              uvStrainLabCodeInput={uvStrainLabCodeInput}
+              uvPcaLotInput={uvPcaLotInput}
+              uvFrequencyInput={uvFrequencyInput}
+              uvEquipmentInput={uvEquipmentInput}
+              uvPerformerInput={uvPerformerInput}
+              uvApproverInput={uvApproverInput}
+              uvAcceptanceCriteria={uvAcceptanceCriteria}
+              personnel={personnel}
+              onToggleTempRh={toggleAreaTempRhCombined}
+              onToggleTemp={toggleAreaTempFlag}
+              onToggleRh={toggleAreaRhFlag}
+              onToggleCategory={toggleAreaCategory}
+              onChangeTempMin={(val) => {
+                setTempMinInput(val);
+                if (!areaMonitorTemp) {
+                  setAreaMonitorTemp(true);
+                  setAreaCategories((prev) =>
+                    prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
                   );
-                })}
-              </div>
-
-              <div role="tabpanel" className="p-3.5">
-                {activeThresholdTab === 'temp_rh' && (
-                  <div className="space-y-3 max-w-2xl" data-testid="threshold-panel-temp-rh">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={areaMonitorTemp || areaMonitorRh}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setAreaMonitorTemp(checked);
-                            setAreaMonitorRh(checked);
-                            setAreaCategories((prev) => {
-                              const without = prev.filter((c) => c !== 'temp_rh');
-                              return checked ? ['temp_rh', ...without] : without;
-                            });
-                          }}
-                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
-                        />
-                        <span>
-                          {areaMonitorTemp && !areaMonitorRh
-                            ? 'Áp dụng Ngưỡng Nhiệt độ (BMCL 05/23)'
-                            : !areaMonitorTemp && areaMonitorRh
-                            ? 'Áp dụng Ngưỡng Độ ẩm (BMCL 05/23)'
-                            : 'Áp dụng Ngưỡng Nhiệt độ & Độ ẩm (BMCL 05/23)'}
-                        </span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const defaults = getDefaultTempRhLimits(areaTempZone);
-                          setTempMinInput(
-                            defaults.minTempC === null || defaults.minTempC === undefined
-                              ? ''
-                              : String(defaults.minTempC)
-                          );
-                          setTempMaxInput(String(defaults.maxTempC));
-                          setRhMinInput(
-                            defaults.minRhPct === null || defaults.minRhPct === undefined
-                              ? ''
-                              : String(defaults.minRhPct)
-                          );
-                          setRhMaxInput(String(defaults.maxRhPct));
-                          setRhMaxStrict(Boolean(defaults.maxRhStrict));
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-800"
-                      >
-                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                        <span>Đặt lại mặc định</span>
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                      <div>
-                        <label htmlFor="cat-temp-min" className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Nhiệt độ min (°C)
-                        </label>
-                        <input
-                          id="cat-temp-min"
-                          type="number"
-                          step="0.5"
-                          value={tempMinInput}
-                          onChange={(e) => {
-                            setTempMinInput(e.target.value);
-                            if (!areaMonitorTemp) {
-                              setAreaMonitorTemp(true);
-                              setAreaCategories((prev) =>
-                                prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
-                              );
-                            }
-                          }}
-                          placeholder="Không giới hạn"
-                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="cat-temp-max" className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Nhiệt độ max (°C)
-                        </label>
-                        <input
-                          id="cat-temp-max"
-                          type="number"
-                          step="0.5"
-                          value={tempMaxInput}
-                          onChange={(e) => {
-                            setTempMaxInput(e.target.value);
-                            if (!areaMonitorTemp) {
-                              setAreaMonitorTemp(true);
-                              setAreaCategories((prev) =>
-                                prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
-                              );
-                            }
-                          }}
-                          placeholder="VD: 27"
-                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="cat-rh-min" className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Độ ẩm min (%RH)
-                        </label>
-                        <input
-                          id="cat-rh-min"
-                          type="number"
-                          step="1"
-                          value={rhMinInput}
-                          onChange={(e) => {
-                            setRhMinInput(e.target.value);
-                            if (!areaMonitorRh) {
-                              setAreaMonitorRh(true);
-                              setAreaCategories((prev) =>
-                                prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
-                              );
-                            }
-                          }}
-                          placeholder="Không giới hạn"
-                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="cat-rh-max" className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Độ ẩm max (%RH)
-                        </label>
-                        <input
-                          id="cat-rh-max"
-                          type="number"
-                          step="1"
-                          value={rhMaxInput}
-                          onChange={(e) => {
-                            setRhMaxInput(e.target.value);
-                            if (!areaMonitorRh) {
-                              setAreaMonitorRh(true);
-                              setAreaCategories((prev) =>
-                                prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
-                              );
-                            }
-                          }}
-                          placeholder="VD: 70"
-                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80">
-                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={rhMaxStrict}
-                          onChange={(e) => {
-                            setRhMaxStrict(e.target.checked);
-                            if (!areaMonitorRh) {
-                              setAreaMonitorRh(true);
-                              setAreaCategories((prev) =>
-                                prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
-                              );
-                            }
-                          }}
-                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
-                        />
-                        <span>Nghiêm ngặt (&lt; RH max)</span>
-                      </label>
-                      {parsedTempRhLimits && (
-                        <span className="text-[11px] font-mono text-teal-800">
-                          Ngưỡng áp dụng: {formatTempRhLimitsShort(parsedTempRhLimits)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {activeThresholdTab === 'surface' && (
-                  <div className="space-y-2.5 max-w-xl" data-testid="threshold-panel-surface">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={areaCategories.includes('surface_micro')}
-                          onChange={() => toggleAreaCategory('surface_micro')}
-                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
-                        />
-                        <span>Áp dụng Ngưỡng vi sinh bề mặt (BHVS 001/1)</span>
-                      </label>
-                      <button
-                        type="button"
-                        aria-expanded={editingSurfaceLimits}
-                        aria-label="Chỉnh sửa ngưỡng vi sinh bề mặt"
-                        onClick={() => {
-                          if (!editingSurfaceLimits && !customSurfaceLimits) {
-                            setCustomSurfaceLimits(getDefaultSurfaceLimits(areaSurfaceZone));
-                          }
-                          if (!areaCategories.includes('surface_micro')) {
-                            setAreaCategories((prev) =>
-                              prev.includes('surface_micro') ? prev : [...prev, 'surface_micro']
-                            );
-                          }
-                          setEditingSurfaceLimits((prev) => !prev);
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
-                      >
-                        <Edit3 className="w-3 h-3" aria-hidden="true" />
-                        <span>{editingSurfaceLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
-                      </button>
-                    </div>
-                    <div>
-                      <label htmlFor="cat-area-surfzone" className="sr-only">
-                        Ngưỡng vi sinh bề mặt
-                      </label>
-                      <select
-                        id="cat-area-surfzone"
-                        value={areaSurfaceZone}
-                        onChange={(e) => {
-                          const nextZone = e.target.value as SurfaceZoneType;
-                          setAreaSurfaceZone(nextZone);
-                          if (!areaCategories.includes('surface_micro')) {
-                            setAreaCategories((prev) =>
-                              prev.includes('surface_micro') ? prev : [...prev, 'surface_micro']
-                            );
-                          }
-                          if (customSurfaceLimits) {
-                            setCustomSurfaceLimits(getDefaultSurfaceLimits(nextZone));
-                          }
-                        }}
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
-                      >
-                        <option value="bsc">&lt; 01 CFU/cm²</option>
-                        <option value="processing">≤ 05 CFU/cm²</option>
-                        <option value="other">≤ 10 CFU/cm²</option>
-                      </select>
-                    </div>
-                    {customSurfaceLimits && !editingSurfaceLimits && (
-                      <div className="text-[11px] font-mono text-teal-800">
-                        Tùy chỉnh: {formatSurfaceLimitsShort(customSurfaceLimits)}
-                      </div>
-                    )}
-                    {editingSurfaceLimits && customSurfaceLimits && (
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label htmlFor="cat-surf-tpc" className="block text-[11px] text-slate-600 mb-1">
-                              TPC max (CFU/cm²)
-                            </label>
-                            <input
-                              id="cat-surf-tpc"
-                              type="number"
-                              min="0"
-                              step="1"
-                              value={customSurfaceLimits.maxTpcCfu}
-                              onChange={(e) =>
-                                setCustomSurfaceLimits({
-                                  ...customSurfaceLimits,
-                                  maxTpcCfu: Number(e.target.value),
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="cat-surf-mold" className="block text-[11px] text-slate-600 mb-1">
-                              Nấm max (CFU/cm²)
-                            </label>
-                            <input
-                              id="cat-surf-mold"
-                              type="number"
-                              min="0"
-                              step="1"
-                              value={customSurfaceLimits.maxMoldCfu}
-                              onChange={(e) =>
-                                setCustomSurfaceLimits({
-                                  ...customSurfaceLimits,
-                                  maxMoldCfu: Number(e.target.value),
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
-                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(customSurfaceLimits.strictLess)}
-                              onChange={(e) =>
-                                setCustomSurfaceLimits({
-                                  ...customSurfaceLimits,
-                                  strictLess: e.target.checked,
-                                })
-                              }
-                              className="w-3 h-3 rounded border-slate-300 text-teal-700"
-                            />
-                            <span>Nghiêm ngặt (&lt; ngưỡng)</span>
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCustomSurfaceLimits(null);
-                              setEditingSurfaceLimits(false);
-                            }}
-                            className="text-[11px] text-slate-500 hover:text-slate-800"
-                          >
-                            Khôi phục mặc định
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {activeThresholdTab === 'air' && (
-                  <div className="space-y-2.5 max-w-xl" data-testid="threshold-panel-air">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={areaCategories.includes('air_micro')}
-                          onChange={() => toggleAreaCategory('air_micro')}
-                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
-                        />
-                        <span>Áp dụng Ngưỡng vi sinh không khí (BHVS 001/2)</span>
-                      </label>
-                      <button
-                        type="button"
-                        aria-expanded={editingAirLimits}
-                        aria-label="Chỉnh sửa ngưỡng vi sinh không khí"
-                        onClick={() => {
-                          if (!editingAirLimits && !customAirLimits) {
-                            setCustomAirLimits(getDefaultAirLimits(areaAirZone));
-                          }
-                          if (!areaCategories.includes('air_micro')) {
-                            setAreaCategories((prev) =>
-                              prev.includes('air_micro') ? prev : [...prev, 'air_micro']
-                            );
-                          }
-                          setEditingAirLimits((prev) => !prev);
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
-                      >
-                        <Edit3 className="w-3 h-3" aria-hidden="true" />
-                        <span>{editingAirLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
-                      </button>
-                    </div>
-                    <div>
-                      <label htmlFor="cat-area-airzone" className="sr-only">
-                        Ngưỡng vi sinh không khí
-                      </label>
-                      <select
-                        id="cat-area-airzone"
-                        value={areaAirZone}
-                        onChange={(e) => {
-                          const nextZone = e.target.value as AirZoneType;
-                          setAreaAirZone(nextZone);
-                          if (!areaCategories.includes('air_micro')) {
-                            setAreaCategories((prev) =>
-                              prev.includes('air_micro') ? prev : [...prev, 'air_micro']
-                            );
-                          }
-                          if (customAirLimits) {
-                            setCustomAirLimits(getDefaultAirLimits(nextZone));
-                          }
-                        }}
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
-                      >
-                        <option value="bsc">Tủ ATSH (&lt; 1 CFU)</option>
-                        <option value="processing">Xử lý / Cấy (≤ 5 lắng / ≤ 10 m³)</option>
-                        <option value="other">Khu vực khác (≤ 15 lắng / ≤ 30 m³)</option>
-                      </select>
-                    </div>
-                    {customAirLimits && !editingAirLimits && (
-                      <div className="text-[11px] font-mono text-teal-800">
-                        Tùy chỉnh: {formatAirLimitsShort(customAirLimits)}
-                      </div>
-                    )}
-                    {editingAirLimits && customAirLimits && (
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
-                        <div className="grid grid-cols-3 gap-2">
-                          <div>
-                            <label htmlFor="cat-air-settle" className="block text-[11px] text-slate-600 mb-1">
-                              Lắng bụi
-                            </label>
-                            <input
-                              id="cat-air-settle"
-                              type="number"
-                              min="0"
-                              step="1"
-                              value={customAirLimits.settleMaxTpc}
-                              onChange={(e) =>
-                                setCustomAirLimits({
-                                  ...customAirLimits,
-                                  settleMaxTpc: Number(e.target.value),
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="cat-air-sampler" className="block text-[11px] text-slate-600 mb-1">
-                              Hút khí (m³)
-                            </label>
-                            <input
-                              id="cat-air-sampler"
-                              type="number"
-                              min="0"
-                              step="1"
-                              value={customAirLimits.samplerMaxTpc}
-                              onChange={(e) =>
-                                setCustomAirLimits({
-                                  ...customAirLimits,
-                                  samplerMaxTpc: Number(e.target.value),
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="cat-air-mold" className="block text-[11px] text-slate-600 mb-1">
-                              Nấm max
-                            </label>
-                            <input
-                              id="cat-air-mold"
-                              type="number"
-                              min="0"
-                              step="1"
-                              value={customAirLimits.maxMold}
-                              onChange={(e) =>
-                                setCustomAirLimits({
-                                  ...customAirLimits,
-                                  maxMold: Number(e.target.value),
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
-                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(customAirLimits.strictLess)}
-                              onChange={(e) =>
-                                setCustomAirLimits({
-                                  ...customAirLimits,
-                                  strictLess: e.target.checked,
-                                })
-                              }
-                              className="w-3 h-3 rounded border-slate-300 text-teal-700"
-                            />
-                            <span>Nghiêm ngặt (&lt; ngưỡng)</span>
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCustomAirLimits(null);
-                              setEditingAirLimits(false);
-                            }}
-                            className="text-[11px] text-slate-500 hover:text-slate-800"
-                          >
-                            Khôi phục mặc định
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {activeThresholdTab === 'uv' && (
-                  <div className="space-y-2.5 max-w-xl" data-testid="threshold-panel-uv">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={areaCategories.includes('uv_efficacy')}
-                          onChange={() => toggleAreaCategory('uv_efficacy')}
-                          className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
-                        />
-                        <span>Áp dụng Ngưỡng hiệu năng đèn UV (BHVS 001/3)</span>
-                      </label>
-                      <button
-                        type="button"
-                        aria-expanded={editingUvLimits}
-                        aria-label="Chỉnh sửa ngưỡng hiệu năng đèn UV"
-                        onClick={() => {
-                          if (!editingUvLimits && !customUvLimits) {
-                            setCustomUvLimits(getDefaultUvLimits(areaUvZone));
-                          }
-                          if (!areaCategories.includes('uv_efficacy')) {
-                            setAreaCategories((prev) =>
-                              prev.includes('uv_efficacy') ? prev : [...prev, 'uv_efficacy']
-                            );
-                          }
-                          setEditingUvLimits((prev) => !prev);
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
-                      >
-                        <Edit3 className="w-3 h-3" aria-hidden="true" />
-                        <span>{editingUvLimits ? 'Thu gọn' : 'Chỉnh sửa'}</span>
-                      </button>
-                    </div>
-                    <div>
-                      <label htmlFor="cat-area-uvzone" className="sr-only">
-                        Ngưỡng hiệu năng đèn UV
-                      </label>
-                      <select
-                        id="cat-area-uvzone"
-                        value={areaUvZone}
-                        onChange={(e) => {
-                          const nextZone = e.target.value as UvZoneType;
-                          setAreaUvZone(nextZone);
-                          if (!areaCategories.includes('uv_efficacy')) {
-                            setAreaCategories((prev) =>
-                              prev.includes('uv_efficacy') ? prev : [...prev, 'uv_efficacy']
-                            );
-                          }
-                          if (customUvLimits) {
-                            setCustomUvLimits(getDefaultUvLimits(nextZone));
-                          }
-                        }}
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
-                      >
-                        <option value="uv_standard">Đèn UV phòng cấy chuẩn (Giảm ≥ 80% · ≤ 2500 giờ)</option>
-                        <option value="uv_bsc">Đèn UV tủ ATSH cấp II (Giảm ≥ 80% · ≤ 2000 giờ)</option>
-                        <option value="uv_strict">Đèn UV phòng vô trùng nghiêm ngặt (Giảm ≥ 90% · ≤ 1500 giờ)</option>
-                      </select>
-                    </div>
-                    {customUvLimits && !editingUvLimits && (
-                      <div className="text-[11px] font-mono text-teal-800">
-                        Tùy chỉnh: {formatUvLimitsShort(customUvLimits)}
-                      </div>
-                    )}
-                    {editingUvLimits && customUvLimits && (
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
-                        <div className="grid grid-cols-2 gap-2.5">
-                          <div>
-                            <label htmlFor="cat-uv-minpct" className="block text-[11px] text-slate-600 mb-1">
-                              Tỷ lệ diệt khuẩn min (%)
-                            </label>
-                            <input
-                              id="cat-uv-minpct"
-                              type="number"
-                              min="1"
-                              max="100"
-                              step="1"
-                              value={customUvLimits.minReductionPct}
-                              onChange={(e) =>
-                                setCustomUvLimits({
-                                  ...customUvLimits,
-                                  minReductionPct: Number(e.target.value),
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="cat-uv-hours" className="block text-[11px] text-slate-600 mb-1">
-                              Giới hạn giờ đèn (giờ)
-                            </label>
-                            <input
-                              id="cat-uv-hours"
-                              type="number"
-                              min="1"
-                              step="100"
-                              value={customUvLimits.maxLampHours ?? ''}
-                              onChange={(e) =>
-                                setCustomUvLimits({
-                                  ...customUvLimits,
-                                  maxLampHours: e.target.value === '' ? null : Number(e.target.value),
-                                })
-                              }
-                              placeholder="Không giới hạn"
-                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                            />
-                          </div>
-                        </div>
-                        <div className="flex justify-end pt-1 border-t border-slate-200">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCustomUvLimits(null);
-                              setEditingUvLimits(false);
-                            }}
-                            className="text-[11px] text-slate-500 hover:text-slate-800"
-                          >
-                            Khôi phục mặc định
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
+                }
+              }}
+              onChangeTempMax={(val) => {
+                setTempMaxInput(val);
+                if (!areaMonitorTemp) {
+                  setAreaMonitorTemp(true);
+                  setAreaCategories((prev) =>
+                    prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                  );
+                }
+              }}
+              onApplyTempPreset={(minTempC, maxTempC) => {
+                setTempMinInput(minTempC === null ? '' : String(minTempC));
+                setTempMaxInput(String(maxTempC));
+                if (!areaMonitorTemp) {
+                  setAreaMonitorTemp(true);
+                  setAreaCategories((prev) =>
+                    prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                  );
+                }
+              }}
+              onChangeRhMin={(val) => {
+                setRhMinInput(val);
+                if (!areaMonitorRh) {
+                  setAreaMonitorRh(true);
+                  setAreaCategories((prev) =>
+                    prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                  );
+                }
+              }}
+              onChangeRhMax={(val) => {
+                setRhMaxInput(val);
+                if (!areaMonitorRh) {
+                  setAreaMonitorRh(true);
+                  setAreaCategories((prev) =>
+                    prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                  );
+                }
+              }}
+              onChangeRhStrict={(strict) => {
+                setRhMaxStrict(strict);
+                if (!areaMonitorRh) {
+                  setAreaMonitorRh(true);
+                  setAreaCategories((prev) =>
+                    prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                  );
+                }
+              }}
+              onApplyRhPreset={(minRhPct, maxRhPct, maxRhStrict) => {
+                setRhMinInput(minRhPct === null ? '' : String(minRhPct));
+                setRhMaxInput(String(maxRhPct));
+                setRhMaxStrict(maxRhStrict);
+                if (!areaMonitorRh) {
+                  setAreaMonitorRh(true);
+                  setAreaCategories((prev) =>
+                    prev.includes('temp_rh') ? prev : ['temp_rh', ...prev]
+                  );
+                }
+              }}
+              thresholdPresets={thresholdPresets}
+              onChangeThresholdPresets={handleChangeThresholdPresets}
+              onApplySurfacePreset={(nextZone, limits, parameterLimits, presetId) => {
+                setAreaSurfaceZone(nextZone);
+                setAreaSurfacePresetId(presetId || '');
+                if (!areaCategories.includes('surface_micro')) {
+                  setAreaCategories((prev) =>
+                    prev.includes('surface_micro') ? prev : [...prev, 'surface_micro']
+                  );
+                }
+                setCustomSurfaceLimits(
+                  limits ?? (editingSurfaceLimits ? getDefaultSurfaceLimits(nextZone) : null)
+                );
+                if (parameterLimits) {
+                  setSurfaceParameterThresholds((prev) => ({ ...prev, ...parameterLimits }));
+                }
+              }}
+              onChangeSurfacePresetId={setAreaSurfacePresetId}
+              onApplyAirPreset={(nextZone, limits, parameterLimits) => {
+                setAreaAirZone(nextZone);
+                if (!areaCategories.includes('air_micro')) {
+                  setAreaCategories((prev) =>
+                    prev.includes('air_micro') ? prev : [...prev, 'air_micro']
+                  );
+                }
+                setCustomAirLimits(
+                  limits ?? (editingAirLimits ? getDefaultAirLimits(nextZone) : null)
+                );
+                if (parameterLimits) {
+                  setAirParameterThresholds((prev) => ({ ...prev, ...parameterLimits }));
+                }
+              }}
+              onApplyUvPreset={(nextZone, limits) => {
+                setAreaUvZone(nextZone);
+                if (!areaCategories.includes('uv_efficacy')) {
+                  setAreaCategories((prev) =>
+                    prev.includes('uv_efficacy') ? prev : [...prev, 'uv_efficacy']
+                  );
+                }
+                setCustomUvLimits(
+                  limits ?? (editingUvLimits ? getDefaultUvLimits(nextZone) : null)
+                );
+              }}
+              onChangeSurfaceParameterThreshold={(param, value) =>
+                setSurfaceParameterThresholds((prev) => ({ ...prev, [param]: value }))
+              }
+              onChangeAirParameterThreshold={(param, value) =>
+                setAirParameterThresholds((prev) => ({ ...prev, [param]: value }))
+              }
+              onChangeSurfaceZone={(nextZone) => {
+                setAreaSurfaceZone(nextZone);
+                if (!areaCategories.includes('surface_micro')) {
+                  setAreaCategories((prev) =>
+                    prev.includes('surface_micro') ? prev : [...prev, 'surface_micro']
+                  );
+                }
+                if (customSurfaceLimits) {
+                  setCustomSurfaceLimits(getDefaultSurfaceLimits(nextZone));
+                }
+              }}
+              onToggleEditSurface={() => {
+                if (!editingSurfaceLimits && !customSurfaceLimits) {
+                  setCustomSurfaceLimits(getDefaultSurfaceLimits(areaSurfaceZone));
+                }
+                if (!areaCategories.includes('surface_micro')) {
+                  setAreaCategories((prev) =>
+                    prev.includes('surface_micro') ? prev : [...prev, 'surface_micro']
+                  );
+                }
+                setEditingSurfaceLimits((prev) => !prev);
+              }}
+              onChangeCustomSurface={(limits) => setCustomSurfaceLimits(limits)}
+              onResetCustomSurface={() => {
+                setCustomSurfaceLimits(null);
+                setAreaSurfacePresetId('');
+                setEditingSurfaceLimits(false);
+              }}
+              onChangeSurfaceLocationSamplingMethod={setSurfaceLocationSamplingMethod}
+              onUpdateSurfaceBscSamplingMethod={handleUpdateSurfaceBscSamplingMethod}
+              onRenameSurfaceSamplingMethod={handleRenameSurfaceSamplingMethod}
+              onDeleteSurfaceSamplingMethod={handleDeleteSurfaceSamplingMethod}
+              onChangeAirLocationSamplingMethod={setAirLocationSamplingMethod}
+              onUpdateAirBscSamplingMethod={handleUpdateAirBscSamplingMethod}
+              onRenameAirSamplingMethod={handleRenameAirSamplingMethod}
+              onDeleteAirSamplingMethod={handleDeleteAirSamplingMethod}
+              onChangeAirZone={(nextZone) => {
+                setAreaAirZone(nextZone);
+                if (!areaCategories.includes('air_micro')) {
+                  setAreaCategories((prev) =>
+                    prev.includes('air_micro') ? prev : [...prev, 'air_micro']
+                  );
+                }
+                if (customAirLimits) {
+                  setCustomAirLimits(getDefaultAirLimits(nextZone));
+                }
+              }}
+              onToggleEditAir={() => {
+                if (!editingAirLimits && !customAirLimits) {
+                  setCustomAirLimits(getDefaultAirLimits(areaAirZone));
+                }
+                if (!areaCategories.includes('air_micro')) {
+                  setAreaCategories((prev) =>
+                    prev.includes('air_micro') ? prev : [...prev, 'air_micro']
+                  );
+                }
+                setEditingAirLimits((prev) => !prev);
+              }}
+              onChangeCustomAir={(limits) => setCustomAirLimits(limits)}
+              onResetCustomAir={() => {
+                setCustomAirLimits(null);
+                setEditingAirLimits(false);
+              }}
+              onChangeUvZone={(nextZone) => {
+                setAreaUvZone(nextZone);
+                if (!areaCategories.includes('uv_efficacy')) {
+                  setAreaCategories((prev) =>
+                    prev.includes('uv_efficacy') ? prev : [...prev, 'uv_efficacy']
+                  );
+                }
+                if (customUvLimits) {
+                  setCustomUvLimits(getDefaultUvLimits(nextZone));
+                }
+              }}
+              onToggleEditUv={() => {
+                if (!editingUvLimits && !customUvLimits) {
+                  setCustomUvLimits(getDefaultUvLimits(areaUvZone));
+                }
+                if (!areaCategories.includes('uv_efficacy')) {
+                  setAreaCategories((prev) =>
+                    prev.includes('uv_efficacy') ? prev : [...prev, 'uv_efficacy']
+                  );
+                }
+                setEditingUvLimits((prev) => !prev);
+              }}
+              onChangeCustomUv={(limits) => setCustomUvLimits(limits)}
+              onResetCustomUv={() => {
+                setCustomUvLimits(null);
+                setEditingUvLimits(false);
+              }}
+              onAddUvLocation={handleAddUvLocation}
+              onUpdateUvLocationNote={handleUpdateUvLocationNote}
+              onRemoveUvLocation={handleRemoveUvLocation}
+              onAddUvBscCode={handleAddUvBscCode}
+              onUpdateUvBscCode={handleUpdateUvBscCode}
+              onRemoveUvBscCode={handleRemoveUvBscCode}
+              onChangeUvStrainAtccInput={setUvStrainAtccInput}
+              onChangeUvStrainLabCodeInput={setUvStrainLabCodeInput}
+              onChangeUvPcaLotInput={setUvPcaLotInput}
+              onChangeUvFrequencyInput={setUvFrequencyInput}
+              onChangeUvEquipmentInput={setUvEquipmentInput}
+              onChangeUvPerformerInput={setUvPerformerInput}
+              onChangeUvApproverInput={setUvApproverInput}
+              onChangeUvAcceptanceCriteria={setUvAcceptanceCriteria}
+              onChangeTempRhFrequencyInput={setTempRhFrequencyInput}
+              onChangeTempRhEquipmentInput={setTempRhEquipmentInput}
+              onChangeTempRhPerformerInput={setTempRhPerformerInput}
+              onChangeTempRhApproverInput={setTempRhApproverInput}
+              onChangeTempRhExceedanceAction={setTempRhExceedanceAction}
+              onToggleSurfaceParam={toggleStdParam}
+              onSelectAllSurfaceParams={handleSelectAllSurfaceParams}
+              onClearSurfaceParams={handleClearSurfaceParams}
+              onChangeSurfaceCustomParam={setStdCustomParam}
+              onChangeSurfaceCultureMedium={(param, medium) =>
+                setSurfaceCultureMedia((prev) => ({ ...prev, [param]: medium }))
+              }
+              onAddSurfaceLocation={handleAddSurfaceLocation}
+              onUpdateSurfaceLocationNote={handleUpdateSurfaceLocationNote}
+              onRemoveSurfaceLocation={handleRemoveSurfaceLocation}
+              onAddSurfaceBscCode={handleAddSurfaceBscCode}
+              onUpdateSurfaceBscCode={handleUpdateSurfaceBscCode}
+              onRemoveSurfaceBscCode={handleRemoveSurfaceBscCode}
+              onChangeSurfaceFrequencyInput={setSurfaceFrequencyInput}
+              onChangeSurfaceEquipmentInput={setSurfaceEquipmentInput}
+              onChangeSurfacePerformerInput={setSurfacePerformerInput}
+              onChangeSurfaceApproverInput={setSurfaceApproverInput}
+              onChangeSurfaceAcceptanceCriteria={setSurfaceAcceptanceCriteria}
+              onChangeSurfaceExceedanceAction={setSurfaceExceedanceAction}
+              onToggleAirParam={toggleAirParam}
+              onSelectAllAirParams={handleSelectAllAirParams}
+              onClearAirParams={handleClearAirParams}
+              onChangeAirCustomParam={setAirCustomParam}
+              onChangeAirCultureMedium={(param, medium) =>
+                setAirCultureMedia((prev) => ({ ...prev, [param]: medium }))
+              }
+              onAddAirLocation={handleAddAirLocation}
+              onUpdateAirLocationNote={handleUpdateAirLocationNote}
+              onRemoveAirLocation={handleRemoveAirLocation}
+              onAddAirBscCode={handleAddAirBscCode}
+              onUpdateAirBscCode={handleUpdateAirBscCode}
+              onRemoveAirBscCode={handleRemoveAirBscCode}
+              onChangeAirFrequencyInput={setAirFrequencyInput}
+              onChangeAirEquipmentInput={setAirEquipmentInput}
+              onChangeAirPerformerInput={setAirPerformerInput}
+              onChangeAirApproverInput={setAirApproverInput}
+              onChangeAirAcceptanceCriteria={setAirAcceptanceCriteria}
+              onChangeAirExceedanceAction={setAirExceedanceAction}
+              savingControlItem={savingControlItem}
+              controlItemSaveFeedback={controlItemSaveFeedback}
+              onSaveControlItem={handleSaveControlItem}
+            />
 
             {formError && (
               <div role="alert" className="text-xs font-medium text-rose-700">
@@ -2020,19 +2976,23 @@ export function DataCatalogView({
               <button
                 type="button"
                 onClick={() => {
-                  setFormOpen(false);
+                  resetForms();
                   setFormError('');
                 }}
                 className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
               >
-                Hủy
+                {editingAreaId ? 'Hủy chỉnh sửa' : 'Làm mới'}
               </button>
               <button
                 type="submit"
                 disabled={saving}
                 className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md"
               >
-                {saving ? 'Đang lưu...' : editingAreaId ? 'Cập nhật khu vực' : 'Lưu khu vực vào danh mục'}
+                {saving
+                  ? 'Đang lưu...'
+                  : editingAreaId
+                  ? 'Cập nhật khu vực'
+                  : 'Lưu khu vực vào danh mục'}
               </button>
             </div>
           </form>
@@ -2484,7 +3444,7 @@ export function DataCatalogView({
           </form>
         )}
 
-        {formOpen && activeSubTab === 'standards' && (
+        {formOpen && activeSubTab === 'areas' && activeFormType === 'standards' && (
           <form
             onSubmit={handleSaveStandard}
             noValidate
@@ -2498,6 +3458,8 @@ export function DataCatalogView({
                 type="button"
                 onClick={() => {
                   setFormOpen(false);
+                  setActiveFormType('areas');
+                  resetForms();
                   setFormError('');
                 }}
                 aria-label="Đóng biểu mẫu ngưỡng chuẩn"
@@ -3009,6 +3971,8 @@ export function DataCatalogView({
                 type="button"
                 onClick={() => {
                   setFormOpen(false);
+                  setActiveFormType('areas');
+                  resetForms();
                   setFormError('');
                 }}
                 className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
@@ -3030,7 +3994,7 @@ export function DataCatalogView({
           </form>
         )}
 
-        {/* TAB 1: AREAS & ROOMS */}
+        {/* TAB 1: THIẾT LẬP DỮ LIỆU (Khu vực/Thiết bị + Ngưỡng tham chiếu) */}
         {activeSubTab === 'areas' && (
           <div>
             {duplicateAreaCodes.size > 0 && (
@@ -3055,17 +4019,19 @@ export function DataCatalogView({
               <table className="w-full text-left border-collapse" data-testid="catalog-areas-table">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                    <th className="py-3 px-4 whitespace-nowrap">Mã Khu vực/Thiết bị</th>
-                    <th className="py-3 px-4">Khu vực/Thiết bị</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Mã</th>
+                    <th className="py-3 px-4">Khu vực</th>
                     <th className="py-3 px-4 whitespace-nowrap">Labo</th>
-                    <th className="py-3 px-4">Hạng mục kiểm soát áp dụng</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Hạng mục kiểm soát</th>
+                    <th className="py-3 px-4">Ngưỡng cho phép</th>
+                    <th className="py-3 px-4">Phụ trách kiểm soát</th>
                     <th className="py-3 px-4 whitespace-nowrap text-right">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {filteredAreas.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-10 text-center text-sm text-slate-500">
+                      <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
                         Không tìm thấy khu vực nào phù hợp với bộ lọc.
                       </td>
                     </tr>
@@ -3074,13 +4040,259 @@ export function DataCatalogView({
                       const isDuplicateCode = duplicateAreaCodeKeys.has(
                         normalizeAreaCodeKey(area.code)
                       );
+                      const hasTempRh = area.categories.includes('temp_rh');
+                      const showTemp = hasTempRh && area.monitorTemperature !== false;
+                      const showRh = hasTempRh && area.monitorHumidity !== false;
+                      const tempRhLimits =
+                        area.customTempRh ||
+                        getDefaultTempRhLimits(
+                          area.tempRhZone || (area.labType === 'chem' ? 'chem_testing' : 'micro_testing')
+                        );
+                      const controlItems: Array<{
+                        label: string;
+                        formCode?: string;
+                        frequency?: string;
+                      }> = [];
+                      const thresholdLines: string[] = [];
+                      if (showTemp || showRh) {
+                        controlItems.push({
+                          label:
+                            showTemp && showRh
+                              ? 'Nhiệt độ & Độ ẩm'
+                              : showTemp
+                              ? 'Nhiệt độ'
+                              : 'Độ ẩm',
+                          formCode: 'BMCL 05/23',
+                          frequency: area.assignments?.tempRhFrequency,
+                        });
+                      }
+                      if (showTemp) {
+                        thresholdLines.push(
+                          `Nhiệt độ: ${formatTemperatureLimitShort(tempRhLimits.minTempC, tempRhLimits.maxTempC)}`
+                        );
+                      }
+                      if (showRh) {
+                        thresholdLines.push(
+                          `Độ ẩm: ${formatHumidityLimitShort(tempRhLimits.minRhPct, tempRhLimits.maxRhPct, tempRhLimits.maxRhStrict)}`
+                        );
+                      }
+                      if (showTemp || showRh) {
+                        const eqLabel =
+                          area.assignments?.tempRhEquipmentCode ||
+                          area.assignments?.tempRhEquipmentName;
+                        if (eqLabel) {
+                          thresholdLines.push(`Thiết bị đo: ${eqLabel}`);
+                        }
+                        if (area.assignments?.tempRhExceedanceAction) {
+                          thresholdLines.push(
+                            `Xử lý vượt ngưỡng: ${area.assignments.tempRhExceedanceAction}`
+                          );
+                        }
+                      }
+                      if (area.categories.includes('surface_micro')) {
+                        controlItems.push({
+                          label: 'Vi sinh bề mặt',
+                          formCode: 'BHVS 001/1',
+                          frequency: area.assignments?.surfaceFrequency,
+                        });
+                        const sLim = area.customSurface || getDefaultSurfaceLimits(area.surfaceZone || 'processing');
+                        thresholdLines.push(
+                          `Bề mặt: ${formatSurfaceThresholdSummary(
+                            sLim,
+                            area.assignments?.surfaceParameters,
+                            area.assignments?.surfaceParameterThresholds,
+                            area.assignments?.surfaceCustomParameter
+                          )}`
+                        );
+                        const mediaSummary = formatSurfaceCultureMediaSummary(
+                          area.assignments?.surfaceParameters,
+                          area.assignments?.surfaceCultureMedia,
+                          area.assignments?.surfaceCustomParameter
+                        );
+                        if (mediaSummary) {
+                          thresholdLines.push(`Chỉ tiêu & MT: ${mediaSummary}`);
+                        }
+                        if (
+                          Array.isArray(area.assignments?.surfaceLocations) &&
+                          area.assignments.surfaceLocations.length > 0
+                        ) {
+                          const sharedSurfLocMethod =
+                            area.assignments?.surfaceLocationSamplingMethod || '';
+                          const surfLocText = area.assignments.surfaceLocations.join(', ');
+                          thresholdLines.push(
+                            sharedSurfLocMethod
+                              ? `Vị trí thực hiện: ${surfLocText} · KT: ${sharedSurfLocMethod}`
+                              : `Vị trí thực hiện: ${surfLocText}`
+                          );
+                        }
+                        if (
+                          Array.isArray(area.assignments?.surfaceBscCodes) &&
+                          area.assignments.surfaceBscCodes.length > 0
+                        ) {
+                          const surfBscMethods = area.assignments?.surfaceBscSamplingMethods || {};
+                          const formattedBscs = area.assignments.surfaceBscCodes.map((code) => {
+                            const m = surfBscMethods[code];
+                            return m ? `${code} (${m})` : code;
+                          });
+                          thresholdLines.push(`Tủ ATSH (BM): ${formattedBscs.join(', ')}`);
+                        }
+                        const surfEqLabel = formatEquipmentDisplayLabel(
+                          area.assignments?.surfaceEquipmentCode,
+                          area.assignments?.surfaceEquipmentName
+                        );
+                        if (surfEqLabel) {
+                          thresholdLines.push(`Thiết bị đo (BM): ${surfEqLabel}`);
+                        }
+                        if (area.assignments?.surfaceAcceptanceCriteria) {
+                          thresholdLines.push(
+                            `Mức chấp nhận BM: ${area.assignments.surfaceAcceptanceCriteria}`
+                          );
+                        }
+                        if (area.assignments?.surfaceExceedanceAction) {
+                          thresholdLines.push(
+                            `Xử lý vượt ngưỡng BM: ${area.assignments.surfaceExceedanceAction}`
+                          );
+                        }
+                      }
+                      if (area.categories.includes('air_micro')) {
+                        controlItems.push({
+                          label: 'Vi sinh không khí',
+                          formCode: 'BHVS 001/2',
+                          frequency: area.assignments?.airFrequency,
+                        });
+                        const aLim = area.customAir || getDefaultAirLimits(area.airZone || 'processing');
+                        thresholdLines.push(
+                          `Không khí: ${formatAirThresholdSummary(
+                            aLim,
+                            area.assignments?.airParameters,
+                            area.assignments?.airParameterThresholds,
+                            area.assignments?.airCustomParameter
+                          )}`
+                        );
+                        const airMediaSummary = formatSurfaceCultureMediaSummary(
+                          area.assignments?.airParameters,
+                          area.assignments?.airCultureMedia,
+                          area.assignments?.airCustomParameter
+                        );
+                        if (airMediaSummary) {
+                          thresholdLines.push(`Chỉ tiêu & MT KK: ${airMediaSummary}`);
+                        }
+                        if (
+                          Array.isArray(area.assignments?.airLocations) &&
+                          area.assignments.airLocations.length > 0
+                        ) {
+                          const sharedAirLocMethod =
+                            area.assignments?.airLocationSamplingMethod || '';
+                          const airLocText = area.assignments.airLocations.join(', ');
+                          thresholdLines.push(
+                            sharedAirLocMethod
+                              ? `Vị trí thực hiện KK: ${airLocText} · KT: ${sharedAirLocMethod}`
+                              : `Vị trí thực hiện KK: ${airLocText}`
+                          );
+                        }
+                        if (
+                          Array.isArray(area.assignments?.airBscCodes) &&
+                          area.assignments.airBscCodes.length > 0
+                        ) {
+                          const airBscMethods = area.assignments?.airBscSamplingMethods || {};
+                          const formattedBscs = area.assignments.airBscCodes.map((code) => {
+                            const m = airBscMethods[code];
+                            return m ? `${code} (${m})` : code;
+                          });
+                          thresholdLines.push(`Tủ ATSH (KK): ${formattedBscs.join(', ')}`);
+                        }
+                        const airEqLabel = formatEquipmentDisplayLabel(
+                          area.assignments?.airEquipmentCode,
+                          area.assignments?.airEquipmentName
+                        );
+                        if (airEqLabel) {
+                          thresholdLines.push(`Thiết bị đo (KK): ${airEqLabel}`);
+                        }
+                        if (area.assignments?.airAcceptanceCriteria) {
+                          thresholdLines.push(
+                            `Mức chấp nhận KK: ${area.assignments.airAcceptanceCriteria}`
+                          );
+                        }
+                        if (area.assignments?.airExceedanceAction) {
+                          thresholdLines.push(
+                            `Xử lý vượt ngưỡng KK: ${area.assignments.airExceedanceAction}`
+                          );
+                        }
+                      }
+                      if (area.categories.includes('uv_efficacy')) {
+                        controlItems.push({
+                          label: 'Hiệu năng đèn UV',
+                          formCode: 'BHVS 001/3',
+                          frequency: area.assignments?.uvFrequency,
+                        });
+                        const uLim = area.customUv || getDefaultUvLimits(area.uvZone || 'uv_standard');
+                        thresholdLines.push(`Đèn UV: ${formatUvLimitsShort(uLim)}`);
+                        if (area.assignments?.uvAcceptanceCriteria) {
+                          thresholdLines.push(
+                            `Mức chấp nhận UV: ${area.assignments.uvAcceptanceCriteria}`
+                          );
+                        }
+                        if (
+                          Array.isArray(area.assignments?.uvLocations) &&
+                          area.assignments.uvLocations.length > 0
+                        ) {
+                          thresholdLines.push(
+                            `Vị trí thực hiện UV: ${area.assignments.uvLocations.join(', ')}`
+                          );
+                        }
+                        if (
+                          Array.isArray(area.assignments?.uvBscCodes) &&
+                          area.assignments.uvBscCodes.length > 0
+                        ) {
+                          thresholdLines.push(
+                            `Tủ ATSH (UV): ${area.assignments.uvBscCodes.join(', ')}`
+                          );
+                        }
+                        const uvStrainSummary = formatUvStrainSummary(
+                          area.assignments?.uvStrainAtccCode,
+                          area.assignments?.uvStrainLabCode
+                        );
+                        if (uvStrainSummary) {
+                          thresholdLines.push(`Chủng chuẩn (UV): ${uvStrainSummary}`);
+                        }
+                        if (area.assignments?.uvPcaLotNumber) {
+                          thresholdLines.push(
+                            `Môi trường PCA (UV): Số lô ${area.assignments.uvPcaLotNumber}`
+                          );
+                        }
+                        const uvEqLabel = formatEquipmentDisplayLabel(
+                          area.assignments?.uvEquipmentCode,
+                          area.assignments?.uvEquipmentName
+                        );
+                        if (uvEqLabel) {
+                          thresholdLines.push(`Thiết bị đo (UV): ${uvEqLabel}`);
+                        }
+                      }
+                      const effectivePerformer = collectUniqueAssignmentNames([
+                        area.assignments?.performerName,
+                        area.assignments?.tempRhPerformerName,
+                        area.assignments?.surfacePerformerName,
+                        area.assignments?.airPerformerName,
+                        area.assignments?.uvPerformerName,
+                      ]).join(', ');
+                      const effectiveSupervisor = area.assignments?.supervisorName;
+                      const effectiveApprover = collectUniqueAssignmentNames([
+                        area.assignments?.approverName,
+                        area.assignments?.tempRhApproverName,
+                        area.assignments?.surfaceApproverName,
+                        area.assignments?.airApproverName,
+                        area.assignments?.uvApproverName,
+                      ]).join(', ');
+                      const hasAssignments = Boolean(
+                        effectivePerformer || effectiveSupervisor || effectiveApprover
+                      );
                       return (
                         <tr
                           key={area.id}
                           className={
                             isDuplicateCode
-                              ? 'bg-rose-50/70 hover:bg-rose-50 transition-colors'
-                              : 'hover:bg-slate-50/70 transition-colors'
+                              ? 'bg-rose-50/70 hover:bg-rose-50 transition-colors align-top'
+                              : 'hover:bg-slate-50/70 transition-colors align-top'
                           }
                         >
                           <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-800 whitespace-nowrap">
@@ -3102,24 +4314,74 @@ export function DataCatalogView({
                           <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
                             {area.laboCode || LAB_TYPE_LABELS[area.labType]}
                           </td>
+                          <td className="py-3 px-4 text-xs text-slate-700">
+                            {controlItems.length > 0 ? (
+                              <div className="space-y-1.5">
+                                {controlItems.map((item, i) => (
+                                  <div key={i} className="leading-snug">
+                                    <div className="flex flex-wrap items-baseline gap-x-1.5">
+                                      <span className="font-medium text-slate-800 whitespace-nowrap">
+                                        {item.label}
+                                      </span>
+                                      {item.formCode && (
+                                        <span className="font-mono text-[10px] text-slate-400 whitespace-nowrap">
+                                          {item.formCode}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {item.frequency && (
+                                      <div className="text-[11px] text-slate-500">
+                                        Tần suất: {item.frequency}
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-slate-600">
+                                {formatAreaCategoryLabels(area).join(' · ')}
+                              </span>
+                            )}
+                          </td>
                           <td className="py-3 px-4 text-xs text-slate-600">
-                            {formatAreaCategoryLabels(area).join(' · ')}
+                            {thresholdLines.length > 0 ? (
+                              <div className="space-y-0.5 font-mono text-[11px] tabular-nums text-slate-700">
+                                {thresholdLines.map((line, i) => (
+                                  <div key={i}>{line}</div>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-600">
+                            {hasAssignments ? (
+                              <div className="space-y-0.5 text-[11px] leading-snug">
+                                {effectivePerformer && (
+                                  <div>
+                                    <span className="text-slate-400">Thực hiện:</span>{' '}
+                                    <span className="text-slate-800">{effectivePerformer}</span>
+                                  </div>
+                                )}
+                                {effectiveSupervisor && (
+                                  <div>
+                                    <span className="text-slate-400">Kiểm soát:</span>{' '}
+                                    <span className="text-slate-800">{effectiveSupervisor}</span>
+                                  </div>
+                                )}
+                                {effectiveApprover && (
+                                  <div>
+                                    <span className="text-slate-400">Phê duyệt:</span>{' '}
+                                    <span className="text-slate-800">{effectiveApprover}</span>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">Chưa phân công</span>
+                            )}
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onQuickMonitorArea(
-                                    area.categories.find((c) => c !== 'chem_comfort') || 'temp_rh',
-                                    area.id
-                                  )
-                                }
-                                aria-label={`Đo mới cho ${area.name}`}
-                                className="px-2.5 py-1 text-xs font-medium text-teal-800 border border-teal-200 bg-teal-50/60 hover:bg-teal-100 rounded transition-colors"
-                              >
-                                Đo mới
-                              </button>
                               {canManageCatalog && (
                                 <>
                                   <button
@@ -3282,91 +4544,7 @@ export function DataCatalogView({
           </div>
         )}
 
-        {/* TAB 3: ISO 17025 / GLP THRESHOLDS & FORM CODES */}
-        {activeSubTab === 'standards' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse" data-testid="catalog-standards-table">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4 whitespace-nowrap">Khu vực/Thiết bị</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Hạng mục kiểm soát</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Chỉ tiêu kiểm soát</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Ngưỡng chấp nhận</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Tần suất</th>
-                  <th className="py-3 px-4">Biện pháp khi vượt ngưỡng</th>
-                  <th className="py-3 px-4 whitespace-nowrap text-right">Thao tác</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredStandards.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
-                      Không tìm thấy ngưỡng chuẩn nào phù hợp với bộ lọc.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredStandards.map((std) => {
-                    const areaLines = formatStandardAreaSummary(std, areas);
-                    const categoryLabels = formatStandardCategories(std);
-                    return (
-                      <tr key={std.id} className="hover:bg-slate-50/70 transition-colors align-top">
-                        <td className="py-3.5 px-4">
-                          <div className="font-medium text-slate-900 space-y-0.5">
-                            {areaLines.map((line, idx) => (
-                              <div key={idx}>{line}</div>
-                            ))}
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-500 mt-1">
-                            {std.laboCode ? `${std.laboCode} · ` : ''}
-                            {std.formCode} · {std.sopRef}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 text-xs font-medium text-teal-800">
-                          {categoryLabels.join(' · ')}
-                        </td>
-                        <td className="py-3.5 px-4 font-medium text-slate-900">
-                          {std.parameterName}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-slate-800">{std.acceptanceCriteria}</td>
-                        <td className="py-3.5 px-4 text-xs text-slate-600">{std.frequency}</td>
-                        <td className="py-3.5 px-4 text-xs text-slate-600">{std.exceedanceAction}</td>
-                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          {canManageCatalog ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openEditStandard(std)}
-                                aria-label={`Chỉnh sửa ngưỡng ${std.formCode} — ${std.parameterName}`}
-                                className="p-1.5 text-slate-400 hover:text-teal-700 rounded"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (!onDeleteStandard) return;
-                                  void onDeleteStandard(std.id);
-                                  setStatusNotice(`Đã xóa ngưỡng chuẩn ${std.formCode} — ${std.parameterName}.`);
-                                }}
-                                disabled={standards.length <= 1}
-                                aria-label={`Xóa ngưỡng ${std.formCode} — ${std.parameterName}`}
-                                className="p-1.5 text-slate-400 hover:text-rose-700 disabled:opacity-30 rounded"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-xs text-slate-400">Chỉ xem</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        )}
+
 
         {/* TAB 4: LAB PERSONNEL */}
         {activeSubTab === 'personnel' && (

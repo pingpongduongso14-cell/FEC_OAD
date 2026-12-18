@@ -1006,6 +1006,9 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
               ...(payload.customOvenTemp
                 ? { customOvenTemp: payload.customOvenTemp as LabAreaConfig['customOvenTemp'] }
                 : {}),
+              ...(payload.assignments
+                ? { assignments: payload.assignments as LabAreaConfig['assignments'] }
+                : {}),
             });
           } else if (data.itemType === 'equipment') {
             customEquipment.push({
@@ -2185,6 +2188,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     if (area.customSurface) payload.customSurface = area.customSurface;
     if (area.customAir) payload.customAir = area.customAir;
     if (area.customUv) payload.customUv = area.customUv;
+    if (area.assignments) payload.assignments = area.assignments;
     if (area.customMass) payload.customMass = area.customMass;
     if (area.customOvenTemp) payload.customOvenTemp = area.customOvenTemp;
 

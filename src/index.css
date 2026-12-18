@@ -38,6 +38,35 @@
     display: none !important;
   }
 
+  .print-stage {
+    padding-left: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+  }
+
+  body.printing-monthly-modal .print-app-shell {
+    display: none !important;
+  }
+
+  .print-modal-root {
+    position: static !important;
+    inset: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+
+  .print-modal-dialog {
+    max-width: 100% !important;
+    width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+  }
+
   .print-only-full {
     margin: 0 !important;
     padding: 0 !important;
@@ -45,5 +74,18 @@
     box-shadow: none !important;
     width: 100% !important;
     max-width: 100% !important;
+  }
+
+  table {
+    break-inside: auto;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

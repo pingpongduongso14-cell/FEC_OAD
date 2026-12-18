@@ -1,5 +1,6 @@
 import {
   ActivePersonnelRole,
+  AreaPersonnelAssignments,
   CatalogStandardItem,
   ChemPressureZone,
   CustomAirLimits,
@@ -20,8 +21,10 @@ import {
   OvenTempZoneType,
   PersonnelRole,
   PersonnelScope,
+  SurfaceMethod,
   SurfaceZoneType,
   TempRhZoneType,
+  AirMethod,
   AirZoneType,
   UvZoneType,
 } from './types';
@@ -37,6 +40,86 @@ export const EQUIPMENT_KIND_LABELS: Record<EquipmentKind, string> = {
   anemometer: 'Máy đo tốc độ gió / chênh áp',
   conductivity_meter: 'Máy đo độ dẫn điện nước loại I',
 };
+
+export const SURFACE_SAMPLING_METHOD_OPTIONS: ReadonlyArray<{
+  value: SurfaceMethod;
+  label: string;
+}> = [
+  { value: 'contact_plate', label: 'Đĩa tiếp xúc (25 cm², ấn 10–15s)' },
+  { value: 'swab', label: 'Tăm bông (100 cm², 10 mL dịch)' },
+  { value: 'gauze', label: 'Gạc vải 2x2 cm (200 cm², 25 mL canh thang)' },
+];
+
+export const AIR_SAMPLING_METHOD_OPTIONS: ReadonlyArray<{
+  value: AirMethod;
+  label: string;
+}> = [
+  { value: 'settle_plate', label: 'Lắng bụi (đĩa mở nắp PCA / YGC / DG18)' },
+  { value: 'air_sampler', label: 'Hút bụi máy lấy mẫu không khí (CFU/m³)' },
+  { value: 'dna_check', label: 'DNA ngoại nhiễm (ống 0,5 mL BPW mở 30 phút)' },
+];
+
+const SURFACE_METHOD_LABELS_BY_KEY: Record<SurfaceMethod, string> = {
+  contact_plate: 'Đĩa tiếp xúc (25 cm², ấn 10–15s)',
+  swab: 'Tăm bông (100 cm², 10 mL dịch)',
+  gauze: 'Gạc vải 2x2 cm (200 cm², 25 mL canh thang)',
+};
+
+const AIR_METHOD_LABELS_BY_KEY: Record<AirMethod, string> = {
+  settle_plate: 'Lắng bụi (đĩa mở nắp PCA / YGC / DG18)',
+  air_sampler: 'Hút bụi máy lấy mẫu không khí (CFU/m³)',
+  dna_check: 'DNA ngoại nhiễm (ống 0,5 mL BPW mở 30 phút)',
+};
+
+export function normalizeSurfaceSamplingMethodLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = sanitizeString(raw, 160);
+  if (!cleaned) return '';
+  if (cleaned in SURFACE_METHOD_LABELS_BY_KEY) {
+    return SURFACE_METHOD_LABELS_BY_KEY[cleaned as SurfaceMethod];
+  }
+  return cleaned;
+}
+
+export function normalizeAirSamplingMethodLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = sanitizeString(raw, 160);
+  if (!cleaned) return '';
+  if (cleaned in AIR_METHOD_LABELS_BY_KEY) {
+    return AIR_METHOD_LABELS_BY_KEY[cleaned as AirMethod];
+  }
+  return cleaned;
+}
+
+export function resolveSurfaceMethodKey(value: string | undefined): SurfaceMethod {
+  const normalized = (value || '').trim().toLowerCase();
+  if (!normalized || normalized === 'contact_plate') return 'contact_plate';
+  if (normalized === 'swab' || normalized.includes('tăm bông') || normalized.includes('tam bong')) {
+    return 'swab';
+  }
+  if (normalized === 'gauze' || normalized.includes('gạc') || normalized.includes('gac')) {
+    return 'gauze';
+  }
+  return 'contact_plate';
+}
+
+export function resolveAirMethodKey(value: string | undefined): AirMethod {
+  const normalized = (value || '').trim().toLowerCase();
+  if (!normalized || normalized === 'settle_plate') return 'settle_plate';
+  if (
+    normalized === 'air_sampler' ||
+    normalized.includes('hút bụi') ||
+    normalized.includes('hut bui') ||
+    normalized.includes('máy lấy mẫu') ||
+    normalized.includes('cfu/m')
+  ) {
+    return 'air_sampler';
+  }
+  if (normalized === 'dna_check' || normalized.includes('dna') || normalized.includes('bpw')) {
+    return 'dna_check';
+  }
+  return 'settle_plate';
+}
 
 export const ACTIVE_PERSONNEL_ROLES: ActivePersonnelRole[] = [
   'head_of_dept',
@@ -496,6 +579,833 @@ export function evaluateCalibrationStatus(
   return { status: 'valid', daysRemaining };
 }
 
+export interface TemperatureAllowablePreset {
+  id: string;
+  label: string;
+  minTempC: number | null;
+  maxTempC: number;
+}
+
+export interface HumidityAllowablePreset {
+  id: string;
+  label: string;
+  minRhPct: number | null;
+  maxRhPct: number;
+  maxRhStrict: boolean;
+}
+
+export const TEMPERATURE_ALLOWABLE_PRESETS: TemperatureAllowablePreset[] = [
+  {
+    id: 'temp_lab_18_27',
+    label: 'Lab Sinh / Hóa lý (18,0–27,0 °C)',
+    minTempC: 18,
+    maxTempC: 27,
+  },
+  {
+    id: 'temp_media_10_30',
+    label: 'Lưu & bảo quản MT chưa pha chế (10,0–30,0 °C)',
+    minTempC: 10,
+    maxTempC: 30,
+  },
+  {
+    id: 'temp_store_25',
+    label: 'Kho môi trường / hóa chất Vi sinh (≤ 25,0 °C)',
+    minTempC: null,
+    maxTempC: 25,
+  },
+  {
+    id: 'temp_balance_20_25',
+    label: 'Khu vực cân Lab Hóa / HPLC (20,0–25,0 °C)',
+    minTempC: 20,
+    maxTempC: 25,
+  },
+  {
+    id: 'temp_crm_15_25',
+    label: 'Lưu hóa chất & chất chuẩn CRM (15,0–25,0 °C)',
+    minTempC: 15,
+    maxTempC: 25,
+  },
+];
+
+export const HUMIDITY_ALLOWABLE_PRESETS: HumidityAllowablePreset[] = [
+  {
+    id: 'rh_lab_70',
+    label: 'Labo VSCĐ / Hóa lý (≤ 70,0 %RH)',
+    minRhPct: null,
+    maxRhPct: 70,
+    maxRhStrict: false,
+  },
+  {
+    id: 'rh_store_60',
+    label: 'Lưu MT chưa pha / Hóa chất (< 60,0 %RH)',
+    minRhPct: null,
+    maxRhPct: 60,
+    maxRhStrict: true,
+  },
+  {
+    id: 'rh_balance_35_60',
+    label: 'Khu vực cân phân tích (35,0–60,0 %RH)',
+    minRhPct: 35,
+    maxRhPct: 60,
+    maxRhStrict: false,
+  },
+  {
+    id: 'rh_pcr_40_65',
+    label: 'Labo SHPT / PCR (40,0–65,0 %RH)',
+    minRhPct: 40,
+    maxRhPct: 65,
+    maxRhStrict: false,
+  },
+];
+
+export function matchTemperaturePresetId(
+  minTempC: number | null | undefined,
+  maxTempC: number | null | undefined
+): string {
+  if (maxTempC === null || maxTempC === undefined || Number.isNaN(maxTempC)) return 'custom';
+  const normalizedMin = minTempC === undefined ? null : minTempC;
+  const found = TEMPERATURE_ALLOWABLE_PRESETS.find(
+    (p) => p.minTempC === normalizedMin && p.maxTempC === maxTempC
+  );
+  return found ? found.id : 'custom';
+}
+
+export function matchHumidityPresetId(
+  minRhPct: number | null | undefined,
+  maxRhPct: number | null | undefined,
+  maxRhStrict: boolean
+): string {
+  if (maxRhPct === null || maxRhPct === undefined || Number.isNaN(maxRhPct)) return 'custom';
+  const normalizedMin = minRhPct === undefined ? null : minRhPct;
+  const found = HUMIDITY_ALLOWABLE_PRESETS.find(
+    (p) =>
+      p.minRhPct === normalizedMin &&
+      p.maxRhPct === maxRhPct &&
+      p.maxRhStrict === Boolean(maxRhStrict)
+  );
+  return found ? found.id : 'custom';
+}
+
+export function formatTemperatureLimitShort(
+  minTempC: number | null | undefined,
+  maxTempC: number
+): string {
+  if (minTempC !== null && minTempC !== undefined) {
+    return `${minTempC}–${maxTempC} °C`;
+  }
+  return `≤ ${maxTempC} °C`;
+}
+
+export function formatHumidityLimitShort(
+  minRhPct: number | null | undefined,
+  maxRhPct: number,
+  maxRhStrict?: boolean
+): string {
+  const op = maxRhStrict ? '<' : '≤';
+  if (minRhPct !== null && minRhPct !== undefined) {
+    return `${minRhPct}–${maxRhPct}% RH`;
+  }
+  return `${op} ${maxRhPct}% RH`;
+}
+
+export function sanitizeAreaAssignments(
+  raw?: AreaPersonnelAssignments | null
+): AreaPersonnelAssignments | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const clean: AreaPersonnelAssignments = {};
+  const performerId = raw.performerId ? sanitizeString(String(raw.performerId), 64) : '';
+  const performerName = raw.performerName ? sanitizeString(String(raw.performerName), 100) : '';
+  const supervisorId = raw.supervisorId ? sanitizeString(String(raw.supervisorId), 64) : '';
+  const supervisorName = raw.supervisorName ? sanitizeString(String(raw.supervisorName), 100) : '';
+  const approverId = raw.approverId ? sanitizeString(String(raw.approverId), 64) : '';
+  const approverName = raw.approverName ? sanitizeString(String(raw.approverName), 100) : '';
+  const tempRhFrequency = raw.tempRhFrequency
+    ? sanitizeString(String(raw.tempRhFrequency), 160)
+    : '';
+  const tempRhEquipmentId = raw.tempRhEquipmentId
+    ? sanitizeString(String(raw.tempRhEquipmentId), 64)
+    : '';
+  const tempRhEquipmentCode = raw.tempRhEquipmentCode
+    ? sanitizeString(String(raw.tempRhEquipmentCode), 40)
+    : '';
+  const tempRhEquipmentName = raw.tempRhEquipmentName
+    ? sanitizeString(String(raw.tempRhEquipmentName), 120)
+    : '';
+  const tempRhPerformerId = raw.tempRhPerformerId
+    ? sanitizeString(String(raw.tempRhPerformerId), 64)
+    : '';
+  const tempRhPerformerName = raw.tempRhPerformerName
+    ? sanitizeString(String(raw.tempRhPerformerName), 100)
+    : '';
+  const tempRhApproverId = raw.tempRhApproverId
+    ? sanitizeString(String(raw.tempRhApproverId), 64)
+    : '';
+  const tempRhApproverName = raw.tempRhApproverName
+    ? sanitizeString(String(raw.tempRhApproverName), 100)
+    : '';
+  const tempRhExceedanceAction = raw.tempRhExceedanceAction
+    ? sanitizeString(String(raw.tempRhExceedanceAction), 400)
+    : '';
+  const surfaceSamplingMethod = normalizeSurfaceSamplingMethodLabel(raw.surfaceSamplingMethod);
+  const surfaceLocationSamplingMethod = normalizeSurfaceSamplingMethodLabel(
+    raw.surfaceLocationSamplingMethod
+  );
+  const surfaceLocationSamplingMethods: Record<string, string> = {};
+  if (
+    raw.surfaceLocationSamplingMethods &&
+    typeof raw.surfaceLocationSamplingMethods === 'object' &&
+    !Array.isArray(raw.surfaceLocationSamplingMethods)
+  ) {
+    for (const [k, v] of Object.entries(raw.surfaceLocationSamplingMethods)) {
+      if (Object.keys(surfaceLocationSamplingMethods).length >= 30) break;
+      const cleanKey = sanitizeString(String(k), 60);
+      const cleanVal = normalizeSurfaceSamplingMethodLabel(v);
+      if (cleanKey && cleanVal) {
+        surfaceLocationSamplingMethods[cleanKey] = cleanVal;
+      }
+    }
+  }
+  const surfaceBscSamplingMethods: Record<string, string> = {};
+  if (
+    raw.surfaceBscSamplingMethods &&
+    typeof raw.surfaceBscSamplingMethods === 'object' &&
+    !Array.isArray(raw.surfaceBscSamplingMethods)
+  ) {
+    for (const [k, v] of Object.entries(raw.surfaceBscSamplingMethods)) {
+      if (Object.keys(surfaceBscSamplingMethods).length >= 20) break;
+      const cleanKey = sanitizeString(String(k), 60);
+      const cleanVal = normalizeSurfaceSamplingMethodLabel(v);
+      if (cleanKey && cleanVal) {
+        surfaceBscSamplingMethods[cleanKey] = cleanVal;
+      }
+    }
+  }
+  const surfaceParameters = Array.isArray(raw.surfaceParameters)
+    ? Array.from(
+        new Set(
+          raw.surfaceParameters
+            .map((p) => sanitizeString(String(p), 60))
+            .filter((p) => p.length > 0)
+        )
+      ).slice(0, 20)
+    : [];
+  const surfaceCustomParameter = raw.surfaceCustomParameter
+    ? sanitizeString(String(raw.surfaceCustomParameter), 120)
+    : '';
+  const surfaceCultureMedia: Record<string, string> = {};
+  if (raw.surfaceCultureMedia && typeof raw.surfaceCultureMedia === 'object' && !Array.isArray(raw.surfaceCultureMedia)) {
+    for (const [k, v] of Object.entries(raw.surfaceCultureMedia)) {
+      if (Object.keys(surfaceCultureMedia).length >= 20) break;
+      const cleanKey = sanitizeString(String(k), 60);
+      const cleanVal = sanitizeString(String(v ?? ''), 160);
+      if (cleanKey && cleanVal) {
+        surfaceCultureMedia[cleanKey] = cleanVal;
+      }
+    }
+  }
+  const surfaceParameterThresholds: Record<string, string> = {};
+  if (
+    raw.surfaceParameterThresholds &&
+    typeof raw.surfaceParameterThresholds === 'object' &&
+    !Array.isArray(raw.surfaceParameterThresholds)
+  ) {
+    for (const [k, v] of Object.entries(raw.surfaceParameterThresholds)) {
+      if (Object.keys(surfaceParameterThresholds).length >= 20) break;
+      const cleanKey = sanitizeString(String(k), 60);
+      const cleanVal = sanitizeString(String(v ?? ''), 120);
+      if (cleanKey && cleanVal) {
+        surfaceParameterThresholds[cleanKey] = cleanVal;
+      }
+    }
+  }
+  const surfaceLocations = Array.isArray(raw.surfaceLocations)
+    ? raw.surfaceLocations
+        .map((loc) => sanitizeString(String(loc), 100))
+        .filter((loc) => loc.length > 0)
+        .slice(0, 30)
+    : [];
+  const surfaceBscCodes = Array.isArray(raw.surfaceBscCodes)
+    ? Array.from(
+        new Set(
+          raw.surfaceBscCodes
+            .map((code) => sanitizeString(String(code), 60))
+            .filter((code) => code.length > 0)
+        )
+      ).slice(0, 20)
+    : [];
+  const surfaceFrequency = raw.surfaceFrequency
+    ? sanitizeString(String(raw.surfaceFrequency), 160)
+    : '';
+  const surfaceEquipmentId = raw.surfaceEquipmentId
+    ? sanitizeString(String(raw.surfaceEquipmentId), 64)
+    : '';
+  const surfaceEquipmentCode = raw.surfaceEquipmentCode
+    ? sanitizeString(String(raw.surfaceEquipmentCode), 40)
+    : '';
+  const surfaceEquipmentName = raw.surfaceEquipmentName
+    ? sanitizeString(String(raw.surfaceEquipmentName), 120)
+    : '';
+  const surfacePerformerId = raw.surfacePerformerId
+    ? sanitizeString(String(raw.surfacePerformerId), 64)
+    : '';
+  const surfacePerformerName = raw.surfacePerformerName
+    ? sanitizeString(String(raw.surfacePerformerName), 100)
+    : '';
+  const surfaceApproverId = raw.surfaceApproverId
+    ? sanitizeString(String(raw.surfaceApproverId), 64)
+    : '';
+  const surfaceApproverName = raw.surfaceApproverName
+    ? sanitizeString(String(raw.surfaceApproverName), 100)
+    : '';
+  const surfacePresetId = raw.surfacePresetId
+    ? sanitizeString(String(raw.surfacePresetId), 80)
+    : '';
+  const surfaceAcceptanceCriteria = raw.surfaceAcceptanceCriteria
+    ? sanitizeString(String(raw.surfaceAcceptanceCriteria), 600)
+    : '';
+  const surfaceExceedanceAction = raw.surfaceExceedanceAction
+    ? sanitizeString(String(raw.surfaceExceedanceAction), 400)
+    : '';
+  const airSamplingMethod = normalizeAirSamplingMethodLabel(raw.airSamplingMethod);
+  const airLocationSamplingMethod = normalizeAirSamplingMethodLabel(
+    raw.airLocationSamplingMethod
+  );
+  const airLocationSamplingMethods: Record<string, string> = {};
+  if (
+    raw.airLocationSamplingMethods &&
+    typeof raw.airLocationSamplingMethods === 'object' &&
+    !Array.isArray(raw.airLocationSamplingMethods)
+  ) {
+    for (const [k, v] of Object.entries(raw.airLocationSamplingMethods)) {
+      if (Object.keys(airLocationSamplingMethods).length >= 30) break;
+      const cleanKey = sanitizeString(String(k), 60);
+      const cleanVal = normalizeAirSamplingMethodLabel(v);
+      if (cleanKey && cleanVal) {
+        airLocationSamplingMethods[cleanKey] = cleanVal;
+      }
+    }
+  }
+  const airBscSamplingMethods: Record<string, string> = {};
+  if (
+    raw.airBscSamplingMethods &&
+    typeof raw.airBscSamplingMethods === 'object' &&
+    !Array.isArray(raw.airBscSamplingMethods)
+  ) {
+    for (const [k, v] of Object.entries(raw.airBscSamplingMethods)) {
+      if (Object.keys(airBscSamplingMethods).length >= 20) break;
+      const cleanKey = sanitizeString(String(k), 60);
+      const cleanVal = normalizeAirSamplingMethodLabel(v);
+      if (cleanKey && cleanVal) {
+        airBscSamplingMethods[cleanKey] = cleanVal;
+      }
+    }
+  }
+  const airParameters = Array.isArray(raw.airParameters)
+    ? Array.from(
+        new Set(
+          raw.airParameters
+            .map((p) => sanitizeString(String(p), 60))
+            .filter((p) => p.length > 0)
+        )
+      ).slice(0, 20)
+    : [];
+  const airCustomParameter = raw.airCustomParameter
+    ? sanitizeString(String(raw.airCustomParameter), 120)
+    : '';
+  const airCultureMedia: Record<string, string> = {};
+  if (
+    raw.airCultureMedia &&
+    typeof raw.airCultureMedia === 'object' &&
+    !Array.isArray(raw.airCultureMedia)
+  ) {
+    for (const [k, v] of Object.entries(raw.airCultureMedia)) {
+      if (Object.keys(airCultureMedia).length >= 20) break;
+      const cleanKey = sanitizeString(String(k), 60);
+      const cleanVal = sanitizeString(String(v), 160);
+      if (cleanKey && cleanVal) {
+        airCultureMedia[cleanKey] = cleanVal;
+      }
+    }
+  }
+  const airParameterThresholds: Record<string, string> = {};
+  if (
+    raw.airParameterThresholds &&
+    typeof raw.airParameterThresholds === 'object' &&
+    !Array.isArray(raw.airParameterThresholds)
+  ) {
+    for (const [k, v] of Object.entries(raw.airParameterThresholds)) {
+      if (Object.keys(airParameterThresholds).length >= 20) break;
+      const cleanKey = sanitizeString(String(k), 60);
+      const cleanVal = sanitizeString(String(v ?? ''), 120);
+      if (cleanKey && cleanVal) {
+        airParameterThresholds[cleanKey] = cleanVal;
+      }
+    }
+  }
+  const airLocations = Array.isArray(raw.airLocations)
+    ? raw.airLocations
+        .map((loc) => sanitizeString(String(loc), 100))
+        .filter((loc) => loc.length > 0)
+        .slice(0, 30)
+    : [];
+  const airBscCodes = Array.isArray(raw.airBscCodes)
+    ? Array.from(
+        new Set(
+          raw.airBscCodes
+            .map((code) => sanitizeString(String(code), 60))
+            .filter((code) => code.length > 0)
+        )
+      ).slice(0, 20)
+    : [];
+  const airFrequency = raw.airFrequency
+    ? sanitizeString(String(raw.airFrequency), 160)
+    : '';
+  const airEquipmentId = raw.airEquipmentId
+    ? sanitizeString(String(raw.airEquipmentId), 64)
+    : '';
+  const airEquipmentCode = raw.airEquipmentCode
+    ? sanitizeString(String(raw.airEquipmentCode), 40)
+    : '';
+  const airEquipmentName = raw.airEquipmentName
+    ? sanitizeString(String(raw.airEquipmentName), 120)
+    : '';
+  const airPerformerId = raw.airPerformerId
+    ? sanitizeString(String(raw.airPerformerId), 64)
+    : '';
+  const airPerformerName = raw.airPerformerName
+    ? sanitizeString(String(raw.airPerformerName), 100)
+    : '';
+  const airApproverId = raw.airApproverId
+    ? sanitizeString(String(raw.airApproverId), 64)
+    : '';
+  const airApproverName = raw.airApproverName
+    ? sanitizeString(String(raw.airApproverName), 100)
+    : '';
+  const airAcceptanceCriteria = raw.airAcceptanceCriteria
+    ? sanitizeString(String(raw.airAcceptanceCriteria), 600)
+    : '';
+  const airExceedanceAction = raw.airExceedanceAction
+    ? sanitizeString(String(raw.airExceedanceAction), 400)
+    : '';
+  const uvLocations = Array.isArray(raw.uvLocations)
+    ? raw.uvLocations
+        .map((loc) => sanitizeString(String(loc), 100))
+        .filter((loc) => loc.length > 0)
+        .slice(0, 30)
+    : [];
+  const uvBscCodes = Array.isArray(raw.uvBscCodes)
+    ? Array.from(
+        new Set(
+          raw.uvBscCodes
+            .map((code) => sanitizeString(String(code), 60))
+            .filter((code) => code.length > 0)
+        )
+      ).slice(0, 20)
+    : [];
+  const uvStrainAtccCode = raw.uvStrainAtccCode
+    ? sanitizeString(String(raw.uvStrainAtccCode), 80)
+    : '';
+  const uvStrainLabCode = raw.uvStrainLabCode
+    ? sanitizeString(String(raw.uvStrainLabCode), 60)
+    : '';
+  const uvPcaLotNumber = raw.uvPcaLotNumber
+    ? sanitizeString(String(raw.uvPcaLotNumber), 60)
+    : '';
+  const uvFrequency = raw.uvFrequency
+    ? sanitizeString(String(raw.uvFrequency), 160)
+    : '';
+  const uvEquipmentId = raw.uvEquipmentId
+    ? sanitizeString(String(raw.uvEquipmentId), 64)
+    : '';
+  const uvEquipmentCode = raw.uvEquipmentCode
+    ? sanitizeString(String(raw.uvEquipmentCode), 40)
+    : '';
+  const uvEquipmentName = raw.uvEquipmentName
+    ? sanitizeString(String(raw.uvEquipmentName), 120)
+    : '';
+  const uvPerformerId = raw.uvPerformerId ? sanitizeString(String(raw.uvPerformerId), 64) : '';
+  const uvPerformerName = raw.uvPerformerName
+    ? sanitizeString(String(raw.uvPerformerName), 100)
+    : '';
+  const uvApproverId = raw.uvApproverId ? sanitizeString(String(raw.uvApproverId), 64) : '';
+  const uvApproverName = raw.uvApproverName
+    ? sanitizeString(String(raw.uvApproverName), 100)
+    : '';
+  const uvAcceptanceCriteria = raw.uvAcceptanceCriteria
+    ? sanitizeString(String(raw.uvAcceptanceCriteria), 600)
+    : '';
+
+  if (performerId || performerName) {
+    if (performerId) clean.performerId = performerId;
+    if (performerName) clean.performerName = performerName;
+  }
+  if (supervisorId || supervisorName) {
+    if (supervisorId) clean.supervisorId = supervisorId;
+    if (supervisorName) clean.supervisorName = supervisorName;
+  }
+  if (approverId || approverName) {
+    if (approverId) clean.approverId = approverId;
+    if (approverName) clean.approverName = approverName;
+  }
+  if (tempRhFrequency) {
+    clean.tempRhFrequency = tempRhFrequency;
+  }
+  if (tempRhEquipmentId || tempRhEquipmentCode || tempRhEquipmentName) {
+    if (tempRhEquipmentId) clean.tempRhEquipmentId = tempRhEquipmentId;
+    if (tempRhEquipmentCode) clean.tempRhEquipmentCode = tempRhEquipmentCode;
+    if (tempRhEquipmentName) clean.tempRhEquipmentName = tempRhEquipmentName;
+  }
+  if (tempRhPerformerId || tempRhPerformerName) {
+    if (tempRhPerformerId) clean.tempRhPerformerId = tempRhPerformerId;
+    if (tempRhPerformerName) clean.tempRhPerformerName = tempRhPerformerName;
+  }
+  if (tempRhApproverId || tempRhApproverName) {
+    if (tempRhApproverId) clean.tempRhApproverId = tempRhApproverId;
+    if (tempRhApproverName) clean.tempRhApproverName = tempRhApproverName;
+  }
+  if (tempRhExceedanceAction) {
+    clean.tempRhExceedanceAction = tempRhExceedanceAction;
+  }
+  if (surfaceSamplingMethod) {
+    clean.surfaceSamplingMethod = surfaceSamplingMethod;
+  }
+  if (surfaceLocationSamplingMethod) {
+    clean.surfaceLocationSamplingMethod = surfaceLocationSamplingMethod;
+  }
+  if (Object.keys(surfaceLocationSamplingMethods).length > 0) {
+    clean.surfaceLocationSamplingMethods = surfaceLocationSamplingMethods;
+  }
+  if (Object.keys(surfaceBscSamplingMethods).length > 0) {
+    clean.surfaceBscSamplingMethods = surfaceBscSamplingMethods;
+  }
+  if (surfaceParameters.length > 0) {
+    clean.surfaceParameters = surfaceParameters;
+  }
+  if (surfaceCustomParameter) {
+    clean.surfaceCustomParameter = surfaceCustomParameter;
+  }
+  if (Object.keys(surfaceCultureMedia).length > 0) {
+    clean.surfaceCultureMedia = surfaceCultureMedia;
+  }
+  if (Object.keys(surfaceParameterThresholds).length > 0) {
+    clean.surfaceParameterThresholds = surfaceParameterThresholds;
+  }
+  if (surfaceLocations.length > 0) {
+    clean.surfaceLocations = surfaceLocations;
+  }
+  if (surfaceBscCodes.length > 0) {
+    clean.surfaceBscCodes = surfaceBscCodes;
+  }
+  if (surfaceFrequency) {
+    clean.surfaceFrequency = surfaceFrequency;
+  }
+  if (surfaceEquipmentId || surfaceEquipmentCode || surfaceEquipmentName) {
+    if (surfaceEquipmentId) clean.surfaceEquipmentId = surfaceEquipmentId;
+    if (surfaceEquipmentCode) clean.surfaceEquipmentCode = surfaceEquipmentCode;
+    if (surfaceEquipmentName) clean.surfaceEquipmentName = surfaceEquipmentName;
+  }
+  if (surfacePerformerId || surfacePerformerName) {
+    if (surfacePerformerId) clean.surfacePerformerId = surfacePerformerId;
+    if (surfacePerformerName) clean.surfacePerformerName = surfacePerformerName;
+  }
+  if (surfaceApproverId || surfaceApproverName) {
+    if (surfaceApproverId) clean.surfaceApproverId = surfaceApproverId;
+    if (surfaceApproverName) clean.surfaceApproverName = surfaceApproverName;
+  }
+  if (surfacePresetId) {
+    clean.surfacePresetId = surfacePresetId;
+  }
+  if (surfaceAcceptanceCriteria) {
+    clean.surfaceAcceptanceCriteria = surfaceAcceptanceCriteria;
+  }
+  if (surfaceExceedanceAction) {
+    clean.surfaceExceedanceAction = surfaceExceedanceAction;
+  }
+  if (airSamplingMethod) {
+    clean.airSamplingMethod = airSamplingMethod;
+  }
+  if (airLocationSamplingMethod) {
+    clean.airLocationSamplingMethod = airLocationSamplingMethod;
+  }
+  if (Object.keys(airLocationSamplingMethods).length > 0) {
+    clean.airLocationSamplingMethods = airLocationSamplingMethods;
+  }
+  if (Object.keys(airBscSamplingMethods).length > 0) {
+    clean.airBscSamplingMethods = airBscSamplingMethods;
+  }
+  if (airParameters.length > 0) {
+    clean.airParameters = airParameters;
+  }
+  if (airCustomParameter) {
+    clean.airCustomParameter = airCustomParameter;
+  }
+  if (Object.keys(airCultureMedia).length > 0) {
+    clean.airCultureMedia = airCultureMedia;
+  }
+  if (Object.keys(airParameterThresholds).length > 0) {
+    clean.airParameterThresholds = airParameterThresholds;
+  }
+  if (airLocations.length > 0) {
+    clean.airLocations = airLocations;
+  }
+  if (airBscCodes.length > 0) {
+    clean.airBscCodes = airBscCodes;
+  }
+  if (airFrequency) {
+    clean.airFrequency = airFrequency;
+  }
+  if (airEquipmentId || airEquipmentCode || airEquipmentName) {
+    if (airEquipmentId) clean.airEquipmentId = airEquipmentId;
+    if (airEquipmentCode) clean.airEquipmentCode = airEquipmentCode;
+    if (airEquipmentName) clean.airEquipmentName = airEquipmentName;
+  }
+  if (airPerformerId || airPerformerName) {
+    if (airPerformerId) clean.airPerformerId = airPerformerId;
+    if (airPerformerName) clean.airPerformerName = airPerformerName;
+  }
+  if (airApproverId || airApproverName) {
+    if (airApproverId) clean.airApproverId = airApproverId;
+    if (airApproverName) clean.airApproverName = airApproverName;
+  }
+  if (airAcceptanceCriteria) {
+    clean.airAcceptanceCriteria = airAcceptanceCriteria;
+  }
+  if (airExceedanceAction) {
+    clean.airExceedanceAction = airExceedanceAction;
+  }
+  if (uvLocations.length > 0) {
+    clean.uvLocations = uvLocations;
+  }
+  if (uvBscCodes.length > 0) {
+    clean.uvBscCodes = uvBscCodes;
+  }
+  if (uvStrainAtccCode) {
+    clean.uvStrainAtccCode = uvStrainAtccCode;
+  }
+  if (uvStrainLabCode) {
+    clean.uvStrainLabCode = uvStrainLabCode;
+  }
+  if (uvPcaLotNumber) {
+    clean.uvPcaLotNumber = uvPcaLotNumber;
+  }
+  if (uvFrequency) {
+    clean.uvFrequency = uvFrequency;
+  }
+  if (uvEquipmentId || uvEquipmentCode || uvEquipmentName) {
+    if (uvEquipmentId) clean.uvEquipmentId = uvEquipmentId;
+    if (uvEquipmentCode) clean.uvEquipmentCode = uvEquipmentCode;
+    if (uvEquipmentName) clean.uvEquipmentName = uvEquipmentName;
+  }
+  if (uvPerformerId || uvPerformerName) {
+    if (uvPerformerId) clean.uvPerformerId = uvPerformerId;
+    if (uvPerformerName) clean.uvPerformerName = uvPerformerName;
+  }
+  if (uvApproverId || uvApproverName) {
+    if (uvApproverId) clean.uvApproverId = uvApproverId;
+    if (uvApproverName) clean.uvApproverName = uvApproverName;
+  }
+  if (uvAcceptanceCriteria) {
+    clean.uvAcceptanceCriteria = uvAcceptanceCriteria;
+  }
+  return Object.keys(clean).length > 0 ? clean : undefined;
+}
+
+export const PRESET_CONTROL_ITEM_FREQUENCIES: Record<
+  'temp_rh' | 'surface_micro' | 'air_micro' | 'uv_efficacy',
+  string[]
+> = {
+  temp_rh: [
+    'Hàng ngày (2 lần/ngày: 08:00 & 14:00)',
+    'Hàng ngày (1 lần/ngày)',
+    'Mỗi ca thử nghiệm',
+    'Định kỳ hàng tuần',
+    'Liên tục (Data Logger)',
+  ],
+  surface_micro: [
+    'Định kỳ hàng tháng & sau sự cố nhiễm chéo',
+    'Định kỳ hàng tuần',
+    'Định kỳ 2 tuần / lần',
+    'Định kỳ hàng tháng',
+    'Định kỳ hàng quý',
+    'Sau khi khử trùng / thay đổi bố trí',
+  ],
+  air_micro: [
+    'Định kỳ hàng tháng (hoặc theo lịch cấy)',
+    'Định kỳ hàng tuần',
+    'Mỗi buổi cấy mẫu',
+    'Định kỳ hàng tháng',
+    'Định kỳ hàng quý',
+    'Sau khi khử trùng / sự cố nhiễm',
+  ],
+  uv_efficacy: [
+    '6 tháng / lần hoặc khi thay bóng / nghi suy giảm',
+    '3 tháng / lần',
+    '6 tháng / lần',
+    'Định kỳ hàng tháng',
+    'Hàng năm',
+    'Khi thay bóng đèn UV mới',
+  ],
+};
+
+export const PRESET_UV_STRAIN_ATCC_CODES: string[] = [
+  'K. aerogenes ATCC 13048',
+  'E. coli ATCC 25922',
+  'E. coli ATCC 8739',
+  'S. aureus ATCC 6538',
+  'P. aeruginosa ATCC 9027',
+];
+
+export function formatUvStrainSummary(atccCode?: string, labCode?: string): string {
+  const parts: string[] = [];
+  const cleanAtcc = (atccCode || '').trim();
+  const cleanLab = (labCode || '').trim();
+  if (cleanAtcc) parts.push(`Mã ATCC: ${cleanAtcc}`);
+  if (cleanLab) parts.push(`Mã PTN: ${cleanLab}`);
+  return parts.join(' · ');
+}
+
+export function formatEquipmentDisplayLabel(
+  code?: string,
+  name?: string,
+  separator = ' · '
+): string {
+  const cleanCode = (code || '').trim();
+  const cleanName = (name || '').trim();
+  if (cleanCode && cleanName) return `${cleanCode}${separator}${cleanName}`;
+  return cleanCode || cleanName;
+}
+
+export function formatEquipmentInputValue(
+  equipment: LabEquipmentItem[],
+  id?: string,
+  code?: string,
+  name?: string
+): string {
+  const direct = formatEquipmentDisplayLabel(code, name);
+  if (direct) return direct;
+  if (id) {
+    const matched = equipment.find((eq) => eq.id === id);
+    if (matched) return formatEquipmentDisplayLabel(matched.code, matched.name);
+  }
+  return '';
+}
+
+export function resolveEquipmentInput(
+  rawInput: string,
+  equipment: LabEquipmentItem[]
+): { id?: string; code?: string; name?: string } | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLocaleLowerCase('vi-VN');
+  const matched = equipment.find((eq) => {
+    const labelDot = formatEquipmentDisplayLabel(eq.code, eq.name, ' · ').toLocaleLowerCase('vi-VN');
+    const labelDash = formatEquipmentDisplayLabel(eq.code, eq.name, ' — ').toLocaleLowerCase('vi-VN');
+    return (
+      eq.id === trimmed ||
+      eq.code.trim().toLocaleLowerCase('vi-VN') === lower ||
+      eq.name.trim().toLocaleLowerCase('vi-VN') === lower ||
+      labelDot === lower ||
+      labelDash === lower
+    );
+  });
+  if (matched) {
+    return { id: matched.id, code: matched.code, name: matched.name };
+  }
+  return { name: trimmed };
+}
+
+export function resolvePersonnelInput(
+  rawInput: string,
+  personnel: LabPersonnelItem[]
+): { id?: string; name: string } | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLocaleLowerCase('vi-VN');
+  const matched = personnel.find((p) => {
+    const codePrefix = p.code && p.code !== '-' ? `${p.code} · ${p.fullName}` : p.fullName;
+    return (
+      p.id === trimmed ||
+      p.fullName.trim().toLocaleLowerCase('vi-VN') === lower ||
+      codePrefix.trim().toLocaleLowerCase('vi-VN') === lower
+    );
+  });
+  if (matched) {
+    return { id: matched.id, name: matched.fullName };
+  }
+  return { name: trimmed };
+}
+
+export function collectUniqueAssignmentNames(values: Array<string | undefined>): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const val of values) {
+    const clean = (val || '').trim();
+    if (!clean) continue;
+    const key = clean.toLocaleLowerCase('vi-VN');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+  return result;
+}
+
+export function groupEquipmentForTempRhSelect(
+  equipment: LabEquipmentItem[],
+  labType?: LabType
+): { preferred: LabEquipmentItem[]; others: LabEquipmentItem[] } {
+  const sorted = [...equipment].sort((a, b) => {
+    const labMatchA = labType && a.labType === labType ? 0 : 1;
+    const labMatchB = labType && b.labType === labType ? 0 : 1;
+    if (labMatchA !== labMatchB) return labMatchA - labMatchB;
+    return a.code.localeCompare(b.code, 'vi', { numeric: true, sensitivity: 'base' });
+  });
+  const preferred: LabEquipmentItem[] = [];
+  const others: LabEquipmentItem[] = [];
+  for (const eq of sorted) {
+    if (eq.equipmentKind === 'thermo_hygrometer') {
+      preferred.push(eq);
+    } else {
+      others.push(eq);
+    }
+  }
+  return { preferred, others };
+}
+
+export function groupPersonnelForRoleSelect(
+  personnel: LabPersonnelItem[],
+  targetRole: 'staff' | 'labo_head' | 'head_of_dept',
+  laboCode?: LaboCode
+): { preferred: LabPersonnelItem[]; others: LabPersonnelItem[] } {
+  const active = sortPersonnelByCodeAsc(personnel.filter((p) => p.active !== false));
+  const matchesLabo = (p: LabPersonnelItem) =>
+    laboCode ? resolvePersonnelLabScopes(p).includes(laboCode) : false;
+
+  const preferred: LabPersonnelItem[] = [];
+  const others: LabPersonnelItem[] = [];
+
+  for (const person of active) {
+    const normalized = normalizePersonnelRole(person.role);
+    if (normalized === targetRole) {
+      preferred.push(person);
+    } else {
+      others.push(person);
+    }
+  }
+
+  const sortByLaboFirst = (list: LabPersonnelItem[]) =>
+    [...list].sort((a, b) => {
+      const aMatch = matchesLabo(a) ? 0 : 1;
+      const bMatch = matchesLabo(b) ? 0 : 1;
+      if (aMatch !== bMatch) return aMatch - bMatch;
+      return 0;
+    });
+
+  return {
+    preferred: sortByLaboFirst(preferred),
+    others: sortByLaboFirst(others),
+  };
+}
+
 export interface NewAreaDraft {
   id?: string;
   code: string;
@@ -520,6 +1430,7 @@ export interface NewAreaDraft {
   customUv?: CustomUvLimits;
   customMass?: CustomMassLimits;
   customOvenTemp?: CustomOvenTempLimits;
+  assignments?: AreaPersonnelAssignments;
 }
 
 export function formatAreaCategoryLabels(
@@ -839,6 +1750,10 @@ export function validateAreaDraft(
   if (area.categories.includes('chem_comfort')) {
     area.chemPressureZone = draft.chemPressureZone || 'negative_chem_lab';
   }
+  const cleanAssignments = sanitizeAreaAssignments(draft.assignments);
+  if (cleanAssignments) {
+    area.assignments = cleanAssignments;
+  }
 
   return { ok: true, area };
 }
@@ -1069,6 +1984,186 @@ export const PRESET_STANDARD_PARAMETERS: string[] = [
   'Vibrio spp.',
   'DNA ngoại nhiễm',
 ];
+
+export const PRESET_MICRO_PARAMETERS: string[] = PRESET_STANDARD_PARAMETERS.filter(
+  (p) => p !== 'Nhiệt độ & Độ ẩm'
+);
+
+export interface MicroCultureMediumPreset {
+  defaultMedium: string;
+  options: string[];
+  isoRef: string;
+}
+
+export const MICRO_CULTURE_MEDIA_PRESETS: Record<string, MicroCultureMediumPreset> = {
+  TPC: {
+    defaultMedium: 'PCA (Plate Count Agar)',
+    options: ['PCA (Plate Count Agar)', 'TSA (Tryptic Soy Agar)', 'R2A Agar'],
+    isoRef: 'ISO 4833 / HDVS 001',
+  },
+  'Men-Mốc': {
+    defaultMedium: 'YGC / DRBC / DG18 Agar',
+    options: [
+      'YGC / DRBC / DG18 Agar',
+      'YGC Agar (Yeast Extract Glucose Chloramphenicol)',
+      'DRBC Agar (Dichloran Rose Bengal Chloramphenicol)',
+      'DG18 Agar (Dichloran 18% Glycerol)',
+      'SDA (Sabouraud Dextrose Agar)',
+    ],
+    isoRef: 'ISO 21527 / HDVS 001',
+  },
+  'E. coli': {
+    defaultMedium: 'TBX Agar (Tryptone Bile X-Glucuronide)',
+    options: [
+      'TBX Agar (Tryptone Bile X-Glucuronide)',
+      'Chromogenic E. coli / Coliform Agar',
+      'EMB Agar (Eosin Methylene Blue)',
+      'MacConkey Agar',
+    ],
+    isoRef: 'ISO 16649',
+  },
+  'B. cereus': {
+    defaultMedium: 'MYP Agar (Mannitol Egg Yolk Polymyxin)',
+    options: [
+      'MYP Agar (Mannitol Egg Yolk Polymyxin)',
+      'PEMBA Agar (Polymyxin Egg Yolk Mannitol Bromothymol Blue)',
+      'BACARA Chromogenic Agar',
+    ],
+    isoRef: 'ISO 7932',
+  },
+  Staphylococci: {
+    defaultMedium: 'Baird-Parker Agar (BPA)',
+    options: [
+      'Baird-Parker Agar (BPA)',
+      'Baird-Parker RPF Agar',
+      'MSA (Mannitol Salt Agar)',
+    ],
+    isoRef: 'ISO 6888',
+  },
+  'P. aeruginosa': {
+    defaultMedium: 'Cetrimide Agar (CN Agar)',
+    options: [
+      'Cetrimide Agar (CN Agar)',
+      'Pseudomonas Agar Base + CFC',
+      'King A / King B Agar',
+    ],
+    isoRef: 'ISO 16266',
+  },
+  'Salmonella spp.': {
+    defaultMedium: 'XLD / HE Agar (BPW · RVS/MKTTn)',
+    options: [
+      'XLD / HE Agar (BPW · RVS/MKTTn)',
+      'XLD Agar (Xylose Lysine Deoxycholate)',
+      'HE Agar (Hektoen Enteric)',
+      'BSA (Bismuth Sulfite Agar)',
+      'Chromogenic Salmonella Agar',
+    ],
+    isoRef: 'ISO 6579',
+  },
+  'Listeria spp.': {
+    defaultMedium: 'ALOA / PALCAM Agar (Fraser)',
+    options: [
+      'ALOA / PALCAM Agar (Fraser)',
+      'ALOA (Agar Listeria Ottaviani & Agosti)',
+      'PALCAM Agar',
+      'Oxford Agar',
+    ],
+    isoRef: 'ISO 11290',
+  },
+  'Vibrio spp.': {
+    defaultMedium: 'TCBS Agar (tăng sinh APW)',
+    options: [
+      'TCBS Agar (tăng sinh APW)',
+      'Chromogenic Vibrio Agar',
+      'mCPC Agar',
+    ],
+    isoRef: 'ISO 21872',
+  },
+  'DNA ngoại nhiễm': {
+    defaultMedium: 'BPW 0,5 mL (Buffered Peptone Water — PCR)',
+    options: [
+      'BPW 0,5 mL (Buffered Peptone Water — PCR)',
+      'PBS vô trùng (Phosphate Buffered Saline)',
+      'Nước không chứa Nuclease (Nuclease-free water)',
+    ],
+    isoRef: 'HDVS 001 §4.2–4.3',
+  },
+};
+
+export function isMicrobiologicalParameter(param: string): boolean {
+  return Object.prototype.hasOwnProperty.call(MICRO_CULTURE_MEDIA_PRESETS, param);
+}
+
+export function getDefaultCultureMediumForParam(param: string): string {
+  return MICRO_CULTURE_MEDIA_PRESETS[param]?.defaultMedium || '';
+}
+
+export function getCultureMediaOptionsForParam(param: string): string[] {
+  return MICRO_CULTURE_MEDIA_PRESETS[param]?.options || [];
+}
+
+export const DEFAULT_SURFACE_LOCATIONS: string[] = ['VT 1', 'VT 2', 'VT 3'];
+
+export function parseSurfaceLocationEntry(
+  entry: string,
+  fallbackIndex = 0,
+  preserveSpacing = false
+): { code: string; note: string } {
+  const trimmed = (entry || '').trim();
+  const match = trimmed.match(/^(VT\s*\d+)(?:\s*[:—-]\s*(.*)|\s*\((.*)\))?$/i);
+  if (match) {
+    const normalizedCode = match[1].replace(/\s+/g, ' ').toUpperCase().replace(/^VT(\d+)$/, 'VT $1');
+    const rawNote = match[2] ?? match[3] ?? '';
+    const note = preserveSpacing ? rawNote : rawNote.trim();
+    return { code: normalizedCode, note };
+  }
+  return {
+    code: `VT ${fallbackIndex + 1}`,
+    note: preserveSpacing ? entry || '' : trimmed,
+  };
+}
+
+export function formatSurfaceLocationEntry(
+  code: string,
+  note = '',
+  preserveSpacing = false
+): string {
+  const cleanCode = code.trim().replace(/\s+/g, ' ').toUpperCase().replace(/^VT(\d+)$/, 'VT $1');
+  if (preserveSpacing) {
+    return note.length > 0 ? `${cleanCode} (${note})` : cleanCode;
+  }
+  const cleanNote = note.trim();
+  return cleanNote ? `${cleanCode} (${cleanNote})` : cleanCode;
+}
+
+export function getNextSurfaceLocationCode(existing: string[]): string {
+  let maxNum = 0;
+  for (let i = 0; i < existing.length; i++) {
+    const { code } = parseSurfaceLocationEntry(existing[i], i);
+    const m = code.match(/^VT\s*(\d+)$/i);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `VT ${maxNum + 1}`;
+}
+
+export function formatSurfaceCultureMediaSummary(
+  params?: string[],
+  mediaMap?: Record<string, string>,
+  customParam?: string
+): string {
+  const list = Array.isArray(params) ? params : [];
+  const parts = list.map((p) => {
+    const medium = mediaMap?.[p]?.trim() || getDefaultCultureMediumForParam(p);
+    return medium && isMicrobiologicalParameter(p) ? `${p} [${medium}]` : p;
+  });
+  if (customParam && customParam.trim()) {
+    parts.push(customParam.trim());
+  }
+  return parts.join(' · ');
+}
 
 export type AcceptanceCriteriaGroupId =
   | 'temp_rh'
@@ -1741,13 +2836,105 @@ function escapeCsvCell(val: string | number | boolean): string {
 }
 
 export function generateAreasCsv(areas: LabAreaConfig[]): string {
-  const headers = ['Mã khu vực', 'Tên khu vực / Thiết bị', 'Labo', 'Lĩnh vực', 'Hạng mục kiểm soát'];
+  const headers = [
+    'Mã khu vực',
+    'Tên khu vực / Thiết bị',
+    'Labo',
+    'Lĩnh vực',
+    'Hạng mục kiểm soát',
+    'Tần suất thực hiện (Nhiệt độ & Độ ẩm)',
+    'Thiết bị đo (Nhiệt độ & Độ ẩm)',
+    'Biện pháp xử lý khi vượt ngưỡng (Nhiệt độ & Độ ẩm)',
+    'Chỉ tiêu & Môi trường nuôi cấy (Vi sinh bề mặt)',
+    'Vị trí thực hiện (Vi sinh bề mặt)',
+    'Mã số Tủ an toàn sinh học (Vi sinh bề mặt)',
+    'Tần suất thực hiện (Vi sinh bề mặt)',
+    'Thiết bị đo (Vi sinh bề mặt)',
+    'Biện pháp xử lý khi vượt ngưỡng (Vi sinh bề mặt)',
+    'Chỉ tiêu & Môi trường nuôi cấy (Vi sinh không khí)',
+    'Vị trí thực hiện (Vi sinh không khí)',
+    'Mã số Tủ an toàn sinh học (Vi sinh không khí)',
+    'Tần suất thực hiện (Vi sinh không khí)',
+    'Thiết bị đo (Vi sinh không khí)',
+    'Biện pháp xử lý khi vượt ngưỡng (Vi sinh không khí)',
+    'Vị trí thực hiện (Hiệu năng đèn UV)',
+    'Mã số Tủ an toàn sinh học (Hiệu năng đèn UV)',
+    'Chủng chuẩn — Mã ATCC (Hiệu năng đèn UV)',
+    'Chủng chuẩn — Mã PTN (Hiệu năng đèn UV)',
+    'Môi trường PCA — Số lô (Hiệu năng đèn UV)',
+    'Tần suất thực hiện (Hiệu năng đèn UV)',
+    'Thiết bị đo (Hiệu năng đèn UV)',
+    'Người thực hiện (Nhân viên)',
+    'Người kiểm soát (Trưởng Labo)',
+    'Người phê duyệt (Trưởng phòng)',
+  ];
   const rows = sortAreasByCodeAsc(areas).map((a) => [
     a.code,
     a.name,
     a.laboCode || (a.labType === 'micro' ? 'VSCĐ' : 'HCCĐ'),
     LAB_TYPE_LABELS[a.labType],
     formatAreaCategoryLabels(a).join(' | '),
+    a.assignments?.tempRhFrequency || '',
+    formatEquipmentDisplayLabel(
+      a.assignments?.tempRhEquipmentCode,
+      a.assignments?.tempRhEquipmentName,
+      ' — '
+    ),
+    a.assignments?.tempRhExceedanceAction || '',
+    formatSurfaceCultureMediaSummary(
+      a.assignments?.surfaceParameters,
+      a.assignments?.surfaceCultureMedia,
+      a.assignments?.surfaceCustomParameter
+    ),
+    (a.assignments?.surfaceLocations || []).join(', '),
+    (a.assignments?.surfaceBscCodes || []).join(', '),
+    a.assignments?.surfaceFrequency || '',
+    formatEquipmentDisplayLabel(
+      a.assignments?.surfaceEquipmentCode,
+      a.assignments?.surfaceEquipmentName,
+      ' — '
+    ),
+    a.assignments?.surfaceExceedanceAction || '',
+    formatSurfaceCultureMediaSummary(
+      a.assignments?.airParameters,
+      a.assignments?.airCultureMedia,
+      a.assignments?.airCustomParameter
+    ),
+    (a.assignments?.airLocations || []).join(', '),
+    (a.assignments?.airBscCodes || []).join(', '),
+    a.assignments?.airFrequency || '',
+    formatEquipmentDisplayLabel(
+      a.assignments?.airEquipmentCode,
+      a.assignments?.airEquipmentName,
+      ' — '
+    ),
+    a.assignments?.airExceedanceAction || '',
+    (a.assignments?.uvLocations || []).join(', '),
+    (a.assignments?.uvBscCodes || []).join(', '),
+    a.assignments?.uvStrainAtccCode || '',
+    a.assignments?.uvStrainLabCode || '',
+    a.assignments?.uvPcaLotNumber || '',
+    a.assignments?.uvFrequency || '',
+    formatEquipmentDisplayLabel(
+      a.assignments?.uvEquipmentCode,
+      a.assignments?.uvEquipmentName,
+      ' — '
+    ),
+    collectUniqueAssignmentNames([
+      a.assignments?.performerName,
+      a.assignments?.tempRhPerformerName,
+      a.assignments?.surfacePerformerName,
+      a.assignments?.airPerformerName,
+      a.assignments?.uvPerformerName,
+    ]).join(', '),
+    a.assignments?.supervisorName || '',
+    collectUniqueAssignmentNames([
+      a.assignments?.approverName,
+      a.assignments?.tempRhApproverName,
+      a.assignments?.surfaceApproverName,
+      a.assignments?.airApproverName,
+      a.assignments?.uvApproverName,
+    ]).join(', '),
   ]);
   return '\uFEFF' + [headers, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\r\n');
 }

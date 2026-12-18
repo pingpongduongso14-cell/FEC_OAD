@@ -437,6 +437,9 @@ function parseAreasTab(
         area.customSurface = existing.customSurface;
       }
     }
+    if (existing?.assignments) {
+      area.assignments = existing.assignments;
+    }
     if (categories.includes('air_micro')) {
       area.airZone =
         existing?.airZone ||

@@ -224,3 +224,73 @@ export function applyAllExceedanceSuggestions(
   }
   return next.slice(0, maxLength);
 }
+
+export interface AcceptanceCriteriaSuggestion {
+  id: string;
+  label: string;
+  value: string;
+}
+
+export function buildAcceptanceCriteriaSuggestions(
+  category: 'surface_micro' | 'air_micro' | 'uv_efficacy',
+  presetLabels: Array<{ id: string; label: string }>
+): AcceptanceCriteriaSuggestion[] {
+  const seen = new Set<string>();
+  const out: AcceptanceCriteriaSuggestion[] = [];
+  const pushUnique = (id: string, raw: string) => {
+    const clean = raw.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ id, label: clean, value: clean });
+  };
+
+  if (category === 'air_micro') {
+    pushUnique('acc-air-blank', 'Mẫu trắng (Blank): 0 CFU');
+  }
+
+  for (const item of presetLabels) {
+    pushUnique(`acc-${category}-${item.id}`, item.label);
+  }
+
+  if (category === 'surface_micro') {
+    pushUnique('acc-surface-pathogen', 'VSV gây bệnh / DNA: Không phát hiện (KPH)');
+  } else if (category === 'air_micro') {
+    pushUnique('acc-air-pathogen', 'VSV gây bệnh / DNA: Không phát hiện (KPH)');
+  } else if (category === 'uv_efficacy') {
+    pushUnique('acc-uv-sop', 'Tỷ lệ diệt khuẩn = [(A) - (B)] / A × 100% ≥ 80% (HDVS 001 §5)');
+  }
+
+  return out;
+}
+
+export function hasAcceptanceSuggestion(
+  currentValue: string,
+  suggestionValue: string
+): boolean {
+  return hasExceedanceSuggestion(currentValue, suggestionValue);
+}
+
+export function toggleAcceptanceSuggestion(
+  currentValue: string,
+  suggestionValue: string,
+  maxLength = 600
+): string {
+  return toggleExceedanceSuggestion(currentValue, suggestionValue, maxLength);
+}
+
+export function applyAllAcceptanceSuggestions(
+  currentValue: string,
+  suggestions: AcceptanceCriteriaSuggestion[],
+  maxLength = 600
+): string {
+  let next = currentValue.trim();
+  for (const s of suggestions) {
+    if (!hasAcceptanceSuggestion(next, s.value)) {
+      next = next ? `${next} · ${s.value}` : s.value;
+    }
+  }
+  return next.slice(0, maxLength);
+}
+

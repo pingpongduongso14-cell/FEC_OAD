@@ -85,6 +85,79 @@ export interface CustomOvenTempLimits {
   maxTempC: number;
 }
 
+export interface AreaPersonnelAssignments {
+  performerId?: string;
+  performerName?: string;
+  supervisorId?: string;
+  supervisorName?: string;
+  approverId?: string;
+  approverName?: string;
+  tempRhFrequency?: string;
+  tempRhEquipmentId?: string;
+  tempRhEquipmentCode?: string;
+  tempRhEquipmentName?: string;
+  tempRhPerformerId?: string;
+  tempRhPerformerName?: string;
+  tempRhApproverId?: string;
+  tempRhApproverName?: string;
+  tempRhExceedanceAction?: string;
+  surfaceSamplingMethod?: string;
+  surfaceLocationSamplingMethod?: string;
+  surfaceLocationSamplingMethods?: Record<string, string>;
+  surfaceBscSamplingMethods?: Record<string, string>;
+  surfaceParameters?: string[];
+  surfaceCustomParameter?: string;
+  surfaceCultureMedia?: Record<string, string>;
+  surfaceParameterThresholds?: Record<string, string>;
+  surfaceLocations?: string[];
+  surfaceBscCodes?: string[];
+  surfaceFrequency?: string;
+  surfaceEquipmentId?: string;
+  surfaceEquipmentCode?: string;
+  surfaceEquipmentName?: string;
+  surfacePerformerId?: string;
+  surfacePerformerName?: string;
+  surfaceApproverId?: string;
+  surfaceApproverName?: string;
+  surfacePresetId?: string;
+  surfaceAcceptanceCriteria?: string;
+  surfaceExceedanceAction?: string;
+  airSamplingMethod?: string;
+  airLocationSamplingMethod?: string;
+  airLocationSamplingMethods?: Record<string, string>;
+  airBscSamplingMethods?: Record<string, string>;
+  airParameters?: string[];
+  airCustomParameter?: string;
+  airCultureMedia?: Record<string, string>;
+  airParameterThresholds?: Record<string, string>;
+  airLocations?: string[];
+  airBscCodes?: string[];
+  airFrequency?: string;
+  airEquipmentId?: string;
+  airEquipmentCode?: string;
+  airEquipmentName?: string;
+  airPerformerId?: string;
+  airPerformerName?: string;
+  airApproverId?: string;
+  airApproverName?: string;
+  airAcceptanceCriteria?: string;
+  airExceedanceAction?: string;
+  uvLocations?: string[];
+  uvBscCodes?: string[];
+  uvStrainAtccCode?: string;
+  uvStrainLabCode?: string;
+  uvPcaLotNumber?: string;
+  uvFrequency?: string;
+  uvEquipmentId?: string;
+  uvEquipmentCode?: string;
+  uvEquipmentName?: string;
+  uvPerformerId?: string;
+  uvPerformerName?: string;
+  uvApproverId?: string;
+  uvApproverName?: string;
+  uvAcceptanceCriteria?: string;
+}
+
 export interface LabAreaConfig {
   id: string;
   name: string;
@@ -108,6 +181,7 @@ export interface LabAreaConfig {
   customUv?: CustomUvLimits;
   customMass?: CustomMassLimits;
   customOvenTemp?: CustomOvenTempLimits;
+  assignments?: AreaPersonnelAssignments;
   code: string;
 }
 
@@ -166,12 +240,17 @@ export interface UvEfficacyInput {
   areaName: string;
   lampCode: string;
   strainLot: string;
+  strainAtccCode?: string;
+  strainLabCode?: string;
+  pcaLotNumber?: string;
   controlPlate1: number;
   controlPlate2: number;
   uvPlate1: number;
   uvPlate2: number;
   exposureMinutes: number;
   lampHoursUsed: number;
+  uvZone?: UvZoneType;
+  customLimits?: CustomUvLimits;
 }
 
 export interface ChemComfortInput {

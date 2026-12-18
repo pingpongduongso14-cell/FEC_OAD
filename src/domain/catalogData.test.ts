@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   buildMonitoringCatalogOptions,
   buildTempRhStandardOptions,
+  collectUniqueAssignmentNames,
   DEFAULT_EQUIPMENT_CATALOG,
   DEFAULT_PERSONNEL_CATALOG,
+  DEFAULT_SURFACE_LOCATIONS,
   evaluateCalibrationStatus,
   extractStandardLabScope,
   filterAreasByLabo,
@@ -15,40 +17,66 @@ import {
   findEquipmentCodeConflict,
   findPersonnelCodeConflict,
   formatAreaCategoryLabels,
+  formatEquipmentDisplayLabel,
+  formatEquipmentInputValue,
+  formatHumidityLimitShort,
   formatPersonnelResponsibilities,
   formatStandardAreaSummary,
   formatStandardCategories,
   formatStandardParameters,
   formatStandardZoneScope,
+  formatSurfaceCultureMediaSummary,
+  formatSurfaceLocationEntry,
+  formatTemperatureLimitShort,
+  formatUvStrainSummary,
   generateAreasCsv,
   generateStandardsCsv,
+  getCultureMediaOptionsForParam,
   getDefaultAcceptanceGroupForCategory,
+  getDefaultCultureMediumForParam,
   getDefaultLaboForLabScope,
   getLabScopeForLabo,
+  getNextSurfaceLocationCode,
+  groupEquipmentForTempRhSelect,
+  groupPersonnelForRoleSelect,
   hasAcceptanceCriterion,
+  HUMIDITY_ALLOWABLE_PRESETS,
   inferLaboFromAreaCode,
+  isMicrobiologicalParameter,
   ISO_STANDARDS_CATALOG,
+  matchHumidityPresetId,
+  matchTemperaturePresetId,
+  MICRO_CULTURE_MEDIA_PRESETS,
   parsePersonnelResponsibilities,
   parseStandardParameters,
+  parseSurfaceLocationEntry,
   parseTempRhLimitsFromText,
   resolveAreaLaboCode,
+  resolveEquipmentInput,
+  resolvePersonnelInput,
   PRESET_ACCEPTANCE_CRITERIA_GROUPS,
   PRESET_AREA_CODES,
   PRESET_AREA_NAMES,
+  PRESET_CONTROL_ITEM_FREQUENCIES,
   PRESET_PERSONNEL_CODES,
   PRESET_STANDARD_LAB_SCOPES,
   PRESET_STANDARD_LABOS,
+  PRESET_MICRO_PARAMETERS,
   PRESET_STANDARD_PARAMETERS,
+  PRESET_UV_STRAIN_ATCC_CODES,
   resolveMonitoringTarget,
+  sanitizeAreaAssignments,
   slugifyAreaCodeToAsciiId,
   sortAreasByCodeAsc,
   sortPersonnelByCodeAsc,
+  TEMPERATURE_ALLOWABLE_PRESETS,
   toggleAcceptanceCriterion,
   validateAreaDraft,
   validateEquipmentDraft,
   validatePersonnelDraft,
   validateStandardDraft,
 } from './catalogData';
+import { buildAreaCatalogPayload } from './firestoreSyncPayloads';
 import {
   applyVietnameseTelexStep,
   stripVietnameseDiacritics,
@@ -742,6 +770,9 @@ test('validateStandardDraft validates required fields, preserves ID on edit, gen
   assert.equal(PRESET_STANDARD_PARAMETERS.length, 11);
   assert.equal(PRESET_STANDARD_PARAMETERS[0], 'Nhiệt độ & Độ ẩm');
   assert.equal(PRESET_STANDARD_PARAMETERS.includes('DNA ngoại nhiễm'), true);
+  assert.equal(PRESET_MICRO_PARAMETERS.length, 10);
+  assert.equal(PRESET_MICRO_PARAMETERS[0], 'TPC');
+  assert.equal(PRESET_MICRO_PARAMETERS.includes('Nhiệt độ & Độ ẩm'), false);
 
   const pttpStandard = validateStandardDraft(
     {
@@ -1288,6 +1319,375 @@ test('buildTempRhStandardOptions and parseTempRhLimitsFromText link Ngưỡng th
     maxRhStrict: true,
   });
 });
+
+test('per-category allowable threshold presets match & format temperature and humidity bounds accurately', () => {
+  assert.equal(TEMPERATURE_ALLOWABLE_PRESETS.length, 5);
+  assert.equal(HUMIDITY_ALLOWABLE_PRESETS.length, 4);
+
+  assert.equal(matchTemperaturePresetId(18, 27), 'temp_lab_18_27');
+  assert.equal(matchTemperaturePresetId(10, 30), 'temp_media_10_30');
+  assert.equal(matchTemperaturePresetId(null, 25), 'temp_store_25');
+  assert.equal(matchTemperaturePresetId(19, 26), 'custom');
+
+  assert.equal(matchHumidityPresetId(null, 70, false), 'rh_lab_70');
+  assert.equal(matchHumidityPresetId(null, 60, true), 'rh_store_60');
+  assert.equal(matchHumidityPresetId(35, 60, false), 'rh_balance_35_60');
+  assert.equal(matchHumidityPresetId(40, 65, false), 'rh_pcr_40_65');
+  assert.equal(matchHumidityPresetId(null, 60, false), 'custom');
+
+  assert.equal(formatTemperatureLimitShort(18, 27), '18–27 °C');
+  assert.equal(formatTemperatureLimitShort(null, 25), '≤ 25 °C');
+  assert.equal(formatHumidityLimitShort(null, 70, false), '≤ 70% RH');
+  assert.equal(formatHumidityLimitShort(null, 60, true), '< 60% RH');
+  assert.equal(formatHumidityLimitShort(35, 60, false), '35–60% RH');
+});
+
+test('groupPersonnelForRoleSelect, area assignments validation, CSV export, and Firestore payload size cap work end-to-end', () => {
+  const staffGroup = groupPersonnelForRoleSelect(DEFAULT_PERSONNEL_CATALOG, 'staff', 'VSCĐ');
+  assert.ok(staffGroup.preferred.length >= 2);
+  assert.ok(staffGroup.preferred.every((p) => p.role === 'staff' || p.role === 'analyst'));
+
+  const laboHeadGroup = groupPersonnelForRoleSelect(DEFAULT_PERSONNEL_CATALOG, 'labo_head', 'SHPT');
+  assert.ok(laboHeadGroup.preferred.length >= 2);
+  assert.equal(laboHeadGroup.preferred[0].id, 'per-02'); // ThS. Lê Thu Hà (SHPT) sorted first
+
+  const headGroup = groupPersonnelForRoleSelect(DEFAULT_PERSONNEL_CATALOG, 'head_of_dept', 'VSCĐ');
+  assert.ok(headGroup.preferred.some((p) => p.id === 'per-05')); // TS. Vũ Đình Long
+
+  // Sanitization strips empty objects cleanly
+  assert.equal(sanitizeAreaAssignments({}), undefined);
+  assert.deepEqual(
+    sanitizeAreaAssignments({
+      performerId: ' per-01 ',
+      performerName: ' KTV. Nguyễn Minh Anh ',
+      supervisorId: 'per-02',
+      supervisorName: 'ThS. Lê Thu Hà',
+      approverId: 'per-05',
+      approverName: 'TS. Vũ Đình Long',
+    }),
+    {
+      performerId: 'per-01',
+      performerName: 'KTV. Nguyễn Minh Anh',
+      supervisorId: 'per-02',
+      supervisorName: 'ThS. Lê Thu Hà',
+      approverId: 'per-05',
+      approverName: 'TS. Vũ Đình Long',
+    }
+  );
+
+  // Area draft persists all 3 role assignments and stays within Firestore catalog_items payload.size() <= 20
+  const saved = validateAreaDraft(
+    {
+      code: 'VSCĐ-05',
+      name: 'Cấy mẫu',
+      labType: 'micro',
+      laboCode: 'VSCĐ',
+      categories: ['temp_rh', 'surface_micro', 'air_micro', 'uv_efficacy'],
+      monitorTemperature: true,
+      monitorHumidity: true,
+      tempRhZone: 'micro_testing',
+      surfaceZone: 'bsc',
+      airZone: 'bsc',
+      uvZone: 'uv_strict',
+      customTempRh: { minTempC: 10, maxTempC: 30, minRhPct: null, maxRhPct: 60, maxRhStrict: true },
+      customSurface: { maxTpcCfu: 1, maxMoldCfu: 1, strictLess: true },
+      customAir: { settleMaxTpc: 1, samplerMaxTpc: 1, maxMold: 1, strictLess: true },
+      customUv: { minReductionPct: 90, maxLampHours: 1500 },
+      assignments: {
+        performerId: 'per-01',
+        performerName: 'KTV. Nguyễn Minh Anh',
+        supervisorId: 'per-02',
+        supervisorName: 'ThS. Lê Thu Hà',
+        approverId: 'per-05',
+        approverName: 'TS. Vũ Đình Long',
+        tempRhFrequency: 'Hàng ngày (2 lần/ngày: 08:00 & 14:00)',
+        tempRhEquipmentId: 'eq-th-01',
+        tempRhEquipmentCode: 'TH-LAB-01',
+        tempRhEquipmentName: 'Nhiệt ẩm kế điện tử Testo 608-H1 (Vi sinh)',
+        tempRhPerformerId: 'per-01',
+        tempRhPerformerName: 'KTV. Nguyễn Minh Anh',
+        tempRhApproverId: 'per-05',
+        tempRhApproverName: 'TS. Vũ Đình Long',
+        tempRhExceedanceAction: 'RH > 70%: Tăng cường kiểm tra TPC và Nấm mốc/men.',
+        surfaceParameters: ['TPC', 'Men-Mốc', 'E. coli', 'Salmonella spp.'],
+        surfaceCultureMedia: {
+          TPC: 'PCA (Plate Count Agar)',
+          'Men-Mốc': 'DG18 Agar (Dichloran 18% Glycerol)',
+          'E. coli': 'TBX Agar (Tryptone Bile X-Glucuronide)',
+          'Salmonella spp.': 'XLD / HE Agar (BPW · RVS/MKTTn)',
+        },
+        surfaceLocations: ['VT 1 (Mặt bàn cấy)', 'VT 2', 'VT 3', 'VT 4'],
+        surfaceBscCodes: ['BSC-II-01', 'BSC-II-02'],
+        surfaceFrequency: 'Định kỳ hàng tháng & sau sự cố nhiễm chéo',
+        surfaceEquipmentName: 'Máy đếm khuẩn lạc Scan 500',
+        surfacePerformerId: 'per-01',
+        surfacePerformerName: 'KTV. Nguyễn Minh Anh',
+        surfaceApproverId: 'per-05',
+        surfaceApproverName: 'TS. Vũ Đình Long',
+        surfaceExceedanceAction:
+          'Thực hiện lại quá trình lau chùi, khử trùng (HDVS 002) để tìm nguyên nhân và kiểm tra lại.',
+        airParameters: ['TPC', 'Men-Mốc', 'DNA ngoại nhiễm'],
+        airCultureMedia: {
+          TPC: 'PCA (Plate Count Agar)',
+          'Men-Mốc': 'DRBC Agar (Dichloran Rose Bengal Chloramphenicol)',
+          'DNA ngoại nhiễm': 'BPW 0,5 mL (Buffered Peptone Water — mở nắp 30 phút)',
+        },
+        airLocations: ['VT 1 (Trung tâm phòng)', 'VT 2', 'VT 3'],
+        airBscCodes: ['BSC-II-03'],
+        airFrequency: 'Định kỳ 2 tuần / lần',
+        airEquipmentId: 'eq-air-01',
+        airEquipmentCode: 'AS-VS-01',
+        airEquipmentName: 'Máy lấy mẫu không khí vi sinh Merck MAS-100 NT',
+        airPerformerId: 'per-01',
+        airPerformerName: 'KTV. Nguyễn Minh Anh',
+        airApproverId: 'per-05',
+        airApproverName: 'TS. Vũ Đình Long',
+        airExceedanceAction: 'Khử trùng lại: Chiếu UV 30 phút – 1 giờ.',
+        uvLocations: ['VT 1 (Đèn UV tủ ATSH)', 'VT 2', 'VT 3'],
+        uvBscCodes: ['BSC-II-04'],
+        uvStrainAtccCode: 'K. aerogenes ATCC 13048',
+        uvStrainLabCode: 'PTN-VSCĐ-01',
+        uvPcaLotNumber: 'LOT-PCA-2603',
+        uvFrequency: '6 tháng / lần hoặc khi thay bóng / nghi suy giảm',
+        uvEquipmentId: 'eq-uv-01',
+        uvEquipmentCode: 'UV-CAY-01',
+        uvEquipmentName: 'Đèn UV diệt khuẩn 254 nm Philips TUV 30W',
+        uvPerformerName: 'KTV. Đỗ Minh Quân',
+        uvApproverName: 'ThS. Trần Quốc Việt',
+      },
+    },
+    LAB_AREAS
+  );
+  assert.equal(saved.ok, true);
+  if (saved.ok) {
+    assert.equal(
+      saved.area.assignments?.tempRhFrequency,
+      'Hàng ngày (2 lần/ngày: 08:00 & 14:00)'
+    );
+    assert.equal(saved.area.assignments?.tempRhEquipmentCode, 'TH-LAB-01');
+    assert.equal(saved.area.assignments?.tempRhPerformerName, 'KTV. Nguyễn Minh Anh');
+    assert.equal(saved.area.assignments?.tempRhApproverName, 'TS. Vũ Đình Long');
+    assert.equal(
+      saved.area.assignments?.tempRhExceedanceAction,
+      'RH > 70%: Tăng cường kiểm tra TPC và Nấm mốc/men.'
+    );
+    assert.deepEqual(saved.area.assignments?.surfaceParameters, [
+      'TPC',
+      'Men-Mốc',
+      'E. coli',
+      'Salmonella spp.',
+    ]);
+    assert.equal(
+      saved.area.assignments?.surfaceCultureMedia?.['Men-Mốc'],
+      'DG18 Agar (Dichloran 18% Glycerol)'
+    );
+    assert.deepEqual(saved.area.assignments?.surfaceLocations, [
+      'VT 1 (Mặt bàn cấy)',
+      'VT 2',
+      'VT 3',
+      'VT 4',
+    ]);
+    assert.deepEqual(saved.area.assignments?.surfaceBscCodes, ['BSC-II-01', 'BSC-II-02']);
+    assert.equal(
+      saved.area.assignments?.surfaceFrequency,
+      'Định kỳ hàng tháng & sau sự cố nhiễm chéo'
+    );
+    assert.equal(saved.area.assignments?.surfaceEquipmentName, 'Máy đếm khuẩn lạc Scan 500');
+    assert.equal(saved.area.assignments?.surfacePerformerName, 'KTV. Nguyễn Minh Anh');
+    assert.equal(saved.area.assignments?.surfaceApproverName, 'TS. Vũ Đình Long');
+    assert.equal(
+      saved.area.assignments?.surfaceExceedanceAction,
+      'Thực hiện lại quá trình lau chùi, khử trùng (HDVS 002) để tìm nguyên nhân và kiểm tra lại.'
+    );
+    assert.deepEqual(saved.area.assignments?.airParameters, ['TPC', 'Men-Mốc', 'DNA ngoại nhiễm']);
+    assert.equal(
+      saved.area.assignments?.airCultureMedia?.['DNA ngoại nhiễm'],
+      'BPW 0,5 mL (Buffered Peptone Water — mở nắp 30 phút)'
+    );
+    assert.deepEqual(saved.area.assignments?.airLocations, [
+      'VT 1 (Trung tâm phòng)',
+      'VT 2',
+      'VT 3',
+    ]);
+    assert.deepEqual(saved.area.assignments?.airBscCodes, ['BSC-II-03']);
+    assert.equal(saved.area.assignments?.airFrequency, 'Định kỳ 2 tuần / lần');
+    assert.equal(saved.area.assignments?.airEquipmentCode, 'AS-VS-01');
+    assert.equal(saved.area.assignments?.airPerformerName, 'KTV. Nguyễn Minh Anh');
+    assert.equal(saved.area.assignments?.airApproverName, 'TS. Vũ Đình Long');
+    assert.equal(
+      saved.area.assignments?.airExceedanceAction,
+      'Khử trùng lại: Chiếu UV 30 phút – 1 giờ.'
+    );
+    assert.deepEqual(saved.area.assignments?.uvLocations, [
+      'VT 1 (Đèn UV tủ ATSH)',
+      'VT 2',
+      'VT 3',
+    ]);
+    assert.deepEqual(saved.area.assignments?.uvBscCodes, ['BSC-II-04']);
+    assert.equal(saved.area.assignments?.uvStrainAtccCode, 'K. aerogenes ATCC 13048');
+    assert.equal(saved.area.assignments?.uvStrainLabCode, 'PTN-VSCĐ-01');
+    assert.equal(saved.area.assignments?.uvPcaLotNumber, 'LOT-PCA-2603');
+    assert.equal(
+      saved.area.assignments?.uvFrequency,
+      '6 tháng / lần hoặc khi thay bóng / nghi suy giảm'
+    );
+    assert.equal(saved.area.assignments?.uvEquipmentCode, 'UV-CAY-01');
+    assert.equal(saved.area.assignments?.uvPerformerName, 'KTV. Đỗ Minh Quân');
+    assert.equal(saved.area.assignments?.uvApproverName, 'ThS. Trần Quốc Việt');
+
+    assert.ok(PRESET_CONTROL_ITEM_FREQUENCIES.temp_rh.length >= 5);
+    assert.ok(PRESET_CONTROL_ITEM_FREQUENCIES.surface_micro.length >= 5);
+    assert.ok(PRESET_CONTROL_ITEM_FREQUENCIES.air_micro.length >= 5);
+    assert.ok(PRESET_CONTROL_ITEM_FREQUENCIES.uv_efficacy.length >= 5);
+    assert.ok(PRESET_UV_STRAIN_ATCC_CODES.includes('K. aerogenes ATCC 13048'));
+    assert.equal(
+      formatUvStrainSummary('K. aerogenes ATCC 13048', 'PTN-VSCĐ-01'),
+      'Mã ATCC: K. aerogenes ATCC 13048 · Mã PTN: PTN-VSCĐ-01'
+    );
+    assert.equal(formatUvStrainSummary('ATCC 25922', ''), 'Mã ATCC: ATCC 25922');
+    assert.equal(formatUvStrainSummary('', 'PTN-02'), 'Mã PTN: PTN-02');
+
+    const eqGroups = groupEquipmentForTempRhSelect(DEFAULT_EQUIPMENT_CATALOG, 'micro');
+    assert.equal(eqGroups.preferred.length, 4);
+    assert.ok(eqGroups.preferred.every((eq) => eq.equipmentKind === 'thermo_hygrometer'));
+    assert.equal(eqGroups.preferred[0].labType, 'micro');
+
+    const csv = generateAreasCsv([saved.area]);
+    assert.match(csv, /Tần suất thực hiện \(Nhiệt độ & Độ ẩm\)/);
+    assert.match(csv, /Thiết bị đo \(Nhiệt độ & Độ ẩm\)/);
+    assert.match(csv, /Biện pháp xử lý khi vượt ngưỡng \(Nhiệt độ & Độ ẩm\)/);
+    assert.match(csv, /Chỉ tiêu & Môi trường nuôi cấy \(Vi sinh bề mặt\)/);
+    assert.match(csv, /Vị trí thực hiện \(Vi sinh bề mặt\)/);
+    assert.match(csv, /Mã số Tủ an toàn sinh học \(Vi sinh bề mặt\)/);
+    assert.match(csv, /Tần suất thực hiện \(Vi sinh bề mặt\)/);
+    assert.match(csv, /Thiết bị đo \(Vi sinh bề mặt\)/);
+    assert.match(csv, /Biện pháp xử lý khi vượt ngưỡng \(Vi sinh bề mặt\)/);
+    assert.match(csv, /Chỉ tiêu & Môi trường nuôi cấy \(Vi sinh không khí\)/);
+    assert.match(csv, /Vị trí thực hiện \(Vi sinh không khí\)/);
+    assert.match(csv, /Mã số Tủ an toàn sinh học \(Vi sinh không khí\)/);
+    assert.match(csv, /Tần suất thực hiện \(Vi sinh không khí\)/);
+    assert.match(csv, /Thiết bị đo \(Vi sinh không khí\)/);
+    assert.match(csv, /Biện pháp xử lý khi vượt ngưỡng \(Vi sinh không khí\)/);
+    assert.match(csv, /Vị trí thực hiện \(Hiệu năng đèn UV\)/);
+    assert.match(csv, /Mã số Tủ an toàn sinh học \(Hiệu năng đèn UV\)/);
+    assert.match(csv, /Chủng chuẩn — Mã ATCC \(Hiệu năng đèn UV\)/);
+    assert.match(csv, /Chủng chuẩn — Mã PTN \(Hiệu năng đèn UV\)/);
+    assert.match(csv, /Môi trường PCA — Số lô \(Hiệu năng đèn UV\)/);
+    assert.match(csv, /Tần suất thực hiện \(Hiệu năng đèn UV\)/);
+    assert.match(csv, /Thiết bị đo \(Hiệu năng đèn UV\)/);
+    assert.match(csv, /Hàng ngày \(2 lần\/ngày: 08:00 & 14:00\)/);
+    assert.match(csv, /Định kỳ hàng tháng & sau sự cố nhiễm chéo/);
+    assert.match(csv, /Định kỳ 2 tuần \/ lần/);
+    assert.match(csv, /6 tháng \/ lần hoặc khi thay bóng \/ nghi suy giảm/);
+    assert.match(csv, /K\. aerogenes ATCC 13048/);
+    assert.match(csv, /PTN-VSCĐ-01/);
+    assert.match(csv, /LOT-PCA-2603/);
+    assert.match(csv, /TH-LAB-01/);
+    assert.match(csv, /Máy đếm khuẩn lạc Scan 500/);
+    assert.match(csv, /AS-VS-01/);
+    assert.match(csv, /UV-CAY-01/);
+    assert.match(csv, /RH > 70%: Tăng cường kiểm tra TPC/);
+    assert.match(csv, /TPC \[PCA \(Plate Count Agar\)\]/);
+    assert.match(csv, /VT 1 \(Mặt bàn cấy\), VT 2, VT 3, VT 4/);
+    assert.match(csv, /BSC-II-01, BSC-II-02/);
+    assert.match(csv, /VT 1 \(Trung tâm phòng\), VT 2, VT 3/);
+    assert.match(csv, /BSC-II-03/);
+    assert.match(csv, /VT 1 \(Đèn UV tủ ATSH\), VT 2, VT 3/);
+    assert.match(csv, /BSC-II-04/);
+    assert.match(csv, /HDVS 002/);
+    assert.match(csv, /Chiếu UV 30 phút – 1 giờ/);
+    assert.match(csv, /Người thực hiện \(Nhân viên\)/);
+    assert.match(csv, /Người kiểm soát \(Trưởng Labo\)/);
+    assert.match(csv, /Người phê duyệt \(Trưởng phòng\)/);
+    assert.match(csv, /KTV\. Nguyễn Minh Anh, KTV\. Đỗ Minh Quân/);
+    assert.match(csv, /ThS\. Lê Thu Hà/);
+    assert.match(csv, /TS\. Vũ Đình Long, ThS\. Trần Quốc Việt/);
+
+    const firestorePayload = buildAreaCatalogPayload(saved.area);
+    assert.ok(
+      Object.keys(firestorePayload).length <= 20,
+      `Firestore catalog_items payload must stay <= 20 keys (got ${Object.keys(firestorePayload).length})`
+    );
+    assert.deepEqual(firestorePayload.assignments, saved.area.assignments);
+  }
+});
+
+test('Direct-input equipment and personnel resolvers support catalog matching and custom free-text entries', () => {
+  assert.equal(resolveEquipmentInput('   ', DEFAULT_EQUIPMENT_CATALOG), null);
+  const byCode = resolveEquipmentInput('TH-LAB-01', DEFAULT_EQUIPMENT_CATALOG);
+  assert.equal(byCode?.code, 'TH-LAB-01');
+  assert.ok(byCode?.id);
+
+  const byFormatted = resolveEquipmentInput(
+    'AS-VS-01 · Máy lấy mẫu không khí vi sinh Merck MAS-100 NT',
+    DEFAULT_EQUIPMENT_CATALOG
+  );
+  assert.equal(byFormatted?.code, 'AS-VS-01');
+  assert.ok(byFormatted?.id);
+
+  const customEq = resolveEquipmentInput('Nhiệt ẩm kế Elitech #09', DEFAULT_EQUIPMENT_CATALOG);
+  assert.deepEqual(customEq, { name: 'Nhiệt ẩm kế Elitech #09' });
+
+  assert.equal(
+    formatEquipmentDisplayLabel('TH-LAB-01', 'Nhiệt ẩm kế'),
+    'TH-LAB-01 · Nhiệt ẩm kế'
+  );
+  assert.equal(
+    formatEquipmentInputValue(DEFAULT_EQUIPMENT_CATALOG, undefined, undefined, 'Máy tự nhập'),
+    'Máy tự nhập'
+  );
+
+  assert.equal(resolvePersonnelInput('', DEFAULT_PERSONNEL_CATALOG), null);
+  const byName = resolvePersonnelInput('KTV. Nguyễn Minh Anh', DEFAULT_PERSONNEL_CATALOG);
+  assert.equal(byName?.name, 'KTV. Nguyễn Minh Anh');
+  assert.ok(byName?.id);
+
+  const customPer = resolvePersonnelInput('KTV. Lê Minh Khôi', DEFAULT_PERSONNEL_CATALOG);
+  assert.deepEqual(customPer, { name: 'KTV. Lê Minh Khôi' });
+
+  assert.deepEqual(
+    collectUniqueAssignmentNames(['KTV. A', 'ktv. a', undefined, '  ', 'KTV. B']),
+    ['KTV. A', 'KTV. B']
+  );
+});
+
+test('Surface microbiology culture media presets and VT 1/VT 2/VT 3 location helpers behave deterministically', () => {
+  assert.equal(isMicrobiologicalParameter('Nhiệt độ & Độ ẩm'), false);
+  const microParams = PRESET_STANDARD_PARAMETERS.filter((p) => p !== 'Nhiệt độ & Độ ẩm');
+  assert.equal(microParams.length, 10);
+  for (const param of microParams) {
+    assert.equal(isMicrobiologicalParameter(param), true, `Expected ${param} to be micro param`);
+    assert.ok(getDefaultCultureMediumForParam(param).length > 3, `Expected default medium for ${param}`);
+    assert.ok(getCultureMediaOptionsForParam(param).length >= 3, `Expected media presets for ${param}`);
+    assert.ok(MICRO_CULTURE_MEDIA_PRESETS[param].isoRef.length > 0);
+  }
+
+  assert.deepEqual(DEFAULT_SURFACE_LOCATIONS, ['VT 1', 'VT 2', 'VT 3']);
+  assert.equal(getNextSurfaceLocationCode([]), 'VT 1');
+  assert.equal(getNextSurfaceLocationCode(['VT 1', 'VT 2', 'VT 3']), 'VT 4');
+  assert.equal(getNextSurfaceLocationCode(['VT 1 (Mặt bàn cấy)', 'VT 3']), 'VT 4');
+  assert.deepEqual(parseSurfaceLocationEntry('VT 2 (Thành tủ ATSH)'), {
+    code: 'VT 2',
+    note: 'Thành tủ ATSH',
+  });
+  assert.equal(formatSurfaceLocationEntry('VT 2', 'Thành tủ ATSH'), 'VT 2 (Thành tủ ATSH)');
+  assert.equal(formatSurfaceLocationEntry('VT 2', ''), 'VT 2');
+  const liveTyping = formatSurfaceLocationEntry('VT 1', 'Mặt bàn cấy mẫu (trái) ', true);
+  assert.equal(liveTyping, 'VT 1 (Mặt bàn cấy mẫu (trái) )');
+  assert.deepEqual(parseSurfaceLocationEntry(liveTyping, 0, true), {
+    code: 'VT 1',
+    note: 'Mặt bàn cấy mẫu (trái) ',
+  });
+  assert.deepEqual(parseSurfaceLocationEntry(liveTyping, 0, false), {
+    code: 'VT 1',
+    note: 'Mặt bàn cấy mẫu (trái)',
+  });
+  assert.equal(
+    formatSurfaceCultureMediaSummary(['TPC', 'E. coli'], { TPC: 'PCA (Plate Count Agar)' }),
+    'TPC [PCA (Plate Count Agar)] · E. coli [TBX Agar (Tryptone Bile X-Glucuronide)]'
+  );
+});
+
 
 
 

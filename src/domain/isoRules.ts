@@ -775,6 +775,13 @@ export function evaluateUvEfficacy(input: UvEfficacyInput): EvaluationResult {
   const meanA = (input.controlPlate1 + input.controlPlate2) / 2;
   const meanB = (input.uvPlate1 + input.uvPlate2) / 2;
 
+  const effectiveLimits =
+    input.customLimits ||
+    (input.uvZone ? getDefaultUvLimits(input.uvZone) : { minReductionPct: 80, maxLampHours: null });
+  const minReductionPct = effectiveLimits.minReductionPct ?? 80;
+  const maxLampHours =
+    effectiveLimits.maxLampHours !== undefined ? effectiveLimits.maxLampHours : null;
+
   const violations: string[] = [];
   let reductionPct = 0;
 
@@ -783,13 +790,24 @@ export function evaluateUvEfficacy(input: UvEfficacyInput): EvaluationResult {
   } else {
     reductionPct = ((meanA - meanB) / meanA) * 100;
     if (reductionPct < 0) reductionPct = 0;
-    if (reductionPct < 80) {
+    if (reductionPct < minReductionPct) {
       violations.push(
-        `Tỷ lệ diệt khuẩn ${reductionPct.toFixed(1)}% thấp hơn tiêu chí đạt ≥ 80% (A=${meanA.toFixed(
+        `Tỷ lệ diệt khuẩn ${reductionPct.toFixed(1)}% thấp hơn tiêu chí đạt ≥ ${minReductionPct}% (A=${meanA.toFixed(
           1
         )}, B=${meanB.toFixed(1)} CFU)`
       );
     }
+  }
+
+  if (
+    maxLampHours !== null &&
+    Number.isFinite(maxLampHours) &&
+    maxLampHours > 0 &&
+    input.lampHoursUsed > maxLampHours
+  ) {
+    violations.push(
+      `Thời gian sử dụng bóng đèn (${input.lampHoursUsed} giờ) vượt ngưỡng thay bóng ≤ ${maxLampHours} giờ`
+    );
   }
 
   const inoculumWarning =
@@ -798,20 +816,46 @@ export function evaluateUvEfficacy(input: UvEfficacyInput): EvaluationResult {
       : '';
 
   const status = violations.length === 0 ? 'pass' : 'fail';
+  const cleanAtcc = sanitizeString(input.strainAtccCode || '', 80);
+  const cleanLabCode = sanitizeString(input.strainLabCode || '', 60);
+  const cleanPcaLot = sanitizeString(input.pcaLotNumber || '', 60);
+  const composedStrainLot =
+    sanitizeString(input.strainLot || '', 60) ||
+    [cleanAtcc, cleanLabCode ? `PTN: ${cleanLabCode}` : ''].filter(Boolean).join(' · ') ||
+    'ATCC 13048';
+
+  const thresholdStrainLabel = cleanAtcc || 'K. aerogenes ATCC 13048';
+  const hoursThresholdPart =
+    maxLampHours !== null && Number.isFinite(maxLampHours) && maxLampHours > 0
+      ? ` · Bóng ≤ ${maxLampHours} giờ`
+      : '';
+  const thresholdText = sanitizeString(
+    `Tỷ lệ giảm ≥ ${minReductionPct.toFixed(1).replace('.', ',')}%${hoursThresholdPart} (${thresholdStrainLabel})`,
+    200
+  );
 
   return {
     status,
     formCode: 'BHVS 001/3',
-    summaryText: `Diệt khuẩn: ${reductionPct.toFixed(1)}% (Đ/C A: ${meanA.toFixed(1)} · UV B: ${meanB.toFixed(
-      1
-    )} CFU)`,
-    thresholdText: 'Tỷ lệ giảm ≥ 80,0% (K. aerogenes ATCC 13048)',
-    violationDetails: [violations.join('; '), inoculumWarning].filter(Boolean).join(' · '),
+    summaryText: sanitizeString(
+      `Diệt khuẩn: ${reductionPct.toFixed(1)}% (Đ/C A: ${meanA.toFixed(1)} · UV B: ${meanB.toFixed(
+        1
+      )} CFU)`,
+      300
+    ),
+    thresholdText,
+    violationDetails: sanitizeString(
+      [violations.join('; '), inoculumWarning].filter(Boolean).join(' · '),
+      500
+    ),
     recommendedActions: status === 'fail' ? UV_CORRECTION_OPTIONS : [],
     severity: 'critical',
     computedMetrics: {
       lampCode: sanitizeString(input.lampCode || 'UV-01', 40),
-      strainLot: sanitizeString(input.strainLot || 'ATCC 13048', 60),
+      strainLot: composedStrainLot,
+      ...(cleanAtcc ? { strainAtccCode: cleanAtcc } : {}),
+      ...(cleanLabCode ? { strainLabCode: cleanLabCode } : {}),
+      ...(cleanPcaLot ? { pcaLotNumber: cleanPcaLot } : {}),
       controlPlate1: input.controlPlate1,
       controlPlate2: input.controlPlate2,
       uvPlate1: input.uvPlate1,

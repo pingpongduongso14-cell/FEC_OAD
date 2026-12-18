@@ -270,7 +270,7 @@ function LabComfortShell() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+    <div className="print-app-shell min-h-screen bg-slate-50 text-slate-900 flex">
       {/* Desktop Left Sidebar */}
       <aside className="no-print hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-20">
         <div className="h-14 px-5 flex items-center border-b border-slate-200 shrink-0">
@@ -450,7 +450,7 @@ function LabComfortShell() {
       )}
 
       {/* Main Content Stage */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+      <div className="print-stage flex-1 lg:pl-64 flex flex-col min-w-0">
         {/* Clean Single-Row Top Bar (<= 56px mobile sticky cap) */}
         <header className="no-print sticky top-0 z-10 h-14 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -639,9 +639,11 @@ function LabComfortShell() {
               {activeTab === 'monitoring' && (
                 <MonitoringEntryView
                   logs={logs}
+                  capas={capas}
                   areas={areas}
                   equipment={equipment}
                   personnel={personnel}
+                  standards={standards}
                   initialCategory={monCategory}
                   initialAreaId={monAreaId}
                   defaultAnalystName={defaultAnalyst}

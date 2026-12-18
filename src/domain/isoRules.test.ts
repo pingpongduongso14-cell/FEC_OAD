@@ -133,7 +133,10 @@ test('5. UV Lamp Efficacy (BHVS 001/3): Formula ((A-B)/A)*100 >= 80%', () => {
     areaId: 'vs-uv-room1',
     areaName: 'Đèn UV-01',
     lampCode: 'UV-01',
-    strainLot: 'ATCC 13048',
+    strainLot: '',
+    strainAtccCode: 'K. aerogenes ATCC 13048',
+    strainLabCode: 'PTN-VSCĐ-01',
+    pcaLotNumber: 'LOT-PCA-2603',
     controlPlate1: 200,
     controlPlate2: 200,
     uvPlate1: 40,
@@ -143,6 +146,11 @@ test('5. UV Lamp Efficacy (BHVS 001/3): Formula ((A-B)/A)*100 >= 80%', () => {
   });
   assert.equal(passExact.status, 'pass');
   assert.equal(passExact.computedMetrics.reductionPct, 80);
+  assert.equal(passExact.computedMetrics.strainAtccCode, 'K. aerogenes ATCC 13048');
+  assert.equal(passExact.computedMetrics.strainLabCode, 'PTN-VSCĐ-01');
+  assert.equal(passExact.computedMetrics.pcaLotNumber, 'LOT-PCA-2603');
+  assert.equal(passExact.computedMetrics.strainLot, 'K. aerogenes ATCC 13048 · PTN: PTN-VSCĐ-01');
+  assert.ok(Object.keys(passExact.computedMetrics).length <= 20);
 
   const failLow = evaluateUvEfficacy({
     areaId: 'vs-uv-room1',
