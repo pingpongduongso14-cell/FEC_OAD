@@ -599,9 +599,21 @@ export function evaluateSurfaceMicro(input: SurfaceMicroInput): EvaluationResult
     }
   }
 
+  if (typeof input.blankCfu === 'number' && input.blankCfu > 0) {
+    violations.push(
+      `Mẫu trắng (Blank) = ${input.blankCfu} CFU (yêu cầu = 0 — nghi nhiễm chéo môi trường/thao tác)`
+    );
+    severity = 'critical';
+  }
+
   if (input.pathogenOrDnaDetected) {
     violations.push('Phát hiện VSV gây bệnh / DNA ngoại nhiễm (yêu cầu: Không được có)');
     severity = 'critical';
+  }
+
+  const hasBlank = typeof input.blankCfu === 'number';
+  if (hasBlank) {
+    thresholdText = `Mẫu trắng: 0 · ${thresholdText}`;
   }
 
   const methodLabels: Record<SurfaceMicroInput['method'], string> = {
@@ -611,27 +623,31 @@ export function evaluateSurfaceMicro(input: SurfaceMicroInput): EvaluationResult
   };
 
   const status = violations.length === 0 ? 'pass' : 'fail';
+  const computedMetrics: Record<string, number | string | boolean> = {
+    zoneType: input.zoneType,
+    method: input.method,
+    methodLabel: methodLabels[input.method],
+    samplePoints: input.samplePoints,
+    tpcCfuPerCm2: input.tpcCfuPerCm2,
+    yeastMoldCfuPerCm2: input.yeastMoldCfuPerCm2,
+    maxCfuPerCm2: totalCfu,
+    pathogenOrDnaDetected: input.pathogenOrDnaDetected,
+  };
+  if (hasBlank) {
+    computedMetrics.blankCfu = input.blankCfu as number;
+  }
 
   return {
     status,
     formCode: 'BHVS 001/1',
-    summaryText: `TPC: ${input.tpcCfuPerCm2} · Nấm: ${input.yeastMoldCfuPerCm2} CFU/cm² · VSV/DNA: ${
-      input.pathogenOrDnaDetected ? 'Phát hiện' : 'Âm tính'
-    }`,
+    summaryText: `TPC: ${input.tpcCfuPerCm2} · Nấm: ${input.yeastMoldCfuPerCm2} CFU/cm²${
+      hasBlank ? ` · Trắng: ${input.blankCfu}` : ''
+    } · VSV/DNA: ${input.pathogenOrDnaDetected ? 'Phát hiện' : 'Âm tính'}`,
     thresholdText,
     violationDetails: violations.join('; '),
     recommendedActions: status === 'fail' ? SURFACE_CORRECTION_OPTIONS : [],
     severity,
-    computedMetrics: {
-      zoneType: input.zoneType,
-      method: input.method,
-      methodLabel: methodLabels[input.method],
-      samplePoints: input.samplePoints,
-      tpcCfuPerCm2: input.tpcCfuPerCm2,
-      yeastMoldCfuPerCm2: input.yeastMoldCfuPerCm2,
-      maxCfuPerCm2: totalCfu,
-      pathogenOrDnaDetected: input.pathogenOrDnaDetected,
-    },
+    computedMetrics,
   };
 }
 

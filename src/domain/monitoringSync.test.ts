@@ -2,20 +2,39 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   aggregateLocationNumericValues,
+  aggregateUvBatchEvaluation,
   applySyncedEvaluationOverrides,
   buildReadingDateSuggestions,
   buildReadingTimeSuggestions,
+  collectSyncedSurfaceSamplingOptions,
+  computeTotalSamplePoints,
+  evaluateUvPointEntry,
+  expandSamplingPointsByLocation,
   extractAreaControlItemSyncConfig,
   formatReadingDateDisplay,
   formatShortLocationLabel,
   getDefaultReadingTimePlaceholder,
+  groupLocationThresholds,
+  hydrateSamplingLocationConfigs,
+  resolveActiveSurfaceSamplingMethod,
+  resolveGroupSamplingMethod,
+  resolvePointCriteria,
+  splitSamplingPointsByKind,
+  stripExpandedPointSuffix,
 } from './monitoringSync';
+import { normalizePointsPerLocation, sanitizeAreaAssignments } from './catalogData';
+import { mergeSingleControlItemIntoArea } from './controlItemSave';
 import {
   evaluateAirMicro,
   evaluateSurfaceMicro,
   evaluateTempRh,
   evaluateUvEfficacy,
 } from './isoRules';
+import {
+  cloneDefaultThresholdCatalog,
+  formatAirPresetOptionLabel,
+  formatSurfacePresetOptionLabel,
+} from './thresholdPresets';
 import { LabAreaConfig } from './types';
 
 const FULL_CONFIGURED_AREA: LabAreaConfig = {
@@ -170,6 +189,7 @@ test('applySyncedEvaluationOverrides flags qualitative indicator failures, prior
     yeastMoldCfuPerCm2: 0,
     pathogenOrDnaDetected: false,
     disinfectionRef: 'HDVS 002',
+    blankCfu: 0,
     customLimits: FULL_CONFIGURED_AREA.customSurface,
   });
   assert.equal(baseSurf.status, 'pass');
@@ -193,6 +213,9 @@ test('applySyncedEvaluationOverrides flags qualitative indicator failures, prior
   assert.ok(Object.keys(syncedFail.computedMetrics).length <= 20);
   assert.equal(syncedFail.computedMetrics.approver, 'TS. Vũ Đình Long');
   assert.equal(syncedFail.computedMetrics.mediaLots, 'PCA: LOT-PCA-2601; TBX: LOT-TBX-2602');
+  assert.equal(syncedFail.computedMetrics.blankCfu, 0);
+  assert.match(syncedFail.summaryText, /Trắng: 0/);
+  assert.match(syncedFail.thresholdText, /Mẫu trắng: 0/);
 
   // Verify UV with many metrics also strictly stays <= 20 keys
   const uvSync = extractAreaControlItemSyncConfig(FULL_CONFIGURED_AREA, 'uv_efficacy');
@@ -581,3 +604,706 @@ test('buildReadingDateSuggestions, formatReadingDateDisplay, readingTimes, and e
   assert.ok(syncedFail.violationDetails.includes('Đánh giá không đạt: TPC'));
   assert.ok(Object.keys(syncedFail.computedMetrics).length <= 20);
 });
+
+test('collectSyncedSurfaceSamplingOptions and resolveActiveSurfaceSamplingMethod synchronize with Danh mục dữ liệu', () => {
+  const customArea: LabAreaConfig = {
+    id: 'area-surf-sync',
+    code: 'PTN-VS-99',
+    name: 'Phòng cấy kiểm thử',
+    labType: 'micro',
+    categories: ['surface_micro'],
+    surfaceZone: 'processing',
+    assignments: {
+      surfaceLocations: ['VT 1: Bàn cấy chính', 'VT 2: Bàn cân'],
+      surfaceBscCodes: ['BSC-II-09'],
+      surfaceLocationSamplingMethod: 'Màng lọc tiếp xúc 50 cm²',
+      surfaceBscSamplingMethods: {
+        'BSC-II-09': 'swab',
+      },
+    },
+  };
+
+  const sync = extractAreaControlItemSyncConfig(customArea, 'surface_micro');
+  const mergedOptions = collectSyncedSurfaceSamplingOptions(
+    ['Đĩa tiếp xúc (25 cm², ấn 10–15s)'],
+    [customArea],
+    sync
+  );
+  assert.deepEqual(mergedOptions, [
+    'Đĩa tiếp xúc (25 cm², ấn 10–15s)',
+    'Màng lọc tiếp xúc 50 cm²',
+    'Tăm bông (100 cm², 10 mL dịch)',
+  ]);
+
+  assert.equal(
+    resolveActiveSurfaceSamplingMethod(sync, ['VT 1: Bàn cấy chính'], ['BSC-II-09']),
+    'Màng lọc tiếp xúc 50 cm²'
+  );
+  assert.equal(
+    resolveActiveSurfaceSamplingMethod(sync, [], ['BSC-II-09']),
+    'Tăm bông (100 cm², 10 mL dịch)'
+  );
+  assert.equal(
+    resolveActiveSurfaceSamplingMethod(sync, [], []),
+    'Màng lọc tiếp xúc 50 cm²'
+  );
+});
+
+test('pointsPerLocation normalizes, persists across section merges, and computes total sample points', () => {
+  assert.equal(normalizePointsPerLocation(undefined), undefined);
+  assert.equal(normalizePointsPerLocation(null), undefined);
+  assert.equal(normalizePointsPerLocation(''), undefined);
+  assert.equal(normalizePointsPerLocation('   '), undefined);
+  assert.equal(normalizePointsPerLocation(0), undefined);
+  assert.equal(normalizePointsPerLocation(1), undefined);
+  assert.equal(normalizePointsPerLocation(-2), undefined);
+  assert.equal(normalizePointsPerLocation(6), undefined);
+  assert.equal(normalizePointsPerLocation('abc'), undefined);
+  assert.equal(normalizePointsPerLocation(2), 2);
+  assert.equal(normalizePointsPerLocation('3'), 3);
+  assert.equal(normalizePointsPerLocation('2.6'), 3);
+  assert.equal(normalizePointsPerLocation(5), 5);
+
+  const sanitized = sanitizeAreaAssignments({
+    surfaceLocationSamplingMethod: 'Đĩa tiếp xúc',
+    surfacePointsPerLocation: 2,
+    airLocationSamplingMethod: 'Lắng bụi',
+    airPointsPerLocation: 4,
+  });
+  assert.equal(sanitized?.surfacePointsPerLocation, 2);
+  assert.equal(sanitized?.airPointsPerLocation, 4);
+
+  const sanitizedCleared = sanitizeAreaAssignments({
+    surfacePointsPerLocation: 1,
+    airPointsPerLocation: 6,
+  });
+  assert.equal(sanitizedCleared, undefined);
+
+  const area: LabAreaConfig = {
+    id: 'area-pts-1',
+    code: 'PTN-VS-PTS',
+    name: 'Phòng thử số điểm',
+    labType: 'micro',
+    laboCode: 'VSCĐ',
+    categories: ['surface_micro', 'air_micro'],
+    surfaceZone: 'processing',
+    airZone: 'processing',
+    assignments: sanitized,
+  };
+
+  // Updating air_micro preserves surfacePointsPerLocation
+  const airMerged = mergeSingleControlItemIntoArea(
+    {
+      section: 'air_micro',
+      editingAreaId: area.id,
+      code: area.code,
+      name: area.name,
+      labType: area.labType,
+      laboCode: 'VSCĐ',
+      airZone: 'processing',
+      sectionAssignments: {
+        airLocations: ['VT 1', 'VT 2', 'VT 3'],
+        airPointsPerLocation: 5,
+      },
+    },
+    [area]
+  );
+  assert.equal(airMerged.ok, true);
+  if (airMerged.ok) {
+    assert.equal(airMerged.area.assignments?.surfacePointsPerLocation, 2);
+    assert.equal(airMerged.area.assignments?.airPointsPerLocation, 5);
+
+    const surfSync = extractAreaControlItemSyncConfig(airMerged.area, 'surface_micro');
+    const airSync = extractAreaControlItemSyncConfig(airMerged.area, 'air_micro');
+    assert.equal(surfSync.pointsPerLocation, 2);
+    assert.equal(airSync.pointsPerLocation, 5);
+    assert.equal(computeTotalSamplePoints(3, surfSync.pointsPerLocation), 6);
+    assert.equal(computeTotalSamplePoints(3, airSync.pointsPerLocation), 15);
+    assert.equal(computeTotalSamplePoints(3, undefined), 3);
+  }
+});
+
+test('extractAreaControlItemSyncConfig and evaluation reference selected acceptance criteria presets accurately', () => {
+  const catalog = cloneDefaultThresholdCatalog();
+  const bscSurf = catalog.surface[0];
+  const procSurf = catalog.surface[1];
+  const bscAir = catalog.air[0];
+  const procAir = catalog.air[1];
+
+  // Surface area with stale customSurface (≤ 10 CFU/cm²), but only Tủ ATSH (< 1 CFU/cm²) selected
+  const singleSurfArea: LabAreaConfig = {
+    id: 'area-ref-single-surf',
+    code: 'BSC-II-01',
+    name: 'Tủ ATSH cấp II',
+    labType: 'micro',
+    laboCode: 'VSCĐ',
+    categories: ['surface_micro'],
+    surfaceZone: 'other',
+    customSurface: { maxTpcCfu: 10, maxMoldCfu: 10, strictLess: false },
+    assignments: {
+      surfaceAcceptanceCriteria: formatSurfacePresetOptionLabel(bscSurf),
+      surfaceParameters: ['TPC', 'Men-Mốc'],
+    },
+  };
+
+  const singleSurfSync = extractAreaControlItemSyncConfig(singleSurfArea, 'surface_micro', {
+    thresholdPresets: catalog,
+  });
+  assert.equal(singleSurfSync.activeAcceptancePresetId, bscSurf.id);
+  assert.equal(singleSurfSync.activeSurfaceZone, 'bsc');
+  assert.deepEqual(singleSurfSync.surfaceLimits, { maxTpcCfu: 1, maxMoldCfu: 1, strictLess: true });
+  assert.equal(singleSurfSync.acceptancePresetOptions?.length, 1);
+
+  const singleSurfEval = applySyncedEvaluationOverrides(
+    evaluateSurfaceMicro({
+      areaId: singleSurfArea.id,
+      areaName: singleSurfArea.name,
+      zoneType: singleSurfSync.activeSurfaceZone!,
+      method: 'contact_plate',
+      samplePoints: 1,
+      tpcCfuPerCm2: 3,
+      yeastMoldCfuPerCm2: 0,
+      pathogenOrDnaDetected: false,
+      disinfectionRef: 'HDVS 002',
+      customLimits: singleSurfSync.surfaceLimits,
+    }),
+    singleSurfSync,
+    {}
+  );
+  assert.equal(singleSurfEval.status, 'fail');
+  assert.ok(singleSurfEval.thresholdText.includes(bscSurf.areaLabel));
+
+  // Multi-selected surface presets: switching referenceAcceptancePresetId flips TPC = 3 from fail -> pass
+  const multiSurfArea: LabAreaConfig = {
+    ...singleSurfArea,
+    id: 'area-ref-multi-surf',
+    assignments: {
+      surfaceAcceptanceCriteria: [
+        formatSurfacePresetOptionLabel(bscSurf),
+        formatSurfacePresetOptionLabel(procSurf),
+      ].join(' · '),
+      surfacePresetId: bscSurf.id,
+      surfaceParameters: ['TPC', 'Men-Mốc'],
+    },
+  };
+  const multiSurfSyncBsc = extractAreaControlItemSyncConfig(multiSurfArea, 'surface_micro', {
+    thresholdPresets: catalog,
+  });
+  assert.equal(multiSurfSyncBsc.acceptancePresetOptions?.length, 2);
+  assert.equal(multiSurfSyncBsc.activeAcceptancePresetId, bscSurf.id);
+
+  const multiSurfSyncProc = extractAreaControlItemSyncConfig(multiSurfArea, 'surface_micro', {
+    thresholdPresets: catalog,
+    referenceAcceptancePresetId: procSurf.id,
+  });
+  assert.equal(multiSurfSyncProc.activeAcceptancePresetId, procSurf.id);
+  assert.equal(multiSurfSyncProc.activeSurfaceZone, 'processing');
+  assert.deepEqual(multiSurfSyncProc.surfaceLimits, { maxTpcCfu: 5, maxMoldCfu: 5, strictLess: false });
+
+  const surfEvalPass = applySyncedEvaluationOverrides(
+    evaluateSurfaceMicro({
+      areaId: multiSurfArea.id,
+      areaName: multiSurfArea.name,
+      zoneType: multiSurfSyncProc.activeSurfaceZone!,
+      method: 'contact_plate',
+      samplePoints: 1,
+      tpcCfuPerCm2: 3,
+      yeastMoldCfuPerCm2: 0,
+      pathogenOrDnaDetected: false,
+      disinfectionRef: 'HDVS 002',
+      customLimits: multiSurfSyncProc.surfaceLimits,
+    }),
+    multiSurfSyncProc,
+    {}
+  );
+  assert.equal(surfEvalPass.status, 'pass');
+  assert.ok(surfEvalPass.thresholdText.includes(procSurf.areaLabel));
+
+  // Air multi-selected presets: settle TPC = 3 fails Tủ ATSH (< 1), passes Xử lý / Cấy (≤ 5)
+  const multiAirArea: LabAreaConfig = {
+    id: 'area-ref-multi-air',
+    code: 'VSCĐ-AIR',
+    name: 'Phòng không khí',
+    labType: 'micro',
+    laboCode: 'VSCĐ',
+    categories: ['air_micro'],
+    airZone: 'bsc',
+    customAir: { settleMaxTpc: 10, samplerMaxTpc: 20, maxMold: 10, strictLess: false },
+    assignments: {
+      airAcceptanceCriteria: [
+        formatAirPresetOptionLabel(bscAir),
+        formatAirPresetOptionLabel(procAir),
+      ].join(' · '),
+      airParameters: ['TPC', 'Men-Mốc'],
+    },
+  };
+
+  const airSyncBsc = extractAreaControlItemSyncConfig(multiAirArea, 'air_micro', {
+    thresholdPresets: catalog,
+    airMethod: 'settle_plate',
+  });
+  assert.equal(airSyncBsc.activeAcceptancePresetId, bscAir.id);
+  const airFail = applySyncedEvaluationOverrides(
+    evaluateAirMicro({
+      areaId: multiAirArea.id,
+      areaName: multiAirArea.name,
+      zoneType: airSyncBsc.activeAirZone!,
+      method: 'settle_plate',
+      blankCfu: 0,
+      tpcCount: 3,
+      yeastMoldCount: 0,
+      pathogenOrDnaDetected: false,
+      exposureMinutes: 30,
+      customLimits: airSyncBsc.airLimits,
+    }),
+    airSyncBsc,
+    { airMethod: 'settle_plate' }
+  );
+  assert.equal(airFail.status, 'fail');
+  assert.ok(airFail.thresholdText.includes(bscAir.areaLabel));
+
+  const airSyncProc = extractAreaControlItemSyncConfig(multiAirArea, 'air_micro', {
+    thresholdPresets: catalog,
+    airMethod: 'settle_plate',
+    referenceAcceptancePresetId: procAir.id,
+  });
+  assert.equal(airSyncProc.activeAcceptancePresetId, procAir.id);
+  const airPass = applySyncedEvaluationOverrides(
+    evaluateAirMicro({
+      areaId: multiAirArea.id,
+      areaName: multiAirArea.name,
+      zoneType: airSyncProc.activeAirZone!,
+      method: 'settle_plate',
+      blankCfu: 0,
+      tpcCount: 3,
+      yeastMoldCount: 0,
+      pathogenOrDnaDetected: false,
+      exposureMinutes: 30,
+      customLimits: airSyncProc.airLimits,
+    }),
+    airSyncProc,
+    { airMethod: 'settle_plate' }
+  );
+  assert.equal(airPass.status, 'pass');
+  assert.ok(airPass.thresholdText.includes(procAir.areaLabel));
+
+  // Clearing criteria falls back cleanly to area customSurface / customAir
+  const clearedArea: LabAreaConfig = {
+    ...singleSurfArea,
+    assignments: { surfaceAcceptanceCriteria: '' },
+  };
+  const clearedSync = extractAreaControlItemSyncConfig(clearedArea, 'surface_micro', {
+    thresholdPresets: catalog,
+  });
+  assert.equal(clearedSync.activeAcceptancePresetId, undefined);
+  assert.deepEqual(clearedSync.surfaceLimits, { maxTpcCfu: 10, maxMoldCfu: 10, strictLess: false });
+});
+
+test('expandSamplingPointsByLocation deduplicates, expands pointsPerLocation, strips suffixes, and preserves short labels', () => {
+  assert.deepEqual(
+    expandSamplingPointsByLocation(['VT 1: Bàn cấy', 'VT 2', 'vt 1: bàn cấy'], ['BSC-II-01', 'BSC-II-01'], undefined),
+    ['VT 1: Bàn cấy', 'VT 2', 'BSC-II-01']
+  );
+
+  const expanded = expandSamplingPointsByLocation(
+    ['VT 1: Bàn cấy chính', 'VT 2: Cửa tủ'],
+    ['BSC-II-01'],
+    2
+  );
+  assert.deepEqual(expanded, [
+    'VT 1: Bàn cấy chính · Đ1',
+    'VT 1: Bàn cấy chính · Đ2',
+    'VT 2: Cửa tủ · Đ1',
+    'VT 2: Cửa tủ · Đ2',
+    'BSC-II-01',
+  ]);
+  assert.equal(stripExpandedPointSuffix('VT 1: Bàn cấy chính · Đ2'), 'VT 1: Bàn cấy chính');
+  assert.equal(stripExpandedPointSuffix('BSC-II-01'), 'BSC-II-01');
+  assert.equal(formatShortLocationLabel('VT 1: Bàn cấy chính · Đ2'), 'VT 1 · Đ2');
+  assert.equal(formatShortLocationLabel('VT 2 · Đ1'), 'VT 2 · Đ1');
+});
+
+test('per-location configs differentiate BSC vs other locations for method, points, and acceptance criteria', () => {
+  const catalog = cloneDefaultThresholdCatalog();
+  const bscSurf = catalog.surface.find((p) => p.baseZone === 'bsc')!;
+  const procSurf = catalog.surface.find((p) => p.baseZone === 'processing')!;
+
+  const area: LabAreaConfig = {
+    id: 'area-mixed-locs',
+    code: 'VSCĐ-MIX',
+    name: 'Phòng thử nghiệm hỗn hợp',
+    labType: 'micro',
+    categories: ['surface_micro'],
+    surfaceZone: 'bsc',
+    assignments: {
+      surfaceLocationConfigs: [
+        {
+          id: 'loc-bsc-1',
+          kind: 'bsc',
+          code: 'BSC-II-01',
+          note: 'Tủ cấy chính',
+          samplingMethod: 'Đĩa tiếp xúc (25 cm², ấn 10–15s)',
+          pointsPerLocation: 2,
+          acceptancePresetId: bscSurf.id,
+        },
+        {
+          id: 'loc-other-1',
+          kind: 'other',
+          code: 'VT 1',
+          note: 'Bàn cân',
+          samplingMethod: 'Tăm bông (100 cm², 10 mL dịch)',
+          pointsPerLocation: 3,
+          acceptancePresetId: procSurf.id,
+        },
+      ],
+    },
+  };
+
+  const sync = extractAreaControlItemSyncConfig(area, 'surface_micro', {
+    thresholdPresets: catalog,
+  });
+
+  // Separate BSC vs other lists preserved
+  assert.deepEqual(sync.bscCodes, ['BSC-II-01: Tủ cấy chính']);
+  assert.deepEqual(
+    sync.locations.map((l) => l.label),
+    ['VT 1: Bàn cân']
+  );
+
+  // Per-location expansion expands each location by its OWN pointsPerLocation (2 for BSC, 3 for VT 1)
+  const expanded = expandSamplingPointsByLocation(
+    sync.locations.map((l) => l.label),
+    sync.bscCodes,
+    sync.pointsPerLocation,
+    sync.locationPointCounts
+  );
+  assert.deepEqual(expanded, [
+    'VT 1: Bàn cân · Đ1',
+    'VT 1: Bàn cân · Đ2',
+    'VT 1: Bàn cân · Đ3',
+    'BSC-II-01: Tủ cấy chính · Đ1',
+    'BSC-II-01: Tủ cấy chính · Đ2',
+  ]);
+
+  // Resolved criteria differ per location
+  const bscCrit = resolvePointCriteria('BSC-II-01: Tủ cấy chính · Đ1', sync);
+  const otherCrit = resolvePointCriteria('VT 1: Bàn cân · Đ2', sync);
+  assert.equal(bscCrit.kind, 'bsc');
+  assert.equal(bscCrit.tpcLimit, bscSurf.maxTpcCfu);
+  assert.equal(bscCrit.samplingMethod, 'Đĩa tiếp xúc (25 cm², ấn 10–15s)');
+  assert.equal(otherCrit.kind, 'other');
+  assert.equal(otherCrit.tpcLimit, procSurf.maxTpcCfu);
+  assert.equal(otherCrit.samplingMethod, 'Tăm bông (100 cm², 10 mL dịch)');
+
+  // Value = 2 passes at VT 1 (<= procSurf.maxTpcCfu) even though it would fail BSC (< 1)
+  const passMix = applySyncedEvaluationOverrides(
+    evaluateSurfaceMicro({
+      areaId: area.id,
+      areaName: area.name,
+      zoneType: 'bsc',
+      method: 'contact_plate',
+      samplePoints: expanded.length,
+      tpcCfuPerCm2: 2,
+      yeastMoldCfuPerCm2: 0,
+      pathogenOrDnaDetected: false,
+      disinfectionRef: 'HDVS 002',
+      blankCfu: 0,
+    }),
+    sync,
+    {
+      tpcLocationResults: [
+        { location: 'VT 1: Bàn cân · Đ1', value: 2 },
+        { location: 'BSC-II-01: Tủ cấy chính · Đ1', value: 0 },
+      ],
+      moldLocationResults: [
+        { location: 'VT 1: Bàn cân · Đ1', value: 0 },
+        { location: 'BSC-II-01: Tủ cấy chính · Đ1', value: 0 },
+      ],
+    }
+  );
+  assert.equal(passMix.status, 'pass');
+
+  // Value = 2 at BSC fails strictly against BSC threshold
+  const failBsc = applySyncedEvaluationOverrides(
+    evaluateSurfaceMicro({
+      areaId: area.id,
+      areaName: area.name,
+      zoneType: 'bsc',
+      method: 'contact_plate',
+      samplePoints: expanded.length,
+      tpcCfuPerCm2: 2,
+      yeastMoldCfuPerCm2: 0,
+      pathogenOrDnaDetected: false,
+      disinfectionRef: 'HDVS 002',
+      blankCfu: 0,
+    }),
+    sync,
+    {
+      tpcLocationResults: [
+        { location: 'VT 1: Bàn cân · Đ1', value: 2 },
+        { location: 'BSC-II-01: Tủ cấy chính · Đ1', value: 2 },
+      ],
+      moldLocationResults: [
+        { location: 'VT 1: Bàn cân · Đ1', value: 0 },
+        { location: 'BSC-II-01: Tủ cấy chính · Đ1', value: 0 },
+      ],
+    }
+  );
+  assert.equal(failBsc.status, 'fail');
+  assert.ok(failBsc.violationDetails.includes('BSC-II-01 · Đ1'));
+  assert.ok(!failBsc.violationDetails.includes('VT 1 · Đ1'));
+
+  // Legacy hydration migrates old BSC codes & flat locations smoothly
+  const migrated = hydrateSamplingLocationConfigs({
+    legacyLocations: ['VT 1: Bàn mẫu'],
+    legacyBscCodes: ['BSC-II-09'],
+    legacySharedMethod: 'Tăm bông',
+    legacyBscMethods: { 'BSC-II-09': 'Đĩa tiếp xúc' },
+    legacyPointsPerLocation: 2,
+    defaultBscPresetId: bscSurf.id,
+    defaultOtherPresetId: procSurf.id,
+  });
+  assert.equal(migrated.length, 2);
+  assert.equal(migrated[0].kind, 'bsc');
+  assert.equal(migrated[0].code, 'BSC-II-09');
+  assert.equal(migrated[0].samplingMethod, 'Đĩa tiếp xúc');
+  assert.equal(migrated[0].acceptancePresetId, bscSurf.id);
+  assert.equal(migrated[1].kind, 'other');
+  assert.equal(migrated[1].code, 'VT 1');
+  assert.equal(migrated[1].note, 'Bàn mẫu');
+  assert.equal(migrated[1].samplingMethod, 'Tăm bông');
+  assert.equal(migrated[1].acceptancePresetId, procSurf.id);
+
+  // pointLabels preserved when non-empty, omitted when blank
+  const withLabels = hydrateSamplingLocationConfigs({
+    savedConfigs: [
+      {
+        id: 'bsc-lbl',
+        kind: 'bsc',
+        code: 'BSC-II-01',
+        pointsPerLocation: 3,
+        pointLabels: ['  Trái  ', '', 'Phải'],
+      },
+      {
+        id: 'vt-blank',
+        kind: 'other',
+        code: 'VT1',
+        pointsPerLocation: 2,
+        pointLabels: ['', '   '],
+      },
+    ],
+  });
+  assert.deepEqual(withLabels[0].pointLabels, ['Trái', '', 'Phải']);
+  assert.equal(withLabels[1].pointLabels, undefined);
+
+  // groupLocationThresholds groups expanded points cleanly by unique threshold without repeating Đ1/Đ2/Đ3
+  const grouped = groupLocationThresholds(
+    expanded.map((pt) => resolvePointCriteria(pt, sync)),
+    'tpc'
+  );
+  assert.deepEqual(
+    grouped.map((g) => ({
+      thresholdLabel: g.thresholdLabel,
+      locations: g.locations,
+      acceptanceLabels: g.acceptanceLabels,
+    })),
+    [
+      {
+        thresholdLabel: `≤ ${procSurf.maxTpcCfu} CFU/cm²`,
+        locations: ['VT 1'],
+        acceptanceLabels: [procSurf.areaLabel],
+      },
+      {
+        thresholdLabel: `< ${bscSurf.maxTpcCfu} CFU/cm²`,
+        locations: ['BSC-II-01'],
+        acceptanceLabels: [bscSurf.areaLabel],
+      },
+    ]
+  );
+
+  // When all locations share one configured preset (different from area default), thresholdText reflects that preset
+  const uniformArea: LabAreaConfig = {
+    ...area,
+    surfaceZone: 'bsc',
+    assignments: {
+      surfaceLocationConfigs: [
+        { id: 'l1', kind: 'other', code: 'VT 1', acceptancePresetId: procSurf.id },
+        { id: 'l2', kind: 'other', code: 'VT 2', acceptancePresetId: procSurf.id },
+      ],
+    },
+  };
+  const uniformSync = extractAreaControlItemSyncConfig(uniformArea, 'surface_micro', {
+    thresholdPresets: catalog,
+  });
+  const uniformEval = applySyncedEvaluationOverrides(
+    evaluateSurfaceMicro({
+      areaId: uniformArea.id,
+      areaName: uniformArea.name,
+      zoneType: 'bsc',
+      method: 'contact_plate',
+      samplePoints: 2,
+      tpcCfuPerCm2: 4,
+      yeastMoldCfuPerCm2: 0,
+      pathogenOrDnaDetected: false,
+      disinfectionRef: 'HDVS 002',
+      blankCfu: 0,
+    }),
+    uniformSync,
+    {
+      tpcLocationResults: [
+        { location: 'VT 1', value: 4 },
+        { location: 'VT 2', value: 3 },
+      ],
+      moldLocationResults: [
+        { location: 'VT 1', value: 0 },
+        { location: 'VT 2', value: 0 },
+      ],
+    }
+  );
+  assert.equal(uniformEval.status, 'pass');
+  assert.ok(uniformEval.thresholdText.includes(procSurf.areaLabel));
+  assert.ok(uniformEval.thresholdText.includes(`≤ ${procSurf.maxTpcCfu} CFU/cm²`));
+});
+
+test('splitSamplingPointsByKind and resolveGroupSamplingMethod cleanly separate BSC from control area locations', () => {
+  const catalog = cloneDefaultThresholdCatalog();
+  const bscAir = catalog.air.find((p) => p.baseZone === 'bsc')!;
+  const otherAir = catalog.air.find((p) => p.baseZone === 'processing')!;
+
+  const area: LabAreaConfig = {
+    id: 'area-split-1',
+    code: 'PTN-VS-SPLIT',
+    name: 'Phòng Vi sinh tách mục',
+    labType: 'micro',
+    categories: ['air_micro'],
+    airZone: 'processing',
+    assignments: {
+      airLocationConfigs: [
+        {
+          id: 'bsc-1',
+          kind: 'bsc',
+          code: 'BSC-II-01',
+          samplingMethod: 'Hút bụi máy Air Sampler',
+          pointsPerLocation: 2,
+          acceptancePresetId: bscAir.id,
+        },
+        {
+          id: 'vt-1',
+          kind: 'other',
+          code: 'VT1',
+          note: 'Bàn thao tác chính',
+          samplingMethod: 'Lắng bụi (đĩa mở nắp PCA / YGC / DG18)',
+          pointsPerLocation: 2,
+          acceptancePresetId: otherAir.id,
+        },
+      ],
+    },
+  };
+
+  const sync = extractAreaControlItemSyncConfig(area, 'air_micro', {
+    thresholdPresets: catalog,
+  });
+  const expanded = expandSamplingPointsByLocation(
+    sync.locations.map((l) => l.label),
+    sync.bscCodes,
+    sync.pointsPerLocation,
+    sync.locationPointCounts
+  );
+
+  const split = splitSamplingPointsByKind(expanded, sync, 'settle_plate');
+  assert.deepEqual(split.bscPoints, ['BSC-II-01 · Đ1', 'BSC-II-01 · Đ2']);
+  assert.deepEqual(split.controlAreaPoints, [
+    'VT1: Bàn thao tác chính · Đ1',
+    'VT1: Bàn thao tác chính · Đ2',
+  ]);
+
+  assert.equal(
+    resolveGroupSamplingMethod(split.bscPoints, 'bsc', sync),
+    'Hút bụi máy Air Sampler'
+  );
+  assert.equal(
+    resolveGroupSamplingMethod(split.controlAreaPoints, 'other', sync),
+    'Lắng bụi (đĩa mở nắp PCA / YGC / DG18)'
+  );
+
+  // BSC must NOT leak shared control-area locationSamplingMethod when BSC has none
+  const bscNoMethodArea: LabAreaConfig = {
+    ...area,
+    assignments: {
+      airLocationSamplingMethod: 'Lắng bụi chung cho khu vực',
+      airLocationConfigs: [
+        { id: 'bsc-empty', kind: 'bsc', code: 'BSC-II-02', pointsPerLocation: 1 },
+        { id: 'vt-only', kind: 'other', code: 'VT2', pointsPerLocation: 1 },
+      ],
+    },
+  };
+  const syncNoMethod = extractAreaControlItemSyncConfig(bscNoMethodArea, 'air_micro', {
+    thresholdPresets: catalog,
+  });
+  const expandedNoMethod = expandSamplingPointsByLocation(
+    syncNoMethod.locations.map((l) => l.label),
+    syncNoMethod.bscCodes,
+    syncNoMethod.pointsPerLocation,
+    syncNoMethod.locationPointCounts
+  );
+  const splitNoMethod = splitSamplingPointsByKind(expandedNoMethod, syncNoMethod, 'settle_plate');
+  assert.deepEqual(splitNoMethod.bscPoints, ['BSC-II-02']);
+  assert.deepEqual(splitNoMethod.controlAreaPoints, ['VT2']);
+  assert.equal(resolveGroupSamplingMethod(splitNoMethod.bscPoints, 'bsc', syncNoMethod), '');
+  assert.equal(
+    resolveGroupSamplingMethod(splitNoMethod.controlAreaPoints, 'other', syncNoMethod),
+    'Lắng bụi chung cho khu vực'
+  );
+});
+
+test('evaluateUvPointEntry and aggregateUvBatchEvaluation evaluate per-area and per-BSC UV results accurately', () => {
+  const limits = { minReductionPct: 80, maxLampHours: 2000 };
+
+  const passArea = evaluateUvPointEntry(
+    'VT 1: Phòng cấy vô trùng',
+    'other',
+    { a1: '220', a2: '240', b1: '10', b2: '14', hours: '1200' },
+    limits
+  );
+  assert.equal(passArea.status, 'pass');
+  assert.equal(passArea.meanA, 230);
+  assert.equal(passArea.meanB, 12);
+  assert.equal(passArea.reductionPct, 94.8);
+  assert.equal(passArea.inoculumWarning, false);
+
+  const failBscHours = evaluateUvPointEntry(
+    'BSC-II-01',
+    'bsc',
+    { a1: '210', a2: '230', b1: '5', b2: '7', hours: '2400' },
+    limits
+  );
+  assert.equal(failBscHours.status, 'fail');
+  assert.ok(failBscHours.violations.some((v) => v.includes('2400h > 2000h')));
+
+  const emptyRow = evaluateUvPointEntry(
+    'VT 2',
+    'other',
+    { a1: '', a2: '200', b1: '5', b2: '5', hours: '500' },
+    limits
+  );
+  assert.equal(emptyRow.status, 'empty');
+
+  const batch = aggregateUvBatchEvaluation([passArea, failBscHours, emptyRow], limits);
+  assert.ok(batch);
+  assert.equal(batch.status, 'fail');
+  assert.equal(batch.evaluatedCount, 2);
+  assert.equal(batch.passCount, 1);
+  assert.equal(batch.failCount, 1);
+  assert.equal(batch.emptyCount, 1);
+  assert.equal(batch.primaryItem.label, 'BSC-II-01');
+  assert.ok(batch.summaryText.includes('VT 1: 94.8%'));
+  assert.ok(batch.summaryText.includes('BSC-II-01: 97.3%'));
+  assert.ok(batch.violationDetails.includes('BSC-II-01'));
+
+  assert.equal(aggregateUvBatchEvaluation([emptyRow], limits), null);
+});
+
+
+
+
+

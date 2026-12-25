@@ -2,9 +2,12 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
+  Copy,
   Edit3,
+  Eye,
   Lock,
   Plus,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
@@ -18,22 +21,29 @@ import {
   ACCESS_ROLE_DESCRIPTIONS,
   ACCESS_ROLE_LABELS,
   ALL_LABO_CODES,
+  ALL_MONITORING_CATEGORIES,
   DEFAULT_ROLE_PERMISSIONS_MATRIX,
+  inferAssignedAreasFromPersonnel,
+  inferAssignedCategoriesFromAreas,
   isCustomRolePermissionsMatrix,
   PERMISSION_MATRIX_COLUMNS,
   resolveEffectivePermissions,
   setRoleMatrixAllPermissions,
+  syncPoliciesFromAreaAssignments,
   toggleRoleMatrixPermission,
   validateAccessPolicyDraft,
 } from '../domain/governanceData';
+import { CATEGORY_LABELS } from '../domain/isoRules';
 import { resolvePersonnelLabScopes } from '../domain/catalogData';
 import {
   AccessPolicy,
   AccessRole,
   AppTab,
   EffectivePermissions,
+  LabAreaConfig,
   LaboCode,
   LabPersonnelItem,
+  MonitoringCategory,
   PermissionKey,
   RolePermissionsMatrix,
 } from '../domain/types';
@@ -44,15 +54,19 @@ interface AccessControlViewProps {
   isCloudMode: boolean;
   accessPolicies: AccessPolicy[];
   rolePermissionsMatrix: RolePermissionsMatrix;
+  areas?: LabAreaConfig[];
   personnel: LabPersonnelItem[];
   activeRoleOverride: AccessRole | null;
+  previewPolicyId?: string | null;
   effectivePermissions: EffectivePermissions;
   onSetRoleOverride: (role: AccessRole | null) => void;
+  onPreviewPolicy?: (policyId: string | null) => void;
   onUpsertPolicy: (policy: AccessPolicy) => Promise<void>;
   onDeletePolicy: (policyId: string) => Promise<void>;
   onUpdateRoleMatrix: (matrix: RolePermissionsMatrix) => Promise<void>;
   onResetRoleMatrix: () => Promise<void>;
   onSignInGoogle: () => Promise<unknown>;
+  onOpenAuthModal?: (tab?: 'login' | 'register') => void;
   onNavigate: (tab: AppTab) => void;
   onNotify: (msg: string) => void;
 }
@@ -65,27 +79,34 @@ export function AccessControlView({
   isCloudMode,
   accessPolicies,
   rolePermissionsMatrix,
+  areas = [],
   personnel,
   activeRoleOverride,
+  previewPolicyId = null,
   effectivePermissions,
   onSetRoleOverride,
+  onPreviewPolicy,
   onUpsertPolicy,
   onDeletePolicy,
   onUpdateRoleMatrix,
   onResetRoleMatrix,
   onSignInGoogle,
+  onOpenAuthModal,
   onNavigate,
   onNotify,
 }: AccessControlViewProps) {
   const [roleFilter, setRoleFilter] = useState<'all' | AccessRole>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [syncingAssignments, setSyncingAssignments] = useState(false);
 
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [personnelCode, setPersonnelCode] = useState('');
   const [role, setRole] = useState<AccessRole>('analyst');
   const [allowedLabos, setAllowedLabos] = useState<LaboCode[]>(['VSCĐ']);
+  const [assignedCategories, setAssignedCategories] = useState<MonitoringCategory[]>([]);
+  const [assignedAreaIds, setAssignedAreaIds] = useState<string[]>([]);
   const [active, setActive] = useState(true);
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -180,6 +201,53 @@ export function AccessControlView({
     [accessPolicies]
   );
 
+  const areasInAllowedLabos = useMemo(() => {
+    return areas.filter((a) => {
+      const labo: LaboCode = a.laboCode || (a.labType === 'micro' ? 'VSCĐ' : 'HCCĐ');
+      return allowedLabos.length === 0 || allowedLabos.includes(labo);
+    });
+  }, [areas, allowedLabos]);
+
+  const handleCopyShareLink = async () => {
+    const shareUrl = `${window.location.origin}/?tab=monitoring`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      onNotify('Đã sao chép link chia sẻ FEC. Gửi cho nhân viên đăng nhập Google đúng email đã cấp quyền.');
+    } catch {
+      onNotify(`Link chia sẻ FEC: ${shareUrl}`);
+    }
+  };
+
+  const handleSyncFromAreaAssignments = async () => {
+    if (!effectivePermissions.canManageAccess) {
+      onNotify('Chỉ Quản trị hệ thống mới có quyền đồng bộ phân công.');
+      return;
+    }
+    setSyncingAssignments(true);
+    try {
+      const { updatedPolicies, changedCount } = syncPoliciesFromAreaAssignments(
+        accessPolicies,
+        areas,
+        personnel
+      );
+      if (changedCount === 0) {
+        onNotify('Tất cả tài khoản đã khớp với phân công khu vực hiện tại.');
+        return;
+      }
+      for (const nextPolicy of updatedPolicies) {
+        const prev = accessPolicies.find((p) => p.id === nextPolicy.id);
+        if (prev && prev.updatedAtIso !== nextPolicy.updatedAtIso) {
+          await onUpsertPolicy(nextPolicy);
+        }
+      }
+      onNotify(`Đã đồng bộ phạm vi khu vực & hạng mục cho ${changedCount} tài khoản từ phân công.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không thể đồng bộ phân công từ khu vực.');
+    } finally {
+      setSyncingAssignments(false);
+    }
+  };
+
   const handlePickPersonnel = (personId: string) => {
     const found = personnel.find((p) => p.id === personId);
     if (!found) return;
@@ -200,11 +268,43 @@ export function AccessControlView({
       setRole('analyst');
       setAllowedLabos(scopeLabos);
     }
+
+    const inferredAreas = inferAssignedAreasFromPersonnel(found, areas);
+    if (inferredAreas.length > 0) {
+      setAssignedAreaIds(inferredAreas);
+      const inferredCats = inferAssignedCategoriesFromAreas(inferredAreas, areas, found);
+      setAssignedCategories(inferredCats);
+      const inferredLabos = Array.from(
+        new Set(
+          areas
+            .filter((a) => inferredAreas.includes(a.id))
+            .map((a) => a.laboCode || (a.labType === 'micro' ? 'VSCĐ' : 'HCCĐ'))
+        )
+      ) as LaboCode[];
+      if (inferredLabos.length > 0) {
+        setAllowedLabos(inferredLabos);
+      }
+    } else {
+      setAssignedAreaIds([]);
+      setAssignedCategories([]);
+    }
   };
 
   const toggleLabo = (code: LaboCode) => {
     setAllowedLabos((prev) =>
       prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]
+    );
+  };
+
+  const toggleCategory = (cat: MonitoringCategory) => {
+    setAssignedCategories((prev) =>
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+    );
+  };
+
+  const toggleAreaId = (areaId: string) => {
+    setAssignedAreaIds((prev) =>
+      prev.includes(areaId) ? prev.filter((id) => id !== areaId) : [...prev, areaId]
     );
   };
 
@@ -215,6 +315,8 @@ export function AccessControlView({
     setPersonnelCode('');
     setRole('analyst');
     setAllowedLabos(['VSCĐ']);
+    setAssignedCategories([]);
+    setAssignedAreaIds([]);
     setActive(true);
     setNotes('');
     setFormError(null);
@@ -227,6 +329,8 @@ export function AccessControlView({
     setPersonnelCode(policy.personnelCode);
     setRole(policy.role);
     setAllowedLabos(policy.allowedLabos);
+    setAssignedCategories(policy.assignedCategories || []);
+    setAssignedAreaIds(policy.assignedAreaIds || []);
     setActive(policy.active);
     setNotes(policy.notes);
     setFormError(null);
@@ -248,6 +352,8 @@ export function AccessControlView({
         personnelCode,
         role,
         allowedLabos,
+        assignedCategories: role === 'admin' ? [] : assignedCategories,
+        assignedAreaIds: role === 'admin' ? [] : assignedAreaIds,
         active,
         notes,
       },
@@ -290,12 +396,12 @@ export function AccessControlView({
   return (
     <div className="space-y-6">
       {/* Live Session Banner + Role Preview Linkage */}
-      <section className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <section className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col gap-3.5">
         <div className="space-y-1.5">
           <div className="flex items-center gap-2 flex-wrap">
-            <ShieldCheck className="w-5 h-5 text-teal-700" />
+            <ShieldCheck className="w-5 h-5 text-teal-700 shrink-0" />
             <h2 className="text-sm font-semibold text-slate-900">
-              Phân quyền đăng nhập & Liên kết vai trò ứng dụng FEC
+              Phân quyền đăng nhập &amp; Liên kết vai trò ứng dụng FEC
             </h2>
           </div>
           <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -303,8 +409,10 @@ export function AccessControlView({
               Phiên hiện tại:{' '}
               <strong className="text-slate-900">
                 {isCloudMode
-                  ? `${currentUserName || 'Google'} (${currentUserEmail})`
-                  : 'Chế độ cục bộ (Quản trị mặc định)'}
+                  ? `${currentUserName || 'Tài khoản'} (${currentUserEmail})`
+                  : currentUserEmail
+                    ? `${currentUserName || currentUserEmail} (Chờ xác minh email)`
+                    : 'Chế độ cục bộ (Quản trị mặc định)'}
               </strong>
             </span>
             <span className="text-slate-300">|</span>
@@ -322,9 +430,9 @@ export function AccessControlView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
-            <label htmlFor="role-preview-select" className="text-xs font-medium text-slate-600">
+            <label htmlFor="role-preview-select" className="text-xs font-medium text-slate-600 whitespace-nowrap">
               Kiểm thử vai trò:
             </label>
             <select
@@ -345,15 +453,44 @@ export function AccessControlView({
             </select>
           </div>
 
-          {!isCloudMode && (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void onSignInGoogle()}
-              className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
+              data-testid="copy-share-link-btn"
+              onClick={() => void handleCopyShareLink()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap"
             >
-              Đăng nhập Google
+              <Copy className="w-3.5 h-3.5" />
+              Sao chép link chia sẻ
             </button>
-          )}
+
+            <button
+              type="button"
+              data-testid="sync-area-assignments-btn"
+              disabled={syncingAssignments || !effectivePermissions.canManageAccess}
+              onClick={() => void handleSyncFromAreaAssignments()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingAssignments ? 'animate-spin' : ''}`} />
+              Đồng bộ phân công
+            </button>
+
+            {!isCloudMode && !currentUserEmail && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenAuthModal) {
+                    onOpenAuthModal('login');
+                  } else {
+                    void onSignInGoogle();
+                  }
+                }}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+              >
+                Đăng nhập / Đăng ký
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
@@ -386,7 +523,7 @@ export function AccessControlView({
         </div>
         <button
           type="button"
-          onClick={() => onNavigate('catalog')}
+          onClick={() => onNavigate('monitoring')}
           className="text-left bg-white border border-slate-200 hover:border-teal-600 rounded-lg p-4 transition-colors"
         >
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
@@ -396,7 +533,7 @@ export function AccessControlView({
           <div className="mt-1.5 font-mono text-2xl font-bold text-slate-900 tabular-nums">
             {personnel.length}
           </div>
-          <div className="mt-1 text-[11px] text-teal-700">Mở Danh mục Nhân sự</div>
+          <div className="mt-1 text-[11px] text-teal-700">Mở Ghi nhận &amp; Danh mục</div>
         </button>
       </section>
 
@@ -436,16 +573,38 @@ export function AccessControlView({
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 text-slate-500">
-                <th className="py-2 pr-3 font-medium">Tài khoản & Cán bộ</th>
-                <th className="py-2 px-3 font-medium">Vai trò</th>
-                <th className="py-2 px-3 font-medium">Phạm vi Labo</th>
-                <th className="py-2 px-3 font-medium">Trạng thái</th>
-                <th className="py-2 pl-3 font-medium text-right">Thao tác</th>
+                <th className="py-2 pr-3 font-medium whitespace-nowrap">Tài khoản &amp; Cán bộ</th>
+                <th className="py-2 px-3 font-medium whitespace-nowrap">Vai trò</th>
+                <th className="py-2 px-3 font-medium whitespace-nowrap">Phạm vi Labo</th>
+                <th className="py-2 px-3 font-medium whitespace-nowrap">Nội dung phân công</th>
+                <th className="py-2 px-3 font-medium whitespace-nowrap">Trạng thái</th>
+                <th className="py-2 pl-3 font-medium text-right whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredPolicies.map((p) => (
-                <tr key={p.id} className="hover:bg-slate-50">
+              {filteredPolicies.map((p) => {
+                const isPreviewing = previewPolicyId === p.id;
+                const assignedCatsText =
+                  p.role === 'admin'
+                    ? 'Tất cả hạng mục'
+                    : p.assignedCategories && p.assignedCategories.length > 0
+                      ? p.assignedCategories.map((c) => CATEGORY_LABELS[c]).join(', ')
+                      : 'Tất cả hạng mục';
+                const assignedAreaNames = (p.assignedAreaIds || [])
+                  .map((id) => areas.find((a) => a.id === id)?.name)
+                  .filter((n): n is string => Boolean(n));
+                const assignedAreasText =
+                  p.role === 'admin'
+                    ? 'Toàn bộ khu vực'
+                    : p.assignedAreaIds && p.assignedAreaIds.length > 0
+                      ? `${p.assignedAreaIds.length} khu vực`
+                      : 'Toàn bộ khu vực thuộc Labo';
+
+                return (
+                <tr
+                  key={p.id}
+                  className={isPreviewing ? 'bg-amber-50/70' : 'hover:bg-slate-50'}
+                >
                   <td className="py-2.5 pr-3">
                     <div className="font-semibold text-slate-900">{p.displayName}</div>
                     <div className="flex items-center gap-2 flex-wrap">
@@ -461,6 +620,17 @@ export function AccessControlView({
                   <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700 whitespace-nowrap">
                     {p.allowedLabos.join(', ')}
                   </td>
+                  <td className="py-2.5 px-3 text-[11px] text-slate-600 max-w-[240px]">
+                    <div className="text-slate-800 font-medium truncate" title={assignedCatsText}>
+                      {assignedCatsText}
+                    </div>
+                    <div
+                      className="text-[11px] text-slate-500 truncate"
+                      title={assignedAreaNames.join(', ') || assignedAreasText}
+                    >
+                      {assignedAreasText}
+                    </div>
+                  </td>
                   <td className="py-2.5 px-3 whitespace-nowrap">
                     <span
                       className={`inline-flex items-center gap-1 text-[11px] font-medium ${
@@ -471,6 +641,22 @@ export function AccessControlView({
                     </span>
                   </td>
                   <td className="py-2.5 pl-3 text-right whitespace-nowrap space-x-1">
+                    {onPreviewPolicy && (
+                      <button
+                        type="button"
+                        data-testid={`preview-policy-btn-${p.id}`}
+                        onClick={() => onPreviewPolicy(isPreviewing ? null : p.id)}
+                        title={isPreviewing ? 'Thoát xem thử tài khoản này' : `Xem thử giao diện của ${p.displayName}`}
+                        aria-label={`Xem thử ${p.email}`}
+                        className={`p-1.5 rounded ${
+                          isPreviewing
+                            ? 'text-amber-800 bg-amber-100'
+                            : 'text-slate-500 hover:text-teal-700'
+                        }`}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleEditPolicy(p)}
@@ -507,7 +693,8 @@ export function AccessControlView({
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -621,10 +808,8 @@ export function AccessControlView({
               </div>
 
               <div>
-                <span className="block text-xs font-medium text-slate-700 mb-1.5 leading-snug">
-                  Phạm vi thao tác
-                  <br />
-                  Labo
+                <span className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Phạm vi thao tác Labo
                 </span>
                 <div className="grid grid-cols-4 gap-2">
                   {ALL_LABO_CODES.map((code) => {
@@ -662,6 +847,122 @@ export function AccessControlView({
               </div>
             </div>
           </div>
+
+          {/* Fine-grained assignment scope pickers */}
+          {role !== 'admin' ? (
+            <div className="pt-3 border-t border-slate-100 grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700">
+                    Hạng mục kiểm soát được phân công
+                  </span>
+                  {assignedCategories.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setAssignedCategories([])}
+                      className="text-[11px] text-teal-700 hover:underline"
+                    >
+                      Mở tất cả
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {ALL_MONITORING_CATEGORIES.map((cat) => {
+                    const checked = assignedCategories.includes(cat);
+                    return (
+                      <label
+                        key={cat}
+                        className={`flex items-center gap-2 px-2.5 py-2 text-xs rounded-md border cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-teal-50 border-teal-600 text-teal-900 font-medium'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          data-testid={`assign-cat-${cat}`}
+                          checked={checked}
+                          onChange={() => toggleCategory(cat)}
+                          className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                        />
+                        <span>{CATEGORY_LABELS[cat]}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Không chọn mục nào đồng nghĩa thực hiện &amp; điều chỉnh cả 4 hạng mục; các mục không được chọn sẽ ở chế độ Chỉ xem.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700">
+                    Khu vực cụ thể được phân công ({assignedAreaIds.length > 0 ? `${assignedAreaIds.length} đã chọn` : 'Tất cả trong Labo'})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {areasInAllowedLabos.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setAssignedAreaIds(areasInAllowedLabos.map((a) => a.id))}
+                        className="text-[11px] text-teal-700 hover:underline"
+                      >
+                        Chọn tất cả
+                      </button>
+                    )}
+                    {assignedAreaIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setAssignedAreaIds([])}
+                        className="text-[11px] text-slate-500 hover:text-slate-800 hover:underline"
+                      >
+                        Bỏ lọc
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-md divide-y divide-slate-100 bg-white">
+                  {areasInAllowedLabos.length === 0 ? (
+                    <div className="px-3 py-3 text-[11px] text-slate-500">
+                      Chưa có khu vực nào thuộc Labo đã chọn.
+                    </div>
+                  ) : (
+                    areasInAllowedLabos.map((area) => {
+                      const checked = assignedAreaIds.includes(area.id);
+                      const labo = area.laboCode || (area.labType === 'micro' ? 'VSCĐ' : 'HCCĐ');
+                      return (
+                        <label
+                          key={area.id}
+                          className={`flex items-center gap-2 px-2.5 py-1.5 text-xs cursor-pointer hover:bg-slate-50 ${
+                            checked ? 'bg-teal-50/70 text-teal-950 font-medium' : 'text-slate-700'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            data-testid={`assign-area-${area.id}`}
+                            checked={checked}
+                            onChange={() => toggleAreaId(area.id)}
+                            className="rounded border-slate-300 text-teal-700 focus:ring-teal-700 shrink-0"
+                          />
+                          <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                            [{labo}] {area.code}
+                          </span>
+                          <span className="truncate">{area.name}</span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Không chọn khu vực cụ thể đồng nghĩa được thực hiện/điều chỉnh toàn bộ khu vực thuộc Labo đã chọn. Các khu vực ngoài phạm vi vẫn hiển thị ở chế độ Chỉ xem.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-100">
+              Vai trò Quản trị hệ thống luôn có toàn quyền trên tất cả Labo, khu vực và hạng mục kiểm soát.
+            </p>
+          )}
 
           {formError && (
             <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-3 py-2">

@@ -4,6 +4,8 @@ import {
   airPresetToCustomLimits,
   cloneDefaultThresholdCatalog,
   deleteThresholdPreset,
+  findMatchingAirPresetLabel,
+  findMatchingSurfacePresetLabel,
   formatAirPresetOptionLabel,
   formatAirThresholdSummary,
   formatHumidityPresetOptionLabel,
@@ -18,6 +20,10 @@ import {
   matchSurfacePresetId,
   matchTempPresetId,
   matchUvPresetId,
+  resolveActiveAirAcceptancePreset,
+  resolveActiveSurfaceAcceptancePreset,
+  resolveSelectedAirPresets,
+  resolveSelectedSurfacePresets,
   restoreDefaultCategoryPresets,
   sanitizeThresholdPresetsCatalog,
   surfacePresetToCustomLimits,
@@ -28,6 +34,7 @@ import {
   upsertUvPreset,
   uvPresetToCustomLimits,
 } from './thresholdPresets';
+import { parseMultiSelectTokens, toggleMultiSelectToken } from './sopData';
 
 describe('thresholdPresets domain logic', () => {
   it('seeds all 5 allowable threshold lists with expected SOP defaults', () => {
@@ -347,6 +354,239 @@ describe('thresholdPresets domain logic', () => {
         added.saved.id
       ),
       'custom'
+    );
+  });
+
+  it('keeps multi-selected surface presets matched across indicator changes via findMatchingSurfacePresetLabel', () => {
+    const catalog = cloneDefaultThresholdCatalog();
+    const bsc = catalog.surface[0];
+    const processing = catalog.surface[1];
+    const other = catalog.surface[2];
+
+    const savedBeforeIndicator =
+      'Tủ ATSH (< 1 CFU/cm²) · Chuẩn bị / Cấy mẫu (≤ 5 CFU/cm²)';
+    assert.equal(
+      findMatchingSurfacePresetLabel(savedBeforeIndicator, bsc, ['TPC', 'E. coli']),
+      'Tủ ATSH (< 1 CFU/cm²)'
+    );
+    assert.equal(
+      findMatchingSurfacePresetLabel(savedBeforeIndicator, processing, ['TPC', 'E. coli']),
+      'Chuẩn bị / Cấy mẫu (≤ 5 CFU/cm²)'
+    );
+    assert.equal(
+      findMatchingSurfacePresetLabel(savedBeforeIndicator, other, ['TPC', 'E. coli']),
+      null
+    );
+
+    const savedWithNestedParens =
+      'Tủ ATSH (< 1 CFU/cm² · E. coli: Không phát hiện (KPH)) · Khu vực khác (≤ 10 CFU/cm²)';
+    assert.equal(
+      findMatchingSurfacePresetLabel(savedWithNestedParens, bsc, ['TPC', 'E. coli', 'Salmonella spp.']),
+      'Tủ ATSH (< 1 CFU/cm² · E. coli: Không phát hiện (KPH))'
+    );
+    assert.equal(
+      findMatchingSurfacePresetLabel(savedWithNestedParens, processing, ['TPC', 'E. coli']),
+      null
+    );
+
+    // Must not falsely match a shorter preset label prefix
+    const bsc2 = { ...bsc, id: 'bsc_2', areaLabel: 'Tủ ATSH cấp II' };
+    assert.equal(
+      findMatchingSurfacePresetLabel('Tủ ATSH cấp II (< 1 CFU/cm²)', bsc),
+      null
+    );
+    assert.equal(
+      findMatchingSurfacePresetLabel('Tủ ATSH cấp II (< 1 CFU/cm²)', bsc2),
+      'Tủ ATSH cấp II (< 1 CFU/cm²)'
+    );
+  });
+
+  it('keeps multi-selected air presets matched across indicator changes via findMatchingAirPresetLabel', () => {
+    const catalog = cloneDefaultThresholdCatalog();
+    const bsc = catalog.air[0];
+    const processing = catalog.air[1];
+    const other = catalog.air[2];
+
+    const saved = `${formatAirPresetOptionLabel(bsc)} · ${formatAirPresetOptionLabel(processing)}`;
+    assert.equal(
+      findMatchingAirPresetLabel(saved, bsc, ['TPC', 'Men-Mốc', 'E. coli']),
+      formatAirPresetOptionLabel(bsc)
+    );
+    assert.equal(
+      findMatchingAirPresetLabel(saved, processing, ['TPC', 'Men-Mốc', 'E. coli']),
+      formatAirPresetOptionLabel(processing)
+    );
+    assert.equal(
+      findMatchingAirPresetLabel(saved, other, ['TPC', 'Men-Mốc']),
+      null
+    );
+  });
+
+  it('parses and toggles multi-select sampling method tokens accurately', () => {
+    const a = 'Đĩa tiếp xúc (RODAC 25 cm²)';
+    const b = 'Tăm bông (Swab 100 cm²)';
+    assert.deepEqual(parseMultiSelectTokens(''), []);
+    let value = toggleMultiSelectToken('', a);
+    assert.equal(value, a);
+    value = toggleMultiSelectToken(value, b);
+    assert.equal(value, `${a} · ${b}`);
+    assert.deepEqual(parseMultiSelectTokens(value), [a, b]);
+    // Adding duplicate keeps unique order
+    assert.deepEqual(parseMultiSelectTokens(`${a} · ${b} · ${a}`), [a, b]);
+    value = toggleMultiSelectToken(value, a);
+    assert.equal(value, b);
+    value = toggleMultiSelectToken(value, b);
+    assert.equal(value, '');
+  });
+
+  it('matches a previously truncated trailing surface preset segment for clean removal', () => {
+    const catalog = cloneDefaultThresholdCatalog();
+    const bsc = catalog.surface[0];
+    const processing = catalog.surface[1];
+    const other = catalog.surface[2];
+
+    const truncated =
+      'Tủ ATSH (TPC & Men-Mốc < 1 CFU/cm²) · Chuẩn bị / Cấy mẫu (TPC & Men-Mốc ≤ 5 CFU/cm² · Listeria spp.: Không phát h';
+    assert.equal(
+      findMatchingSurfacePresetLabel(truncated, bsc),
+      'Tủ ATSH (TPC & Men-Mốc < 1 CFU/cm²)'
+    );
+    assert.equal(
+      findMatchingSurfacePresetLabel(truncated, processing),
+      'Chuẩn bị / Cấy mẫu (TPC & Men-Mốc ≤ 5 CFU/cm² · Listeria spp.: Không phát h'
+    );
+    assert.equal(findMatchingSurfacePresetLabel(truncated, other), null);
+  });
+
+  it('resolves selected and active surface/air acceptance presets with proper precedence', () => {
+    const catalog = cloneDefaultThresholdCatalog();
+    const bscSurf = catalog.surface[0];
+    const procSurf = catalog.surface[1];
+    const otherSurf = catalog.surface[2];
+
+    const multiSurfCriteria = [
+      formatSurfacePresetOptionLabel(bscSurf),
+      formatSurfacePresetOptionLabel(otherSurf),
+    ].join(' · ');
+
+    const selectedSurf = resolveSelectedSurfacePresets(multiSurfCriteria, catalog.surface);
+    assert.deepEqual(
+      selectedSurf.map((p) => p.id),
+      [bscSurf.id, otherSurf.id]
+    );
+
+    // 1. Explicit preferredPresetId wins if present in selected presets
+    assert.equal(
+      resolveActiveSurfaceAcceptancePreset(
+        {
+          surfaceZone: 'bsc',
+          assignments: {
+            surfaceAcceptanceCriteria: multiSurfCriteria,
+            surfacePresetId: bscSurf.id,
+          },
+        },
+        catalog.surface,
+        otherSurf.id
+      )?.id,
+      otherSurf.id
+    );
+
+    // 2. Ignored preferredPresetId not in selected presets -> falls back to saved surfacePresetId
+    assert.equal(
+      resolveActiveSurfaceAcceptancePreset(
+        {
+          surfaceZone: 'bsc',
+          assignments: {
+            surfaceAcceptanceCriteria: multiSurfCriteria,
+            surfacePresetId: otherSurf.id,
+          },
+        },
+        catalog.surface,
+        procSurf.id
+      )?.id,
+      otherSurf.id
+    );
+
+    // 3. Falls back to surfaceZone match, then first selected
+    assert.equal(
+      resolveActiveSurfaceAcceptancePreset(
+        {
+          surfaceZone: 'other',
+          assignments: {
+            surfaceAcceptanceCriteria: multiSurfCriteria,
+          },
+        },
+        catalog.surface
+      )?.id,
+      otherSurf.id
+    );
+    assert.equal(
+      resolveActiveSurfaceAcceptancePreset(
+        {
+          surfaceZone: 'processing',
+          assignments: {
+            surfaceAcceptanceCriteria: multiSurfCriteria,
+          },
+        },
+        catalog.surface
+      )?.id,
+      bscSurf.id
+    );
+
+    // Air presets precedence: preferredPresetId -> airZone -> first selected
+    const bscAir = catalog.air[0];
+    const procAir = catalog.air[1];
+    const otherAir = catalog.air[2];
+    const multiAirCriteria = [
+      formatAirPresetOptionLabel(bscAir),
+      formatAirPresetOptionLabel(procAir),
+    ].join(' · ');
+
+    assert.deepEqual(
+      resolveSelectedAirPresets(multiAirCriteria, catalog.air).map((p) => p.id),
+      [bscAir.id, procAir.id]
+    );
+    assert.equal(
+      resolveActiveAirAcceptancePreset(
+        {
+          airZone: 'bsc',
+          assignments: { airAcceptanceCriteria: multiAirCriteria },
+        },
+        catalog.air,
+        procAir.id
+      )?.id,
+      procAir.id
+    );
+    assert.equal(
+      resolveActiveAirAcceptancePreset(
+        {
+          airZone: 'processing',
+          assignments: { airAcceptanceCriteria: multiAirCriteria },
+        },
+        catalog.air
+      )?.id,
+      procAir.id
+    );
+    assert.equal(
+      resolveActiveAirAcceptancePreset(
+        {
+          airZone: 'other',
+          assignments: { airAcceptanceCriteria: multiAirCriteria },
+        },
+        catalog.air,
+        otherAir.id
+      )?.id,
+      bscAir.id
+    );
+    assert.equal(
+      resolveActiveAirAcceptancePreset(
+        {
+          airZone: 'processing',
+          assignments: { airAcceptanceCriteria: '' },
+        },
+        catalog.air
+      ),
+      null
     );
   });
 });

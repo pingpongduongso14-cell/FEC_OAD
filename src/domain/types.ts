@@ -85,6 +85,19 @@ export interface CustomOvenTempLimits {
   maxTempC: number;
 }
 
+export type SamplingLocationKind = 'bsc' | 'other';
+
+export interface SamplingLocationConfig {
+  id: string;
+  kind: SamplingLocationKind;
+  code: string;
+  note?: string;
+  samplingMethod?: string;
+  pointsPerLocation?: number;
+  pointLabels?: string[];
+  acceptancePresetId?: string;
+}
+
 export interface AreaPersonnelAssignments {
   performerId?: string;
   performerName?: string;
@@ -103,6 +116,7 @@ export interface AreaPersonnelAssignments {
   tempRhExceedanceAction?: string;
   surfaceSamplingMethod?: string;
   surfaceLocationSamplingMethod?: string;
+  surfacePointsPerLocation?: number;
   surfaceLocationSamplingMethods?: Record<string, string>;
   surfaceBscSamplingMethods?: Record<string, string>;
   surfaceParameters?: string[];
@@ -111,6 +125,7 @@ export interface AreaPersonnelAssignments {
   surfaceParameterThresholds?: Record<string, string>;
   surfaceLocations?: string[];
   surfaceBscCodes?: string[];
+  surfaceLocationConfigs?: SamplingLocationConfig[];
   surfaceFrequency?: string;
   surfaceEquipmentId?: string;
   surfaceEquipmentCode?: string;
@@ -124,6 +139,7 @@ export interface AreaPersonnelAssignments {
   surfaceExceedanceAction?: string;
   airSamplingMethod?: string;
   airLocationSamplingMethod?: string;
+  airPointsPerLocation?: number;
   airLocationSamplingMethods?: Record<string, string>;
   airBscSamplingMethods?: Record<string, string>;
   airParameters?: string[];
@@ -132,6 +148,7 @@ export interface AreaPersonnelAssignments {
   airParameterThresholds?: Record<string, string>;
   airLocations?: string[];
   airBscCodes?: string[];
+  airLocationConfigs?: SamplingLocationConfig[];
   airFrequency?: string;
   airEquipmentId?: string;
   airEquipmentCode?: string;
@@ -219,6 +236,7 @@ export interface SurfaceMicroInput {
   yeastMoldCfuPerCm2: number;
   pathogenOrDnaDetected: boolean;
   disinfectionRef: string;
+  blankCfu?: number;
   customLimits?: CustomSurfaceLimits;
 }
 
@@ -431,6 +449,8 @@ export interface AccessPolicy {
   personnelCode: string;
   role: AccessRole;
   allowedLabos: LaboCode[];
+  assignedCategories?: MonitoringCategory[];
+  assignedAreaIds?: string[];
   active: boolean;
   notes: string;
   updatedAtIso: string;
@@ -454,6 +474,10 @@ export interface EffectivePermissions extends RolePermissionFlags {
   role: AccessRole;
   roleLabel: string;
   allowedLabos: LaboCode[];
+  assignedCategories: MonitoringCategory[];
+  assignedAreaIds: string[];
+  assignedEmail?: string;
+  assignedDisplayName?: string;
 }
 
 export interface PublishRecord {

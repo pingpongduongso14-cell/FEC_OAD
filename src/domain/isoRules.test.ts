@@ -96,6 +96,39 @@ test('4.2 Surface Micro (BHVS 001/1): BSC < 1, Processing <= 5, Other <= 10, Pat
   });
   assert.equal(pathogenFail.status, 'fail');
   assert.equal(pathogenFail.severity, 'critical');
+
+  const blankPass = evaluateSurfaceMicro({
+    areaId: 'vs-proc',
+    areaName: 'Xử lý mẫu',
+    zoneType: 'processing',
+    method: 'contact_plate',
+    samplePoints: 3,
+    tpcCfuPerCm2: 1,
+    yeastMoldCfuPerCm2: 0,
+    pathogenOrDnaDetected: false,
+    disinfectionRef: 'HDVS 002',
+    blankCfu: 0,
+  });
+  assert.equal(blankPass.status, 'pass');
+  assert.equal(blankPass.computedMetrics.blankCfu, 0);
+  assert.match(blankPass.summaryText, /Trắng: 0/);
+  assert.match(blankPass.thresholdText, /Mẫu trắng: 0/);
+
+  const blankFail = evaluateSurfaceMicro({
+    areaId: 'vs-proc',
+    areaName: 'Xử lý mẫu',
+    zoneType: 'processing',
+    method: 'contact_plate',
+    samplePoints: 3,
+    tpcCfuPerCm2: 1,
+    yeastMoldCfuPerCm2: 0,
+    pathogenOrDnaDetected: false,
+    disinfectionRef: 'HDVS 002',
+    blankCfu: 1,
+  });
+  assert.equal(blankFail.status, 'fail');
+  assert.equal(blankFail.severity, 'critical');
+  assert.match(blankFail.violationDetails, /Mẫu trắng/);
 });
 
 test('4.3 Air Micro (BHVS 001/2): Blank > 0 fails, Other Mold <= 5, Disinfection has 3 SOP options', () => {

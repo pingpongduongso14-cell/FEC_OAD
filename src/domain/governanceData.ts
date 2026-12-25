@@ -9,6 +9,7 @@ import {
   LabEquipmentItem,
   LaboCode,
   LabPersonnelItem,
+  MonitoringCategory,
   MonitoringLog,
   PermissionKey,
   PublishRecord,
@@ -27,6 +28,47 @@ import {
 
 export const ALL_LABO_CODES: LaboCode[] = ['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'];
 
+export const ALL_MONITORING_CATEGORIES: MonitoringCategory[] = [
+  'temp_rh',
+  'surface_micro',
+  'air_micro',
+  'uv_efficacy',
+];
+
+const VALID_MONITORING_CATEGORY_SET = new Set<string>(ALL_MONITORING_CATEGORIES);
+
+export function emailToMemberKey(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return '';
+  return normalized
+    .replace(/@/g, '_at_')
+    .replace(/\./g, '_dot_')
+    .replace(/[^a-z0-9_-]/g, '_')
+    .slice(0, 128);
+}
+
+export function sanitizeAssignedCategories(raw?: unknown): MonitoringCategory[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw
+        .map((c) => String(c || '').trim())
+        .filter((c): c is MonitoringCategory => VALID_MONITORING_CATEGORY_SET.has(c))
+    )
+  ).slice(0, 5);
+}
+
+export function sanitizeAssignedAreaIds(raw?: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw
+        .map((id) => String(id || '').trim())
+        .filter((id) => id.length >= 1 && id.length <= 64)
+    )
+  ).slice(0, 50);
+}
+
 export const ACCESS_ROLE_LABELS: Record<AccessRole, string> = {
   admin: 'Quản trị hệ thống (Admin)',
   lab_manager: 'Trưởng phòng',
@@ -41,7 +83,7 @@ export const ACCESS_ROLE_DESCRIPTIONS: Record<AccessRole, string> = {
   lab_manager: 'Quản lý toàn diện phòng thử nghiệm, Danh mục dữ liệu, ghi nhận/xóa bản ghi, phê duyệt & đóng CAPA và sao lưu hồ sơ.',
   qa_manager: 'Giám sát tuân thủ và chất lượng toàn phòng, quản lý Danh mục, phê duyệt đóng CAPA, xuất báo cáo và đồng bộ Google Sheets.',
   labo_head: 'Điều hành chuyên môn Labo được phân công, quản lý Danh mục, ghi nhận số liệu, xử lý & đóng CAPA và đồng bộ Google Sheets.',
-  analyst: 'Ghi nhận số liệu quan trắc theo phạm vi Labo được phân công, xuất báo cáo và cập nhật tiến độ xử lý CAPA.',
+  analyst: 'Thực hiện và điều chỉnh các hạng mục, khu vực được phân quyền; các hạng mục, khu vực và phân hệ khác ở chế độ chỉ xem.',
   viewer: 'Chỉ xem Dashboard, lịch sử quan trắc, báo cáo và quy trình phục vụ đánh giá nội bộ / ISO 17025.',
 };
 
@@ -301,20 +343,39 @@ export function isCustomRolePermissionsMatrix(matrix: RolePermissionsMatrix): bo
   return false;
 }
 
+export interface PermissionAssignmentScope {
+  assignedCategories?: MonitoringCategory[];
+  assignedAreaIds?: string[];
+  assignedEmail?: string;
+  assignedDisplayName?: string;
+}
+
 export function resolveEffectivePermissions(
   role: AccessRole,
   allowedLabos: LaboCode[] = ALL_LABO_CODES,
-  roleMatrix: RolePermissionsMatrix = DEFAULT_ROLE_PERMISSIONS_MATRIX
+  roleMatrix: RolePermissionsMatrix = DEFAULT_ROLE_PERMISSIONS_MATRIX,
+  assignment?: PermissionAssignmentScope
 ): EffectivePermissions {
   const safeLabos = allowedLabos.length > 0 ? allowedLabos : ALL_LABO_CODES;
   const roleLabel = ACCESS_ROLE_LABELS[role];
   const safeMatrix = sanitizeRolePermissionsMatrix(roleMatrix);
   const flags = safeMatrix[role] || DEFAULT_ROLE_PERMISSIONS_MATRIX[role];
+  const isAdminRole = role === 'admin';
 
   return {
     role,
     roleLabel,
-    allowedLabos: role === 'admin' ? ALL_LABO_CODES : safeLabos,
+    allowedLabos: isAdminRole ? ALL_LABO_CODES : safeLabos,
+    assignedCategories: isAdminRole
+      ? [...ALL_MONITORING_CATEGORIES]
+      : sanitizeAssignedCategories(assignment?.assignedCategories),
+    assignedAreaIds: isAdminRole
+      ? []
+      : sanitizeAssignedAreaIds(assignment?.assignedAreaIds),
+    ...(assignment?.assignedEmail ? { assignedEmail: assignment.assignedEmail } : {}),
+    ...(assignment?.assignedDisplayName
+      ? { assignedDisplayName: assignment.assignedDisplayName }
+      : {}),
     ...flags,
   };
 }
@@ -343,22 +404,426 @@ export function resolvePolicyForEmail(
     }
     return {
       policy: null,
-      permissions: resolveEffectivePermissions('analyst', ALL_LABO_CODES, roleMatrix),
+      permissions: resolveEffectivePermissions('analyst', ALL_LABO_CODES, roleMatrix, {
+        assignedEmail: normalized,
+      }),
       isLocked: false,
     };
   }
+  const assignmentScope: PermissionAssignmentScope = {
+    assignedCategories: matched.assignedCategories,
+    assignedAreaIds: matched.assignedAreaIds,
+    assignedEmail: matched.email,
+    assignedDisplayName: matched.displayName,
+  };
   if (!matched.active) {
     return {
       policy: matched,
-      permissions: resolveEffectivePermissions('viewer', matched.allowedLabos, roleMatrix),
+      permissions: resolveEffectivePermissions(
+        'viewer',
+        matched.allowedLabos,
+        roleMatrix,
+        assignmentScope
+      ),
       isLocked: true,
     };
   }
   return {
     policy: matched,
-    permissions: resolveEffectivePermissions(matched.role, matched.allowedLabos, roleMatrix),
+    permissions: resolveEffectivePermissions(
+      matched.role,
+      matched.allowedLabos,
+      roleMatrix,
+      assignmentScope
+    ),
     isLocked: false,
   };
+}
+
+export function isAreaAllowedForPermissions(
+  area: LabAreaConfig,
+  permissions: EffectivePermissions
+): boolean {
+  if (permissions.role === 'admin') return true;
+  const areaLabo: LaboCode = area.laboCode || (area.labType === 'micro' ? 'VSCĐ' : 'HCCĐ');
+  if (permissions.allowedLabos.length > 0 && !permissions.allowedLabos.includes(areaLabo)) {
+    return false;
+  }
+  if (permissions.assignedAreaIds.length > 0 && !permissions.assignedAreaIds.includes(area.id)) {
+    return false;
+  }
+  if (permissions.assignedCategories.length > 0) {
+    const hasOverlap = area.categories.some((cat) =>
+      permissions.assignedCategories.includes(cat)
+    );
+    if (!hasOverlap) return false;
+  }
+  return true;
+}
+
+export function filterAreasForPermissions(
+  areas: LabAreaConfig[],
+  permissions: EffectivePermissions
+): LabAreaConfig[] {
+  if (permissions.role === 'admin') return areas;
+  return areas.filter((area) => isAreaAllowedForPermissions(area, permissions));
+}
+
+export function filterCategoriesForPermissions(
+  permissions: EffectivePermissions,
+  scopedAreas?: LabAreaConfig[]
+): MonitoringCategory[] {
+  if (permissions.role === 'admin') return [...ALL_MONITORING_CATEGORIES];
+  const baseAllowed =
+    permissions.assignedCategories.length > 0
+      ? ALL_MONITORING_CATEGORIES.filter((cat) => permissions.assignedCategories.includes(cat))
+      : [...ALL_MONITORING_CATEGORIES];
+
+  if (!scopedAreas) return baseAllowed;
+  if (permissions.assignedAreaIds.length === 0 && permissions.allowedLabos.length === ALL_LABO_CODES.length) {
+    return baseAllowed;
+  }
+  // Keep categories explicitly assigned even if an area list is empty, or intersect with area categories when assigned areas exist
+  if (scopedAreas.length === 0) return permissions.assignedCategories.length > 0 ? baseAllowed : [];
+  const areaCats = new Set<MonitoringCategory>();
+  for (const area of scopedAreas) {
+    for (const cat of area.categories) {
+      areaCats.add(cat);
+    }
+  }
+  const intersected = baseAllowed.filter((cat) => areaCats.has(cat));
+  return intersected.length > 0 ? intersected : baseAllowed;
+}
+
+export function filterLogsForPermissions(
+  logs: MonitoringLog[],
+  areas: LabAreaConfig[],
+  permissions: EffectivePermissions
+): MonitoringLog[] {
+  if (permissions.role === 'admin') return logs;
+  const scopedAreaIds = new Set(filterAreasForPermissions(areas, permissions).map((a) => a.id));
+  const areaById = new Map(areas.map((a) => [a.id, a]));
+  const restrictedByArea = permissions.assignedAreaIds.length > 0;
+  const restrictedByCat = permissions.assignedCategories.length > 0;
+
+  return logs.filter((log) => {
+    if (restrictedByCat && !permissions.assignedCategories.includes(log.category)) {
+      return false;
+    }
+    if (restrictedByArea) {
+      return scopedAreaIds.has(log.areaId);
+    }
+    const matchedArea = areaById.get(log.areaId);
+    if (matchedArea) {
+      return scopedAreaIds.has(matchedArea.id);
+    }
+    // Fallback for logs whose areaId was removed: check allowedLabos using labType
+    if (permissions.allowedLabos.length < ALL_LABO_CODES.length) {
+      const hasMicro = permissions.allowedLabos.some((l) => l === 'VSCĐ' || l === 'SHPT');
+      const hasChem = permissions.allowedLabos.some((l) => l === 'HCCĐ' || l === 'PTTP');
+      if (log.labType === 'micro' && !hasMicro) return false;
+      if (log.labType === 'chem' && !hasChem) return false;
+    }
+    return true;
+  });
+}
+
+export function filterCapasForPermissions(
+  capas: CapaTicket[],
+  areas: LabAreaConfig[],
+  permissions: EffectivePermissions
+): CapaTicket[] {
+  if (permissions.role === 'admin') return capas;
+  const scopedAreas = filterAreasForPermissions(areas, permissions);
+  const scopedAreaNames = new Set(scopedAreas.map((a) => a.name.trim().toLowerCase()));
+  const restrictedByArea = permissions.assignedAreaIds.length > 0;
+  const restrictedByCat = permissions.assignedCategories.length > 0;
+
+  return capas.filter((capa) => {
+    if (restrictedByCat && !permissions.assignedCategories.includes(capa.category)) {
+      return false;
+    }
+    if (restrictedByArea) {
+      return scopedAreaNames.has(capa.areaName.trim().toLowerCase());
+    }
+    const matchedArea = areas.find(
+      (a) => a.name.trim().toLowerCase() === capa.areaName.trim().toLowerCase()
+    );
+    if (matchedArea) {
+      return scopedAreaNames.has(matchedArea.name.trim().toLowerCase());
+    }
+    if (permissions.allowedLabos.length < ALL_LABO_CODES.length) {
+      const hasMicro = permissions.allowedLabos.some((l) => l === 'VSCĐ' || l === 'SHPT');
+      const hasChem = permissions.allowedLabos.some((l) => l === 'HCCĐ' || l === 'PTTP');
+      if (capa.labType === 'micro' && !hasMicro) return false;
+      if (capa.labType === 'chem' && !hasChem) return false;
+    }
+    return true;
+  });
+}
+
+export function hasRestrictedAssignmentScope(permissions: EffectivePermissions): boolean {
+  if (permissions.role === 'admin') return false;
+  return (
+    permissions.assignedCategories.length > 0 ||
+    permissions.assignedAreaIds.length > 0 ||
+    permissions.allowedLabos.length < ALL_LABO_CODES.length
+  );
+}
+
+export function isCategoryAssignedForPermissions(
+  category: MonitoringCategory,
+  permissions: EffectivePermissions
+): boolean {
+  if (permissions.role === 'admin') return true;
+  if (permissions.assignedCategories.length === 0) return true;
+  return permissions.assignedCategories.includes(category);
+}
+
+export function canEditAreaCategoryForPermissions(
+  area: LabAreaConfig | null | undefined,
+  category: MonitoringCategory,
+  permissions: EffectivePermissions
+): boolean {
+  if (!permissions.canRecordLogs) return false;
+  if (permissions.role === 'admin') return true;
+  if (!isCategoryAssignedForPermissions(category, permissions)) return false;
+  if (!area) return true;
+  const areaLabo: LaboCode = area.laboCode || (area.labType === 'micro' ? 'VSCĐ' : 'HCCĐ');
+  if (permissions.allowedLabos.length > 0 && !permissions.allowedLabos.includes(areaLabo)) {
+    return false;
+  }
+  if (permissions.assignedAreaIds.length > 0 && !permissions.assignedAreaIds.includes(area.id)) {
+    return false;
+  }
+  return true;
+}
+
+export function canEditLogForPermissions(
+  log: MonitoringLog,
+  areas: LabAreaConfig[],
+  permissions: EffectivePermissions
+): boolean {
+  if (!permissions.canRecordLogs) return false;
+  if (permissions.role === 'admin') return true;
+  if (!isCategoryAssignedForPermissions(log.category, permissions)) return false;
+  const matchedArea = areas.find((a) => a.id === log.areaId);
+  if (matchedArea) {
+    return canEditAreaCategoryForPermissions(matchedArea, log.category, permissions);
+  }
+  if (permissions.assignedAreaIds.length > 0) return false;
+  if (permissions.allowedLabos.length < ALL_LABO_CODES.length) {
+    const hasMicro = permissions.allowedLabos.some((l) => l === 'VSCĐ' || l === 'SHPT');
+    const hasChem = permissions.allowedLabos.some((l) => l === 'HCCĐ' || l === 'PTTP');
+    if (log.labType === 'micro' && !hasMicro) return false;
+    if (log.labType === 'chem' && !hasChem) return false;
+  }
+  return true;
+}
+
+export function canEditCapaForPermissions(
+  capa: CapaTicket,
+  areas: LabAreaConfig[],
+  permissions: EffectivePermissions
+): boolean {
+  if (!permissions.canUpdateCapa) return false;
+  if (capa.status === 'closed') return false;
+  if (permissions.role === 'admin') return true;
+  if (!isCategoryAssignedForPermissions(capa.category, permissions)) return false;
+  const matchedArea = areas.find(
+    (a) => a.name.trim().toLowerCase() === capa.areaName.trim().toLowerCase()
+  );
+  if (matchedArea) {
+    const areaLabo: LaboCode =
+      matchedArea.laboCode || (matchedArea.labType === 'micro' ? 'VSCĐ' : 'HCCĐ');
+    if (permissions.allowedLabos.length > 0 && !permissions.allowedLabos.includes(areaLabo)) {
+      return false;
+    }
+    if (
+      permissions.assignedAreaIds.length > 0 &&
+      !permissions.assignedAreaIds.includes(matchedArea.id)
+    ) {
+      return false;
+    }
+    return true;
+  }
+  if (permissions.assignedAreaIds.length > 0) return false;
+  if (permissions.allowedLabos.length < ALL_LABO_CODES.length) {
+    const hasMicro = permissions.allowedLabos.some((l) => l === 'VSCĐ' || l === 'SHPT');
+    const hasChem = permissions.allowedLabos.some((l) => l === 'HCCĐ' || l === 'PTTP');
+    if (capa.labType === 'micro' && !hasMicro) return false;
+    if (capa.labType === 'chem' && !hasChem) return false;
+  }
+  return true;
+}
+
+function normalizeMatchText(value?: string): string {
+  return (value || '').trim().toLowerCase();
+}
+
+export function inferAssignedAreasFromPersonnel(
+  person: { id?: string; code?: string; fullName?: string },
+  areas: LabAreaConfig[]
+): string[] {
+  const personId = normalizeMatchText(person.id);
+  const personName = normalizeMatchText(person.fullName);
+  const personCode = normalizeMatchText(person.code);
+  if (!personId && !personName && !personCode) return [];
+
+  const matchedIds: string[] = [];
+  for (const area of areas) {
+    const a = area.assignments;
+    if (!a) continue;
+    const candidateIds = [
+      a.performerId,
+      a.supervisorId,
+      a.approverId,
+      a.tempRhPerformerId,
+      a.tempRhApproverId,
+      a.surfacePerformerId,
+      a.surfaceApproverId,
+      a.airPerformerId,
+      a.airApproverId,
+      a.uvPerformerId,
+      a.uvApproverId,
+    ].map(normalizeMatchText);
+
+    const candidateNames = [
+      a.performerName,
+      a.supervisorName,
+      a.approverName,
+      a.tempRhPerformerName,
+      a.tempRhApproverName,
+      a.surfacePerformerName,
+      a.surfaceApproverName,
+      a.airPerformerName,
+      a.airApproverName,
+      a.uvPerformerName,
+      a.uvApproverName,
+    ].map(normalizeMatchText);
+
+    const matchedById = Boolean(personId && candidateIds.includes(personId));
+    const matchedByName = Boolean(
+      personName && candidateNames.some((n) => n && (n === personName || n.includes(personName)))
+    );
+    const matchedByCode = Boolean(
+      personCode && candidateNames.some((n) => n && n.includes(personCode))
+    );
+
+    if (matchedById || matchedByName || matchedByCode) {
+      matchedIds.push(area.id);
+    }
+  }
+  return Array.from(new Set(matchedIds));
+}
+
+export function inferAssignedCategoriesFromAreas(
+  areaIds: string[],
+  areas: LabAreaConfig[],
+  person?: { id?: string; fullName?: string }
+): MonitoringCategory[] {
+  const idSet = new Set(areaIds);
+  const personId = normalizeMatchText(person?.id);
+  const personName = normalizeMatchText(person?.fullName);
+  const explicitCats = new Set<MonitoringCategory>();
+  const areaCats = new Set<MonitoringCategory>();
+
+  for (const area of areas) {
+    if (!idSet.has(area.id)) continue;
+    for (const cat of area.categories) {
+      if (VALID_MONITORING_CATEGORY_SET.has(cat)) {
+        areaCats.add(cat);
+      }
+    }
+    const a = area.assignments;
+    if (!a || (!personId && !personName)) continue;
+
+    const matchesCategory = (pId?: string, pName?: string) =>
+      Boolean(
+        (personId && normalizeMatchText(pId) === personId) ||
+          (personName && normalizeMatchText(pName) === personName)
+      );
+
+    if (matchesCategory(a.tempRhPerformerId, a.tempRhPerformerName) || matchesCategory(a.tempRhApproverId, a.tempRhApproverName)) {
+      explicitCats.add('temp_rh');
+    }
+    if (matchesCategory(a.surfacePerformerId, a.surfacePerformerName) || matchesCategory(a.surfaceApproverId, a.surfaceApproverName)) {
+      explicitCats.add('surface_micro');
+    }
+    if (matchesCategory(a.airPerformerId, a.airPerformerName) || matchesCategory(a.airApproverId, a.airApproverName)) {
+      explicitCats.add('air_micro');
+    }
+    if (matchesCategory(a.uvPerformerId, a.uvPerformerName) || matchesCategory(a.uvApproverId, a.uvApproverName)) {
+      explicitCats.add('uv_efficacy');
+    }
+  }
+
+  const chosen = explicitCats.size > 0 ? explicitCats : areaCats;
+  return ALL_MONITORING_CATEGORIES.filter((cat) => chosen.has(cat));
+}
+
+export function syncPoliciesFromAreaAssignments(
+  policies: AccessPolicy[],
+  areas: LabAreaConfig[],
+  personnel: LabPersonnelItem[]
+): { updatedPolicies: AccessPolicy[]; changedCount: number } {
+  const nowIso = new Date().toISOString();
+  let changedCount = 0;
+
+  const updatedPolicies = policies.map((policy) => {
+    if (policy.role === 'admin') return policy;
+    const matchedPerson = personnel.find(
+      (person) =>
+        (policy.personnelCode &&
+          normalizeMatchText(person.code) === normalizeMatchText(policy.personnelCode)) ||
+        normalizeMatchText(person.fullName) === normalizeMatchText(policy.displayName)
+    );
+    const inferredAreaIds = inferAssignedAreasFromPersonnel(
+      {
+        id: matchedPerson?.id,
+        code: policy.personnelCode || matchedPerson?.code,
+        fullName: matchedPerson?.fullName || policy.displayName,
+      },
+      areas
+    );
+    if (inferredAreaIds.length === 0) return policy;
+
+    const inferredCategories = inferAssignedCategoriesFromAreas(
+      inferredAreaIds,
+      areas,
+      matchedPerson || { fullName: policy.displayName }
+    );
+    const inferredLabos = Array.from(
+      new Set(
+        areas
+          .filter((a) => inferredAreaIds.includes(a.id))
+          .map((a) => a.laboCode || (a.labType === 'micro' ? 'VSCĐ' : 'HCCĐ'))
+      )
+    ) as LaboCode[];
+
+    const prevAreaIds = sanitizeAssignedAreaIds(policy.assignedAreaIds).sort().join(',');
+    const nextAreaIds = [...inferredAreaIds].sort().join(',');
+    const prevCats = sanitizeAssignedCategories(policy.assignedCategories).sort().join(',');
+    const nextCats = [...inferredCategories].sort().join(',');
+    const nextLabos = inferredLabos.length > 0 ? inferredLabos : policy.allowedLabos;
+    const prevLabos = [...policy.allowedLabos].sort().join(',');
+    const nextLabosKey = [...nextLabos].sort().join(',');
+
+    if (prevAreaIds === nextAreaIds && prevCats === nextCats && prevLabos === nextLabosKey) {
+      return policy;
+    }
+
+    changedCount += 1;
+    return {
+      ...policy,
+      allowedLabos: nextLabos,
+      assignedAreaIds: inferredAreaIds,
+      assignedCategories: inferredCategories,
+      updatedAtIso: nowIso,
+    };
+  });
+
+  return { updatedPolicies, changedCount };
 }
 
 export interface AccessPolicyDraft {
@@ -368,6 +833,8 @@ export interface AccessPolicyDraft {
   personnelCode: string;
   role: AccessRole;
   allowedLabos: LaboCode[];
+  assignedCategories?: MonitoringCategory[];
+  assignedAreaIds?: string[];
   active: boolean;
   notes: string;
 }
@@ -402,6 +869,9 @@ export function validateAccessPolicyDraft(
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
 
+  const assignedCategories = sanitizeAssignedCategories(draft.assignedCategories);
+  const assignedAreaIds = sanitizeAssignedAreaIds(draft.assignedAreaIds);
+
   return {
     ok: true,
     policy: {
@@ -411,6 +881,8 @@ export function validateAccessPolicyDraft(
       personnelCode,
       role: draft.role,
       allowedLabos: Array.from(new Set(draft.allowedLabos)),
+      ...(assignedCategories.length > 0 ? { assignedCategories } : {}),
+      ...(assignedAreaIds.length > 0 ? { assignedAreaIds } : {}),
       active: draft.active,
       notes: sanitizeString(draft.notes || '', 300),
       updatedAtIso: new Date().toISOString(),

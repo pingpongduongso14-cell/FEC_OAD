@@ -8,14 +8,13 @@ import {
   Database,
   ExternalLink,
   FileBarChart2,
-  FileSpreadsheet,
-  FolderKanban,
   HardDriveDownload,
   LayoutDashboard,
   Loader2,
   Lock,
   LogIn,
   LogOut,
+  Mail,
   Menu,
   Plus,
   RefreshCw,
@@ -26,17 +25,22 @@ import {
   X,
 } from 'lucide-react';
 import { AccessControlView } from './components/AccessControlView';
+import { AuthModal, AuthModalTab } from './components/AuthModal';
 import { BackupPublishView } from './components/BackupPublishView';
 import { CapaWorkspaceView } from './components/CapaWorkspaceView';
 import { DashboardView } from './components/DashboardView';
-import { CatalogTab, DataCatalogView } from './components/DataCatalogView';
+import { CatalogTab } from './components/DataCatalogView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { GoogleSheetsView } from './components/GoogleSheetsView';
 import { MonitoringEntryView } from './components/MonitoringEntryView';
 import { ReportsView } from './components/ReportsView';
 import { SopFlowchartView } from './components/SopFlowchartView';
 import { AppTab, MonitoringCategory } from './domain/types';
 import { formatSavedTimeVi } from './domain/dataPersistence';
+import {
+  filterAreasForPermissions,
+  filterCategoriesForPermissions,
+} from './domain/governanceData';
+import { loadMonitoringPreferences } from './domain/monitoringPreferences';
 import { FIRESTORE_PRICING_URL, FIRESTORE_UPGRADE_URL } from './lib/firebase';
 import { LabStoreProvider, useLabStore } from './lib/labStore';
 
@@ -54,13 +58,13 @@ const VALID_TABS: AppTab[] = [
 
 const TAB_TITLES: Record<AppTab, string> = {
   dashboard: 'Dashboard',
-  monitoring: 'Ghi nhận Kiểm soát & Sổ theo dõi',
+  monitoring: 'Ghi nhận kiểm soát & Danh mục dữ liệu',
   capa: 'Cảnh báo & Khắc phục Vượt ngưỡng (CAPA)',
   reports: 'Báo cáo Tuân thủ Tự động ISO 17025/GLP',
-  catalog: 'Danh mục Dữ liệu chuẩn (Master Data)',
+  catalog: 'Ghi nhận kiểm soát & Danh mục dữ liệu',
   sop: 'Lưu đồ Hướng dẫn Kiểm soát điều kiện và tiện nghi',
-  backup: 'Sao lưu & Xuất bản Ứng dụng',
-  sheets: 'Đồng bộ Google Sheets',
+  backup: 'Sao lưu, Google Sheets & Xuất bản',
+  sheets: 'Sao lưu, Google Sheets & Xuất bản',
   access: 'Phân quyền Đăng nhập & Vai trò (RBAC)',
 };
 
@@ -69,6 +73,8 @@ function readInitialTabFromUrl(): AppTab {
     const params = new URLSearchParams(window.location.search);
     const tab = params.get('tab') as AppTab | null;
     if (tab && VALID_TABS.includes(tab)) {
+      if (tab === 'catalog') return 'monitoring';
+      if (tab === 'sheets') return 'backup';
       return tab;
     }
   } catch {
@@ -77,10 +83,20 @@ function readInitialTabFromUrl(): AppTab {
   return 'dashboard';
 }
 
+function readInitialBackupSubTabFromUrl(): 'backup' | 'sheets' {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('tab') === 'sheets' ? 'sheets' : 'backup';
+  } catch {
+    return 'backup';
+  }
+}
+
 function LabComfortShell() {
   const {
     user,
     isCloudMode,
+    needsEmailVerification,
     quotaExceeded,
     loadingData,
     syncNotice,
@@ -97,14 +113,23 @@ function LabComfortShell() {
     publishRecords,
     sheetsConfig,
     activeRoleOverride,
+    previewPolicyId,
+    previewPolicy,
     effectivePermissions,
     isAccountLocked,
     setActiveRoleOverride,
+    setPreviewPolicyId,
     signInWithGoogle,
+    signInWithEmail,
+    registerWithEmail,
+    sendPasswordReset,
+    resendVerificationEmail,
+    refreshEmailVerification,
     reauthorizeGoogleSheets,
     invalidateSheetsToken,
     signOutUser,
     recordMonitoringLog,
+    updateMonitoringLog,
     updateCapaTicket,
     saveComplianceReport,
     deleteLog,
@@ -153,12 +178,58 @@ function LabComfortShell() {
   } = useLabStore();
 
   const [activeTab, setActiveTab] = useState<AppTab>(() => readInitialTabFromUrl());
+  const [backupSubTab, setBackupSubTab] = useState<'backup' | 'sheets'>(() =>
+    readInitialBackupSubTabFromUrl()
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
-  const [monCategory, setMonCategory] = useState<MonitoringCategory>('temp_rh');
+  const [monCategory, setMonCategory] = useState<MonitoringCategory>(() => {
+    const prefs = loadMonitoringPreferences();
+    return prefs.lastCategory || 'temp_rh';
+  });
   const [monAreaId, setMonAreaId] = useState<string | undefined>(undefined);
   const [selectedCapaId, setSelectedCapaId] = useState<string | undefined>(undefined);
-  const [catalogSubTab, setCatalogSubTab] = useState<CatalogTab>('areas');
+  const [catalogFocusTarget, setCatalogFocusTarget] = useState<{
+    areaId?: string;
+    focusField?: 'surface_sampling_method';
+    token: number;
+  } | null>(null);
   const [justSavedPulse, setJustSavedPulse] = useState<boolean>(false);
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('login');
+  const [verifyBusy, setVerifyBusy] = useState<boolean>(false);
+  const [resendBusy, setResendBusy] = useState<boolean>(false);
+
+  const openAuthModal = (tab: AuthModalTab = 'login') => {
+    setAuthModalTab(tab);
+    setAuthModalOpen(true);
+    setMobileMenuOpen(false);
+  };
+
+  const handleResendVerification = async () => {
+    setResendBusy(true);
+    try {
+      const res = await resendVerificationEmail();
+      if (!res.ok && res.error) {
+        showNotice(res.error);
+      }
+    } finally {
+      setResendBusy(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    setVerifyBusy(true);
+    try {
+      const res = await refreshEmailVerification();
+      if (!res.ok && res.error) {
+        showNotice(res.error);
+      } else if (!res.verified && res.error) {
+        showNotice(res.error);
+      }
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
 
   const savedTimeShort = useMemo(() => formatSavedTimeVi(lastSavedAtIso), [lastSavedAtIso]);
 
@@ -184,10 +255,22 @@ function LabComfortShell() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [saveStatus, saveAllChangesNow]);
 
+  const scopedAreas = useMemo(
+    () => filterAreasForPermissions(areas, effectivePermissions),
+    [areas, effectivePermissions]
+  );
+
+  const allowedCategories = useMemo(
+    () => filterCategoriesForPermissions(effectivePermissions, scopedAreas),
+    [effectivePermissions, scopedAreas]
+  );
+
   const openCapaCount = useMemo(
     () => capas.filter((c) => c.status !== 'closed').length,
     [capas]
   );
+
+  const isPreviewActive = Boolean(activeRoleOverride || previewPolicyId);
 
   const handleNavigate = (
     tab: AppTab,
@@ -196,17 +279,41 @@ function LabComfortShell() {
       areaId?: string;
       capaId?: string;
       catalogTab?: CatalogTab;
+      catalogFocus?: {
+        areaId?: string;
+        focusField?: 'surface_sampling_method';
+      };
     }
   ) => {
+    const resolvedTab: AppTab =
+      tab === 'catalog' ? 'monitoring' : tab === 'sheets' ? 'backup' : tab;
+    if (tab === 'sheets') {
+      setBackupSubTab('sheets');
+    } else if (tab === 'backup') {
+      setBackupSubTab('backup');
+    }
     if (options?.category) setMonCategory(options.category);
-    setMonAreaId(options?.areaId);
+    if (resolvedTab === 'monitoring' || options?.areaId !== undefined) {
+      setMonAreaId(options?.areaId);
+    }
     if (options?.capaId) setSelectedCapaId(options.capaId);
-    if (options?.catalogTab) setCatalogSubTab(options.catalogTab);
-    setActiveTab(tab);
+    if (options?.catalogFocus) {
+      setCatalogFocusTarget({
+        ...options.catalogFocus,
+        token: Date.now(),
+      });
+    } else if (tab === 'catalog') {
+      setCatalogFocusTarget({
+        token: Date.now(),
+      });
+    } else if (resolvedTab !== 'monitoring') {
+      setCatalogFocusTarget(null);
+    }
+    setActiveTab(resolvedTab);
     setMobileMenuOpen(false);
     try {
       const url = new URL(window.location.href);
-      url.searchParams.set('tab', tab);
+      url.searchParams.set('tab', tab === 'sheets' ? 'sheets' : resolvedTab);
       window.history.replaceState({}, '', url.toString());
     } catch {
       // Ignore history API restrictions
@@ -220,22 +327,25 @@ function LabComfortShell() {
     icon: React.ComponentType<{ className?: string }>;
     counter?: number;
     section?: 'ops' | 'system';
+    visible?: boolean;
   }[] = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, section: 'ops' },
-    { id: 'monitoring', label: 'Ghi nhận kiểm soát', icon: ClipboardList, section: 'ops' },
-    { id: 'capa', label: 'Cảnh báo & CAPA', icon: ShieldAlert, counter: openCapaCount, section: 'ops' },
-    { id: 'reports', label: 'Báo cáo tự động', icon: FileBarChart2, section: 'ops' },
-    { id: 'catalog', label: 'Danh mục dữ liệu', icon: FolderKanban, section: 'ops' },
-    { id: 'sop', label: 'Quy trình', icon: BookOpen, section: 'ops' },
-    { id: 'backup', label: 'Sao lưu & Xuất bản', icon: HardDriveDownload, section: 'system' },
-    { id: 'sheets', label: 'Google Sheets', icon: FileSpreadsheet, section: 'system' },
-    { id: 'access', label: 'Phân quyền đăng nhập', icon: ShieldCheck, section: 'system' },
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, section: 'ops', visible: true },
+    { id: 'monitoring', label: 'Ghi nhận kiểm soát', icon: ClipboardList, section: 'ops', visible: true },
+    { id: 'capa', label: 'Cảnh báo & CAPA', icon: ShieldAlert, counter: openCapaCount, section: 'ops', visible: true },
+    { id: 'reports', label: 'Báo cáo tự động', icon: FileBarChart2, section: 'ops', visible: effectivePermissions.canExportReports },
+    { id: 'sop', label: 'Quy trình', icon: BookOpen, section: 'ops', visible: true },
+    { id: 'backup', label: 'Sao lưu & Xuất bản', icon: HardDriveDownload, section: 'system', visible: effectivePermissions.canBackupPublish || effectivePermissions.canSyncSheets },
+    { id: 'access', label: 'Phân quyền đăng nhập', icon: ShieldCheck, section: 'system', visible: effectivePermissions.canManageAccess || isPreviewActive },
   ];
 
-  const opsNavItems = navItems.filter((i) => i.section === 'ops');
-  const systemNavItems = navItems.filter((i) => i.section === 'system');
+  const opsNavItems = navItems.filter((i) => i.section === 'ops' && i.visible !== false);
+  const systemNavItems = navItems.filter((i) => i.section === 'system' && i.visible !== false);
 
-  const defaultAnalyst = user?.displayName || 'KTV. Nguyễn Minh Anh';
+  const defaultAnalyst =
+    previewPolicy?.displayName ||
+    effectivePermissions.assignedDisplayName ||
+    user?.displayName ||
+    'KTV. Nguyễn Minh Anh';
 
   const renderNavButton = (item: (typeof navItems)[number], compactMobile = false) => {
     const Icon = item.icon;
@@ -304,7 +414,12 @@ function LabComfortShell() {
               {isCloudMode ? (
                 <>
                   <Cloud className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                  <span className="truncate">{user?.displayName || 'Tài khoản Google'}</span>
+                  <span className="truncate">{user?.displayName || user?.email || 'Tài khoản Cloud'}</span>
+                </>
+              ) : user && needsEmailVerification ? (
+                <>
+                  <Mail className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="truncate">{user.displayName || user.email || 'Chờ xác minh email'}</span>
                 </>
               ) : user && quotaExceeded ? (
                 <>
@@ -355,11 +470,12 @@ function LabComfortShell() {
             <div className="flex flex-col gap-1.5">
               <button
                 type="button"
-                onClick={() => void signInWithGoogle()}
+                data-testid="sidebar-login-btn"
+                onClick={() => openAuthModal('login')}
                 className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:border-teal-700 rounded-md transition-colors"
               >
                 <LogIn className="w-3.5 h-3.5 text-teal-700" />
-                Đăng nhập Google Cloud
+                Đăng nhập / Đăng ký
               </button>
               <button
                 type="button"
@@ -432,16 +548,16 @@ function LabComfortShell() {
                   className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  Đăng xuất ({user.displayName || 'Google'})
+                  Đăng xuất ({user.displayName || user.email || 'Tài khoản'})
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => void signInWithGoogle()}
+                  onClick={() => openAuthModal('login')}
                   className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-teal-700 rounded-md"
                 >
                   <LogIn className="w-3.5 h-3.5" />
-                  Đăng nhập Google Cloud
+                  Đăng nhập / Đăng ký
                 </button>
               )}
             </div>
@@ -468,14 +584,14 @@ function LabComfortShell() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {activeRoleOverride && (
+            {isPreviewActive && (
               <button
                 type="button"
                 onClick={() => handleNavigate('access')}
                 className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md whitespace-nowrap"
               >
                 <Lock className="w-3 h-3" />
-                {effectivePermissions.roleLabel}
+                {previewPolicy ? previewPolicy.displayName : effectivePermissions.roleLabel}
               </button>
             )}
             <button
@@ -537,23 +653,75 @@ function LabComfortShell() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
-          {(isAccountLocked || !effectivePermissions.canRecordLogs) && (
-            <div className="no-print mb-5 px-4 py-2.5 bg-amber-50 border border-amber-200 text-amber-900 text-xs rounded-md flex items-center justify-between gap-3">
-              <span className="flex items-center gap-2">
+          {(isAccountLocked || !effectivePermissions.canRecordLogs || isPreviewActive) && (
+            <div
+              data-testid="role-preview-banner"
+              className="no-print mb-5 px-4 py-2.5 bg-amber-50 border border-amber-200 text-amber-900 text-xs rounded-md flex items-center justify-between gap-3"
+            >
+              <span className="flex items-center gap-2 min-w-0">
                 <Lock className="w-4 h-4 text-amber-700 shrink-0" />
-                {isAccountLocked
-                  ? 'Tài khoản này đang bị tạm khóa trong Phân quyền đăng nhập — ứng dụng chuyển sang chế độ chỉ xem.'
-                  : `Đang áp dụng vai trò ${effectivePermissions.roleLabel} (chế độ chỉ xem cho đánh giá ISO 17025).`}
+                <span className="truncate">
+                  {isAccountLocked
+                    ? 'Tài khoản này đang bị tạm khóa trong Phân quyền đăng nhập — ứng dụng chuyển sang chế độ chỉ xem.'
+                    : previewPolicy
+                      ? `Đang xem thử tài khoản ${previewPolicy.displayName} (${effectivePermissions.roleLabel}) — thực hiện/điều chỉnh ${scopedAreas.length} khu vực, ${allowedCategories.length} hạng mục được phân quyền; còn lại chỉ xem.`
+                      : `Đang áp dụng vai trò ${effectivePermissions.roleLabel}${!effectivePermissions.canRecordLogs ? ' (chế độ chỉ xem cho đánh giá ISO 17025).' : ` · Phạm vi Labo: ${effectivePermissions.allowedLabos.join(', ')}.`}`}
+                </span>
               </span>
-              {activeRoleOverride && (
+              {isPreviewActive && (
                 <button
                   type="button"
-                  onClick={() => setActiveRoleOverride(null)}
+                  data-testid="exit-preview-btn"
+                  onClick={() => {
+                    setActiveRoleOverride(null);
+                    setPreviewPolicyId(null);
+                  }}
                   className="font-semibold text-amber-900 underline whitespace-nowrap shrink-0"
                 >
                   Trở về quyền gốc
                 </button>
               )}
+            </div>
+          )}
+
+          {user && needsEmailVerification && (
+            <div
+              data-testid="email-verify-banner"
+              className="no-print mb-5 px-4 py-3.5 bg-teal-50 border border-teal-200 text-teal-950 text-xs rounded-md flex flex-col md:flex-row md:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5">
+                <Mail className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-teal-950">
+                    Vui lòng xác minh địa chỉ email {user.email}
+                  </p>
+                  <p className="text-teal-900 leading-relaxed">
+                    Hệ thống đã gửi liên kết xác minh vào hộp thư của bạn (kiểm tra cả mục Spam/Junk).
+                    Tài khoản tạm ở chế độ chỉ xem cho đến khi email được xác minh để bảo vệ dữ liệu
+                    phòng thử nghiệm.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={verifyBusy}
+                  onClick={() => void handleRefreshVerification()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-60"
+                >
+                  {verifyBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                  Tôi đã xác minh
+                </button>
+                <button
+                  type="button"
+                  disabled={resendBusy}
+                  onClick={() => void handleResendVerification()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-900 bg-white border border-teal-300 hover:bg-teal-100 rounded-md disabled:opacity-60"
+                >
+                  {resendBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                  Gửi lại email
+                </button>
+              </div>
             </div>
           )}
 
@@ -644,23 +812,38 @@ function LabComfortShell() {
                   equipment={equipment}
                   personnel={personnel}
                   standards={standards}
+                  allowedCategories={allowedCategories}
+                  effectivePermissions={effectivePermissions}
                   initialCategory={monCategory}
                   initialAreaId={monAreaId}
+                  onCategoryChange={setMonCategory}
                   defaultAnalystName={defaultAnalyst}
                   onRecordLog={recordMonitoringLog}
+                  onUpdateLog={updateMonitoringLog}
                   onDeleteLog={deleteLog}
                   onDeleteLogsByCategory={deleteLogsByCategory}
                   canRecordLogs={effectivePermissions.canRecordLogs}
                   canDeleteLogs={effectivePermissions.canDeleteLogs}
                   onOpenCapa={(capaId) => handleNavigate('capa', { capaId })}
-                  onOpenCatalog={(subTab) =>
-                    handleNavigate('catalog', { catalogTab: subTab || 'areas' })
-                  }
+                  onUpsertArea={upsertArea}
+                  onDeleteArea={deleteArea}
+                  onUpsertEquipment={upsertEquipment}
+                  onDeleteEquipment={deleteEquipment}
+                  onUpsertPersonnel={upsertPersonnel}
+                  onDeletePersonnel={deletePersonnel}
+                  onUpsertStandard={upsertStandard}
+                  onDeleteStandard={deleteStandard}
+                  onResetStandards={resetStandardsToDefault}
+                  canManageCatalog={effectivePermissions.canManageCatalog}
+                  catalogFocusTarget={catalogFocusTarget}
+                  onConsumeCatalogFocusTarget={() => setCatalogFocusTarget(null)}
                 />
               )}
               {activeTab === 'capa' && (
                 <CapaWorkspaceView
                   capas={capas}
+                  areas={areas}
+                  effectivePermissions={effectivePermissions}
                   initialCapaId={selectedCapaId}
                   canUpdateCapa={effectivePermissions.canUpdateCapa}
                   canCloseCapa={effectivePermissions.canCloseCapa}
@@ -674,28 +857,6 @@ function LabComfortShell() {
                   savedReports={reports}
                   defaultPreparedBy={defaultAnalyst}
                   onSaveReport={saveComplianceReport}
-                />
-              )}
-              {activeTab === 'catalog' && (
-                <DataCatalogView
-                  areas={areas}
-                  equipment={equipment}
-                  personnel={personnel}
-                  standards={standards}
-                  initialSubTab={catalogSubTab}
-                  onUpsertArea={upsertArea}
-                  onDeleteArea={deleteArea}
-                  onUpsertEquipment={upsertEquipment}
-                  onDeleteEquipment={deleteEquipment}
-                  onUpsertPersonnel={upsertPersonnel}
-                  onDeletePersonnel={deletePersonnel}
-                  onUpsertStandard={upsertStandard}
-                  onDeleteStandard={deleteStandard}
-                  onResetStandards={resetStandardsToDefault}
-                  canManageCatalog={effectivePermissions.canManageCatalog}
-                  onQuickMonitorArea={(cat, areaId) =>
-                    handleNavigate('monitoring', { category: cat, areaId })
-                  }
                 />
               )}
               {activeTab === 'sop' && (
@@ -742,24 +903,21 @@ function LabComfortShell() {
                   onOverwriteCloudNow={overwriteCloudNow}
                   onDismissPendingLocalSnapshot={dismissPendingLocalSnapshot}
                   onSignInGoogle={signInWithGoogle}
+                  onOpenAuthModal={openAuthModal}
                   onRetryCloudSync={retryCloudSync}
-                  onNavigate={handleNavigate}
-                  onNotify={showNotice}
-                />
-              )}
-              {activeTab === 'sheets' && (
-                <GoogleSheetsView
-                  userEmail={user?.email || null}
+                  initialSubTab={backupSubTab}
+                  onSubTabChange={(next) => {
+                    setBackupSubTab(next);
+                    try {
+                      const url = new URL(window.location.href);
+                      url.searchParams.set('tab', next === 'sheets' ? 'sheets' : 'backup');
+                      window.history.replaceState({}, '', url.toString());
+                    } catch {
+                      // Ignore history API restrictions
+                    }
+                  }}
                   sheetsAccessToken={sheetsAccessToken}
                   sheetsConfig={sheetsConfig}
-                  logs={logs}
-                  capas={capas}
-                  areas={areas}
-                  equipment={equipment}
-                  personnel={personnel}
-                  accessPolicies={accessPolicies}
-                  permissions={effectivePermissions}
-                  onSignInGoogle={signInWithGoogle}
                   onReauthorizeGoogleSheets={reauthorizeGoogleSheets}
                   onInvalidateSheetsToken={invalidateSheetsToken}
                   onUpdateSheetsConfig={updateSheetsConfig}
@@ -775,15 +933,24 @@ function LabComfortShell() {
                   isCloudMode={isCloudMode}
                   accessPolicies={accessPolicies}
                   rolePermissionsMatrix={rolePermissionsMatrix}
+                  areas={areas}
                   personnel={personnel}
                   activeRoleOverride={activeRoleOverride}
+                  previewPolicyId={previewPolicyId}
                   effectivePermissions={effectivePermissions}
                   onSetRoleOverride={setActiveRoleOverride}
+                  onPreviewPolicy={(policyId) => {
+                    setPreviewPolicyId(policyId);
+                    if (policyId) {
+                      handleNavigate('monitoring');
+                    }
+                  }}
                   onUpsertPolicy={upsertAccessPolicy}
                   onDeletePolicy={deleteAccessPolicy}
                   onUpdateRoleMatrix={updateRolePermissionsMatrix}
                   onResetRoleMatrix={resetRolePermissionsMatrix}
                   onSignInGoogle={signInWithGoogle}
+                  onOpenAuthModal={openAuthModal}
                   onNavigate={handleNavigate}
                   onNotify={showNotice}
                 />
@@ -792,6 +959,16 @@ function LabComfortShell() {
           )}
         </main>
       </div>
+
+      <AuthModal
+        open={authModalOpen}
+        initialTab={authModalTab}
+        onClose={() => setAuthModalOpen(false)}
+        onSignInGoogle={signInWithGoogle}
+        onSignInEmail={signInWithEmail}
+        onRegisterEmail={registerWithEmail}
+        onSendPasswordReset={sendPasswordReset}
+      />
     </div>
   );
 }

@@ -387,6 +387,12 @@
         "allowedLabos": {
           "type": "array"
         },
+        "assignedCategories": {
+          "type": "array"
+        },
+        "assignedAreaIds": {
+          "type": "array"
+        },
         "active": {
           "type": "boolean"
         },
@@ -416,6 +422,45 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SharedMember": {
+      "title": "SharedMember",
+      "description": "Non-PII workspace membership registry keyed by normalized email slug so invited staff can discover the shared Admin workspace ownerId.",
+      "type": "object",
+      "properties": {
+        "memberKey": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceOwnerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "lab_manager", "qa_manager", "labo_head", "analyst", "viewer"]
+        },
+        "allowedLabos": {
+          "type": "array"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "memberKey",
+        "workspaceOwnerId",
+        "role",
+        "allowedLabos",
+        "active",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -442,6 +487,10 @@
     "/access_policies/{policyId}": {
       "schema": { "$ref": "#/entities/AccessPolicy" },
       "description": "Private owner/admin-scoped login access control (RBAC) policies."
+    },
+    "/shared_members/{memberKey}": {
+      "schema": { "$ref": "#/entities/SharedMember" },
+      "description": "Non-PII membership directory enabling invited staff accounts to resolve the shared workspace owner."
     }
   }
 }

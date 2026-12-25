@@ -18,6 +18,7 @@ import {
 import { sanitizeString } from './isoRules';
 import { ALL_LABO_CODES, sanitizeRolePermissionsMatrix } from './governanceData';
 import { DeletedDefaultIds, sanitizeDeletedDefaultIds } from './dataPersistence';
+import { ACCEPTANCE_CRITERIA_MAX_LENGTH } from './sopData';
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'pingpongduongso14@gmail.com';
 export const DELETED_DEFAULTS_DOC_ID = 'fec-deleted-defaults-v1';
@@ -180,6 +181,50 @@ export function sanitizeCatalogPayload(
   return result;
 }
 
+function sanitizeLocationConfigsForPayload(rawList: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set<string>();
+  const out: Array<Record<string, unknown>> = [];
+  for (let idx = 0; idx < rawList.length && out.length < 30; idx++) {
+    const item = rawList[idx] as Record<string, unknown> | null | undefined;
+    if (!item || typeof item !== 'object') continue;
+    const kind: 'bsc' | 'other' = item.kind === 'bsc' ? 'bsc' : 'other';
+    const code = validString(item.code, 60);
+    if (!code) continue;
+    const id = validString(item.id || `${kind}-${code}-${idx}`, 80);
+    const dedupKey = id.toLowerCase();
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    const clean: Record<string, unknown> = { id, kind, code };
+    const note = item.note ? validString(item.note, 120) : '';
+    if (note) clean.note = note;
+    const samplingMethod = item.samplingMethod ? validString(item.samplingMethod, 160) : '';
+    if (samplingMethod) clean.samplingMethod = samplingMethod;
+    const numPts =
+      item.pointsPerLocation === undefined ||
+      item.pointsPerLocation === null ||
+      item.pointsPerLocation === ''
+        ? NaN
+        : Number(item.pointsPerLocation);
+    if (Number.isFinite(numPts)) {
+      const pts = Math.round(numPts);
+      if (pts >= 1 && pts <= 5) clean.pointsPerLocation = pts;
+    }
+    if (Array.isArray(item.pointLabels)) {
+      const labels = item.pointLabels.slice(0, 5).map((lbl) => validString(lbl ?? '', 60));
+      if (labels.some((lbl) => lbl.length > 0)) {
+        clean.pointLabels = labels;
+      }
+    }
+    const acceptancePresetId = item.acceptancePresetId
+      ? validString(item.acceptancePresetId, 80)
+      : '';
+    if (acceptancePresetId) clean.acceptancePresetId = acceptancePresetId;
+    out.push(clean);
+  }
+  return out;
+}
+
 export function buildAreaCatalogPayload(area: LabAreaConfig): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     labType: area.labType === 'chem' ? 'chem' : 'micro',
@@ -253,8 +298,17 @@ export function buildAreaCatalogPayload(area: LabAreaConfig): Record<string, unk
     if (area.assignments.surfaceLocationSamplingMethod) {
       cleanAssignments.surfaceLocationSamplingMethod = validString(
         area.assignments.surfaceLocationSamplingMethod,
-        160
+        400
       );
+    }
+    if (
+      typeof area.assignments.surfacePointsPerLocation === 'number' &&
+      Number.isFinite(area.assignments.surfacePointsPerLocation)
+    ) {
+      const pts = Math.round(area.assignments.surfacePointsPerLocation);
+      if (pts >= 2 && pts <= 5) {
+        cleanAssignments.surfacePointsPerLocation = pts;
+      }
     }
     if (
       area.assignments.surfaceLocationSamplingMethods &&
@@ -363,6 +417,12 @@ export function buildAreaCatalogPayload(area: LabAreaConfig): Record<string, unk
         cleanAssignments.surfaceBscCodes = cleanBsc;
       }
     }
+    if (Array.isArray(area.assignments.surfaceLocationConfigs) && area.assignments.surfaceLocationConfigs.length > 0) {
+      const cleanConfigs = sanitizeLocationConfigsForPayload(area.assignments.surfaceLocationConfigs);
+      if (cleanConfigs.length > 0) {
+        cleanAssignments.surfaceLocationConfigs = cleanConfigs;
+      }
+    }
     if (area.assignments.surfaceFrequency) {
       cleanAssignments.surfaceFrequency = validString(area.assignments.surfaceFrequency, 160);
     }
@@ -393,7 +453,7 @@ export function buildAreaCatalogPayload(area: LabAreaConfig): Record<string, unk
     if (area.assignments.surfaceAcceptanceCriteria) {
       cleanAssignments.surfaceAcceptanceCriteria = validString(
         area.assignments.surfaceAcceptanceCriteria,
-        600
+        ACCEPTANCE_CRITERIA_MAX_LENGTH
       );
     }
     if (area.assignments.surfaceExceedanceAction) {
@@ -408,8 +468,17 @@ export function buildAreaCatalogPayload(area: LabAreaConfig): Record<string, unk
     if (area.assignments.airLocationSamplingMethod) {
       cleanAssignments.airLocationSamplingMethod = validString(
         area.assignments.airLocationSamplingMethod,
-        160
+        400
       );
+    }
+    if (
+      typeof area.assignments.airPointsPerLocation === 'number' &&
+      Number.isFinite(area.assignments.airPointsPerLocation)
+    ) {
+      const pts = Math.round(area.assignments.airPointsPerLocation);
+      if (pts >= 2 && pts <= 5) {
+        cleanAssignments.airPointsPerLocation = pts;
+      }
     }
     if (
       area.assignments.airLocationSamplingMethods &&
@@ -511,6 +580,12 @@ export function buildAreaCatalogPayload(area: LabAreaConfig): Record<string, unk
         cleanAssignments.airBscCodes = cleanBsc;
       }
     }
+    if (Array.isArray(area.assignments.airLocationConfigs) && area.assignments.airLocationConfigs.length > 0) {
+      const cleanConfigs = sanitizeLocationConfigsForPayload(area.assignments.airLocationConfigs);
+      if (cleanConfigs.length > 0) {
+        cleanAssignments.airLocationConfigs = cleanConfigs;
+      }
+    }
     if (area.assignments.airFrequency) {
       cleanAssignments.airFrequency = validString(area.assignments.airFrequency, 160);
     }
@@ -538,7 +613,7 @@ export function buildAreaCatalogPayload(area: LabAreaConfig): Record<string, unk
     if (area.assignments.airAcceptanceCriteria) {
       cleanAssignments.airAcceptanceCriteria = validString(
         area.assignments.airAcceptanceCriteria,
-        600
+        ACCEPTANCE_CRITERIA_MAX_LENGTH
       );
     }
     if (area.assignments.airExceedanceAction) {
@@ -600,7 +675,7 @@ export function buildAreaCatalogPayload(area: LabAreaConfig): Record<string, unk
     if (area.assignments.uvAcceptanceCriteria) {
       cleanAssignments.uvAcceptanceCriteria = validString(
         area.assignments.uvAcceptanceCriteria,
-        600
+        ACCEPTANCE_CRITERIA_MAX_LENGTH
       );
     }
     if (Object.keys(cleanAssignments).length > 0) {
@@ -1093,6 +1168,24 @@ export function buildFirestoreSyncPlan(input: BuildSyncPlanInput): FirestoreSync
         filteredLabos.length > 0 ? filteredLabos : [...ALL_LABO_CODES];
       const active = Boolean(p.active);
       const notes = validString(p.notes, 300);
+      const assignedCategories = Array.isArray(p.assignedCategories)
+        ? Array.from(
+            new Set(
+              p.assignedCategories.filter((cat): cat is MonitoringCategory =>
+                VALID_CATEGORIES.has(cat)
+              )
+            )
+          ).slice(0, 5)
+        : [];
+      const assignedAreaIds = Array.isArray(p.assignedAreaIds)
+        ? Array.from(
+            new Set(
+              p.assignedAreaIds
+                .map((id) => String(id || '').trim())
+                .filter((id) => id.length >= 1 && id.length <= 64)
+            )
+          ).slice(0, 50)
+        : [];
 
       const updateBody: Record<string, unknown> = {
         email,
@@ -1100,6 +1193,8 @@ export function buildFirestoreSyncPlan(input: BuildSyncPlanInput): FirestoreSync
         personnelCode,
         role,
         allowedLabos,
+        assignedCategories,
+        assignedAreaIds,
         active,
         notes,
       };

@@ -1,5 +1,6 @@
 import {
   AirMethod,
+  AirZoneType,
   CatalogStandardItem,
   CustomAirLimits,
   CustomSurfaceLimits,
@@ -10,6 +11,9 @@ import {
   LabEquipmentItem,
   LaboCode,
   LabType,
+  SamplingLocationConfig,
+  SamplingLocationKind,
+  SurfaceZoneType,
 } from './types';
 import {
   formatAirLimitsShort,
@@ -28,19 +32,357 @@ import {
   formatTemperatureLimitShort,
   getDefaultCultureMediumForParam,
   normalizeAirSamplingMethodLabel,
+  normalizePointsPerLocation,
   normalizeSurfaceSamplingMethodLabel,
   parseSurfaceLocationEntry,
 } from './catalogData';
 import {
+  airPresetToCustomLimits,
+  AllowableThresholdCatalog,
+  formatAirPresetOptionLabel,
+  formatAirPresetParams,
   formatAirThresholdSummary,
+  formatSurfacePresetOptionLabel,
+  formatSurfacePresetParams,
   formatSurfaceThresholdSummary,
   getDefaultParameterThreshold,
+  resolveActiveAirAcceptancePreset,
+  resolveActiveSurfaceAcceptancePreset,
+  resolveSelectedAirPresets,
+  resolveSelectedSurfacePresets,
+  surfacePresetToCustomLimits,
 } from './thresholdPresets';
 import {
   getManagedDefaultCultureMedium,
   loadManagedCultureMediaCatalog,
 } from './cultureMediaPresets';
 import { ControlItemSectionKey } from './controlItemSave';
+
+export function collectSyncedSurfaceSamplingOptions(
+  managedOptions: readonly string[],
+  areas: readonly LabAreaConfig[],
+  activeSyncConfig?: SyncedControlItemConfig | null
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  const pushUnique = (raw: unknown) => {
+    const normalized = normalizeSurfaceSamplingMethodLabel(raw);
+    if (!normalized) return;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(normalized);
+  };
+
+  for (const opt of managedOptions) {
+    pushUnique(opt);
+  }
+
+  if (activeSyncConfig) {
+    pushUnique(activeSyncConfig.locationSamplingMethod);
+    pushUnique(activeSyncConfig.surfaceSamplingMethod);
+    if (activeSyncConfig.locationSamplingMethods) {
+      for (const val of Object.values(activeSyncConfig.locationSamplingMethods)) {
+        pushUnique(val);
+      }
+    }
+    if (activeSyncConfig.bscSamplingMethods) {
+      for (const val of Object.values(activeSyncConfig.bscSamplingMethods)) {
+        pushUnique(val);
+      }
+    }
+  }
+
+  for (const area of areas) {
+    const assignments = area.assignments;
+    if (!assignments) continue;
+    pushUnique(assignments.surfaceLocationSamplingMethod);
+    pushUnique(assignments.surfaceSamplingMethod);
+    if (assignments.surfaceLocationSamplingMethods) {
+      for (const val of Object.values(assignments.surfaceLocationSamplingMethods)) {
+        pushUnique(val);
+      }
+    }
+    if (assignments.surfaceBscSamplingMethods) {
+      for (const val of Object.values(assignments.surfaceBscSamplingMethods)) {
+        pushUnique(val);
+      }
+    }
+  }
+
+  return result;
+}
+
+export function resolveActiveSurfaceSamplingMethod(
+  syncConfig: SyncedControlItemConfig,
+  selectedLocations: readonly string[],
+  selectedBscs: readonly string[]
+): string {
+  if (selectedLocations.length > 0) {
+    if (syncConfig.locationSamplingMethod) {
+      return syncConfig.locationSamplingMethod;
+    }
+    for (const label of selectedLocations) {
+      const matchedLoc = syncConfig.locations.find((loc) => loc.label === label);
+      if (matchedLoc?.samplingMethod) {
+        return matchedLoc.samplingMethod;
+      }
+    }
+  }
+
+  if (selectedBscs.length > 0 && syncConfig.bscSamplingMethods) {
+    for (const code of selectedBscs) {
+      const bscMethod = (syncConfig.bscSamplingMethods[code] || '').trim();
+      if (bscMethod) {
+        return bscMethod;
+      }
+    }
+  }
+
+  if (selectedLocations.length === 0 && selectedBscs.length === 0) {
+    return (syncConfig.surfaceSamplingMethod || '').trim();
+  }
+
+  return (syncConfig.surfaceSamplingMethod || '').trim();
+}
+
+export function resolveActiveAirSamplingMethod(
+  syncConfig: SyncedControlItemConfig,
+  selectedLocations: readonly string[],
+  selectedBscs: readonly string[]
+): string {
+  if (selectedLocations.length > 0) {
+    if (syncConfig.locationSamplingMethod) {
+      return syncConfig.locationSamplingMethod;
+    }
+    for (const label of selectedLocations) {
+      const matchedLoc = syncConfig.locations.find((loc) => loc.label === label);
+      if (matchedLoc?.samplingMethod) {
+        return matchedLoc.samplingMethod;
+      }
+    }
+  }
+
+  if (selectedBscs.length > 0 && syncConfig.bscSamplingMethods) {
+    for (const code of selectedBscs) {
+      const bscMethod = (syncConfig.bscSamplingMethods[code] || '').trim();
+      if (bscMethod) {
+        return bscMethod;
+      }
+    }
+  }
+
+  return (syncConfig.airSamplingMethod || '').trim();
+}
+
+export function computeTotalSamplePoints(
+  locationCount: number,
+  pointsPerLocation?: number | null
+): number {
+  const safeCount = Math.max(0, Math.round(locationCount));
+  const perLoc = normalizePointsPerLocation(pointsPerLocation);
+  if (perLoc !== undefined) {
+    return safeCount * perLoc;
+  }
+  return safeCount;
+}
+
+export function normalizeLocationPointCount(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined || raw === '') return undefined;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return undefined;
+  const rounded = Math.round(num);
+  if (rounded < 1 || rounded > 5) return undefined;
+  return rounded;
+}
+
+export function formatSamplingLocationLabel(cfg: Pick<SamplingLocationConfig, 'code' | 'note'>): string {
+  const code = (cfg.code || '').trim();
+  const note = (cfg.note || '').trim();
+  if (!code) return note;
+  return note ? `${code}: ${note}` : code;
+}
+
+function normalizePointLabels(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = raw
+    .slice(0, 5)
+    .map((lbl) => String(lbl ?? '').trim().slice(0, 60));
+  return cleaned.some((lbl) => lbl.length > 0) ? cleaned : undefined;
+}
+
+/**
+ * Hydrates unified per-location configurations (BSC vs other), seamlessly falling back
+ * to legacy flat arrays and shared fields when `savedConfigs` is absent.
+ */
+export function hydrateSamplingLocationConfigs(params: {
+  savedConfigs?: SamplingLocationConfig[];
+  legacyLocations?: string[];
+  legacyBscCodes?: string[];
+  legacySharedMethod?: string;
+  legacyLocMethods?: Record<string, string>;
+  legacyBscMethods?: Record<string, string>;
+  legacyPointsPerLocation?: number;
+  defaultBscPresetId?: string;
+  defaultOtherPresetId?: string;
+  normalizeMethod?: (val: unknown) => string;
+}): SamplingLocationConfig[] {
+  const norm = params.normalizeMethod || ((v: unknown) => String(v ?? '').trim());
+  if (Array.isArray(params.savedConfigs) && params.savedConfigs.length > 0) {
+    return params.savedConfigs
+      .map((cfg, idx) => {
+        const kind: SamplingLocationKind = cfg.kind === 'bsc' ? 'bsc' : 'other';
+        const code = (cfg.code || '').trim() || (kind === 'bsc' ? `BSC-${idx + 1}` : `VT ${idx + 1}`);
+        const note = (cfg.note || '').trim();
+        const samplingMethod = norm(cfg.samplingMethod);
+        const pointsPerLocation = normalizeLocationPointCount(cfg.pointsPerLocation);
+        const pointLabels = normalizePointLabels(cfg.pointLabels);
+        const acceptancePresetId = (cfg.acceptancePresetId || '').trim();
+        return {
+          id: (cfg.id || `${kind}-${code}-${idx}`).trim(),
+          kind,
+          code,
+          ...(note ? { note } : {}),
+          ...(samplingMethod ? { samplingMethod } : {}),
+          ...(pointsPerLocation !== undefined ? { pointsPerLocation } : {}),
+          ...(pointLabels ? { pointLabels } : {}),
+          ...(acceptancePresetId ? { acceptancePresetId } : {}),
+        };
+      });
+  }
+
+  const out: SamplingLocationConfig[] = [];
+  const legacyPts = normalizeLocationPointCount(params.legacyPointsPerLocation);
+  const sharedMethod = norm(params.legacySharedMethod);
+
+  (params.legacyBscCodes || []).forEach((rawCode, idx) => {
+    const code = (rawCode || '').trim();
+    if (!code) return;
+    const method = norm(params.legacyBscMethods?.[code]) || '';
+    out.push({
+      id: `bsc-${code}-${idx}`,
+      kind: 'bsc',
+      code,
+      ...(method ? { samplingMethod: method } : {}),
+      ...(legacyPts !== undefined ? { pointsPerLocation: legacyPts } : {}),
+      ...(params.defaultBscPresetId ? { acceptancePresetId: params.defaultBscPresetId } : {}),
+    });
+  });
+
+  (params.legacyLocations || []).forEach((rawEntry, idx) => {
+    const trimmed = (rawEntry || '').trim();
+    if (!trimmed) return;
+    const { code, note } = parseSurfaceLocationEntry(trimmed, idx, true);
+    const method =
+      sharedMethod ||
+      norm(params.legacyLocMethods?.[code]) ||
+      norm(params.legacyLocMethods?.[trimmed]) ||
+      '';
+    out.push({
+      id: `other-${code}-${idx}`,
+      kind: 'other',
+      code,
+      ...(note ? { note } : {}),
+      ...(method ? { samplingMethod: method } : {}),
+      ...(legacyPts !== undefined ? { pointsPerLocation: legacyPts } : {}),
+      ...(params.defaultOtherPresetId ? { acceptancePresetId: params.defaultOtherPresetId } : {}),
+    });
+  });
+
+  return out;
+}
+
+export function computeTotalSamplePointsForSelection(
+  locationLabels: readonly string[],
+  bscCodes: readonly string[],
+  fallbackPointsPerLocation?: number | null,
+  perLocPointsMap?: Record<string, number>
+): number {
+  const expanded = expandSamplingPointsByLocation(
+    locationLabels,
+    bscCodes,
+    fallbackPointsPerLocation,
+    perLocPointsMap
+  );
+  return expanded.length;
+}
+
+/**
+ * Strips an expanded sub-point suffix such as " · Đ1" so callers can match back to the base location.
+ */
+export function stripExpandedPointSuffix(label: string): string {
+  return label.trim().replace(/\s*·\s*Đ\d+$/, '').trim();
+}
+
+/**
+ * Expands configured locations and BSC codes into deduplicated measurement input points.
+ * Uses per-location point counts when provided in `perLocPointsMap`, otherwise falls back to `pointsPerLocation`.
+ */
+export function expandSamplingPointsByLocation(
+  locations: readonly string[],
+  bscCodes: readonly string[],
+  pointsPerLocation?: number | null,
+  perLocPointsMap?: Record<string, number>
+): string[] {
+  const fallbackPerLoc = normalizePointsPerLocation(pointsPerLocation);
+  const lookupPoints = (label: string): number | undefined => {
+    if (perLocPointsMap) {
+      if (perLocPointsMap[label] !== undefined) {
+        return normalizeLocationPointCount(perLocPointsMap[label]);
+      }
+      const colonIdx = label.indexOf(':');
+      if (colonIdx > 0) {
+        const shortCode = label.slice(0, colonIdx).trim();
+        if (perLocPointsMap[shortCode] !== undefined) {
+          return normalizeLocationPointCount(perLocPointsMap[shortCode]);
+        }
+      }
+    }
+    return fallbackPerLoc;
+  };
+
+  const expanded: string[] = [];
+  const seenExpanded = new Set<string>();
+  const pushUnique = (val: string) => {
+    const key = val.toLowerCase();
+    if (seenExpanded.has(key)) return;
+    seenExpanded.add(key);
+    expanded.push(val);
+  };
+
+  const pushGroup = (items: readonly string[], isBsc: boolean) => {
+    const seen = new Set<string>();
+    for (const raw of items) {
+      const clean = raw.trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      // If a caller supplied per-location counts explicitly, honor them for BSCs too;
+      // otherwise preserve legacy behavior where only regular locations expand by fallback `pointsPerLocation`.
+      const hasExplicitBscCount =
+        isBsc &&
+        perLocPointsMap !== undefined &&
+        (perLocPointsMap[clean] !== undefined ||
+          (clean.indexOf(':') > 0 &&
+            perLocPointsMap[clean.slice(0, clean.indexOf(':')).trim()] !== undefined));
+      const perLoc = isBsc && !hasExplicitBscCount ? undefined : lookupPoints(clean);
+      if (perLoc !== undefined && perLoc >= 2) {
+        for (let i = 1; i <= perLoc; i++) {
+          pushUnique(`${clean} · Đ${i}`);
+        }
+      } else {
+        pushUnique(clean);
+      }
+    }
+  };
+
+  pushGroup(locations, false);
+  pushGroup(bscCodes, true);
+
+  return expanded;
+}
 
 export type SyncedMicroParamKind = 'tpc' | 'mold' | 'qualitative';
 
@@ -52,12 +394,25 @@ export interface SyncedMicroParameter {
   isCustom?: boolean;
 }
 
+export interface LocationAcceptanceInfo {
+  presetId: string;
+  areaLabel: string;
+  baseZone: SurfaceZoneType | AirZoneType;
+  surfaceLimits?: CustomSurfaceLimits;
+  airLimits?: CustomAirLimits;
+  summary: string;
+}
+
 export interface SyncedLocationOption {
   raw: string;
   code: string;
   note: string;
   label: string;
+  kind?: SamplingLocationKind;
   samplingMethod?: string;
+  pointsPerLocation?: number;
+  acceptancePresetId?: string;
+  acceptanceLabel?: string;
 }
 
 export interface SyncedControlItemConfig {
@@ -86,8 +441,12 @@ export interface SyncedControlItemConfig {
   surfaceSamplingMethod?: string;
   airSamplingMethod?: string;
   locationSamplingMethod?: string;
+  pointsPerLocation?: number;
   locationSamplingMethods?: Record<string, string>;
   bscSamplingMethods?: Record<string, string>;
+  locationConfigs?: SamplingLocationConfig[];
+  locationPointCounts?: Record<string, number>;
+  locationAcceptanceMap?: Record<string, LocationAcceptanceInfo>;
   surfaceLimits: CustomSurfaceLimits;
   airLimits: CustomAirLimits;
   parameters: SyncedMicroParameter[];
@@ -103,6 +462,249 @@ export interface SyncedControlItemConfig {
   // Summary text for spec banner
   thresholdSummary: string;
   acceptanceCriteria?: string;
+  acceptancePresetOptions?: AcceptancePresetOption[];
+  activeAcceptancePresetId?: string;
+  activeAcceptancePresetLabel?: string;
+  activeAcceptancePresetAreaLabel?: string;
+  activeSurfaceZone?: SurfaceZoneType;
+  activeAirZone?: AirZoneType;
+}
+
+export interface ResolvedPointCriteria {
+  baseLabel: string;
+  kind: SamplingLocationKind;
+  samplingMethod: string;
+  pointsPerLocation: number;
+  acceptancePresetId?: string;
+  acceptanceLabel?: string;
+  unitLabel: string;
+  tpcLimit: number;
+  moldLimit: number;
+  strictLess: boolean;
+  tpcThresholdLabel: string;
+  moldThresholdLabel: string;
+}
+
+export function resolvePointCriteria(
+  pointLabel: string,
+  syncConfig: SyncedControlItemConfig,
+  airMethod: AirMethod = 'settle_plate'
+): ResolvedPointCriteria {
+  const isAir = syncConfig.section === 'air_micro';
+  const baseLabel = stripExpandedPointSuffix(pointLabel);
+  const shortCode = baseLabel.includes(':') ? baseLabel.slice(0, baseLabel.indexOf(':')).trim() : baseLabel;
+
+  const matchedCfg = syncConfig.locationConfigs?.find(
+    (c) =>
+      formatSamplingLocationLabel(c) === baseLabel ||
+      c.code.trim() === baseLabel ||
+      c.code.trim() === shortCode
+  );
+  const kind: SamplingLocationKind =
+    matchedCfg?.kind || (syncConfig.bscCodes.includes(baseLabel) ? 'bsc' : 'other');
+
+  const acceptance =
+    syncConfig.locationAcceptanceMap?.[baseLabel] ||
+    syncConfig.locationAcceptanceMap?.[shortCode];
+
+  const samplingMethod =
+    matchedCfg?.samplingMethod ||
+    syncConfig.bscSamplingMethods?.[baseLabel] ||
+    syncConfig.bscSamplingMethods?.[shortCode] ||
+    syncConfig.locationSamplingMethods?.[baseLabel] ||
+    syncConfig.locationSamplingMethods?.[shortCode] ||
+    syncConfig.locationSamplingMethod ||
+    '';
+
+  const pointsPerLocation =
+    matchedCfg?.pointsPerLocation ||
+    syncConfig.locationPointCounts?.[baseLabel] ||
+    syncConfig.locationPointCounts?.[shortCode] ||
+    syncConfig.pointsPerLocation ||
+    1;
+
+  if (isAir) {
+    const limits = acceptance?.airLimits || syncConfig.airLimits;
+    const zone = (acceptance?.baseZone as AirZoneType | undefined) || syncConfig.activeAirZone || 'processing';
+    const unitLabel =
+      airMethod === 'air_sampler'
+        ? 'CFU/m³'
+        : zone === 'bsc'
+          ? 'CFU/30p'
+          : 'CFU/15p';
+    const strictLess = Boolean(limits.strictLess);
+    const op = strictLess ? '<' : '≤';
+    const tpcLimit = airMethod === 'air_sampler' ? limits.samplerMaxTpc : limits.settleMaxTpc;
+    const moldLimit = limits.maxMold;
+    return {
+      baseLabel,
+      kind,
+      samplingMethod,
+      pointsPerLocation,
+      acceptancePresetId: acceptance?.presetId,
+      acceptanceLabel: acceptance?.areaLabel || syncConfig.activeAcceptancePresetAreaLabel,
+      unitLabel,
+      tpcLimit,
+      moldLimit,
+      strictLess,
+      tpcThresholdLabel: `${op} ${tpcLimit} ${unitLabel}`,
+      moldThresholdLabel: `${op} ${moldLimit} ${unitLabel}`,
+    };
+  }
+
+  const limits = acceptance?.surfaceLimits || syncConfig.surfaceLimits;
+  const strictLess = Boolean(limits.strictLess);
+  const op = strictLess ? '<' : '≤';
+  const unitLabel = 'CFU/cm²';
+  return {
+    baseLabel,
+    kind,
+    samplingMethod,
+    pointsPerLocation,
+    acceptancePresetId: acceptance?.presetId,
+    acceptanceLabel: acceptance?.areaLabel || syncConfig.activeAcceptancePresetAreaLabel,
+    unitLabel,
+    tpcLimit: limits.maxTpcCfu,
+    moldLimit: limits.maxMoldCfu,
+    strictLess,
+    tpcThresholdLabel: `${op} ${limits.maxTpcCfu} ${unitLabel}`,
+    moldThresholdLabel: `${op} ${limits.maxMoldCfu} ${unitLabel}`,
+  };
+}
+
+export interface GroupedLocationThreshold {
+  thresholdLabel: string;
+  locations: string[];
+  acceptanceLabels: string[];
+}
+
+/**
+ * Groups resolved per-point criteria by unique threshold string so the Results
+ * table can display exact location-to-threshold mappings without repeating Đ1/Đ2/Đ3.
+ */
+export function groupLocationThresholds(
+  pointCrits: ResolvedPointCriteria[],
+  metric: 'tpc' | 'mold'
+): GroupedLocationThreshold[] {
+  const byThreshold = new Map<
+    string,
+    { thresholdLabel: string; locations: string[]; locSet: Set<string>; acceptanceLabels: string[]; accSet: Set<string> }
+  >();
+  for (const crit of pointCrits) {
+    const thresholdLabel = metric === 'tpc' ? crit.tpcThresholdLabel : crit.moldThresholdLabel;
+    const shortCode = formatShortLocationLabel(stripExpandedPointSuffix(crit.baseLabel));
+    let bucket = byThreshold.get(thresholdLabel);
+    if (!bucket) {
+      bucket = {
+        thresholdLabel,
+        locations: [],
+        locSet: new Set(),
+        acceptanceLabels: [],
+        accSet: new Set(),
+      };
+      byThreshold.set(thresholdLabel, bucket);
+    }
+    if (shortCode && !bucket.locSet.has(shortCode)) {
+      bucket.locSet.add(shortCode);
+      bucket.locations.push(shortCode);
+    }
+    if (crit.acceptanceLabel && !bucket.accSet.has(crit.acceptanceLabel)) {
+      bucket.accSet.add(crit.acceptanceLabel);
+      bucket.acceptanceLabels.push(crit.acceptanceLabel);
+    }
+  }
+  return Array.from(byThreshold.values()).map(({ thresholdLabel, locations, acceptanceLabels }) => ({
+    thresholdLabel,
+    locations,
+    acceptanceLabels,
+  }));
+}
+
+export interface SplitSamplingPoints {
+  bscPoints: string[];
+  controlAreaPoints: string[];
+}
+
+/**
+ * Splits expanded sampling points into two groups linked from configuration:
+ * Biosafety Cabinets (kind === 'bsc') and Control Area locations (kind !== 'bsc').
+ */
+export function splitSamplingPointsByKind(
+  samplingPoints: readonly string[],
+  syncConfig: SyncedControlItemConfig,
+  airMethod: AirMethod = 'settle_plate'
+): SplitSamplingPoints {
+  const bscPoints: string[] = [];
+  const controlAreaPoints: string[] = [];
+  for (const pt of samplingPoints) {
+    const crit = resolvePointCriteria(pt, syncConfig, airMethod);
+    if (crit.kind === 'bsc') {
+      bscPoints.push(pt);
+    } else {
+      controlAreaPoints.push(pt);
+    }
+  }
+  return { bscPoints, controlAreaPoints };
+}
+
+/**
+ * Resolves unique configured sampling method label(s) for a specific location group
+ * without leaking control-area shared methods onto Biosafety Cabinets.
+ */
+export function resolveGroupSamplingMethod(
+  points: readonly string[],
+  kind: SamplingLocationKind,
+  syncConfig: SyncedControlItemConfig
+): string {
+  const methods: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (raw?: string) => {
+    const clean = (raw || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    methods.push(clean);
+  };
+
+  for (const pt of points) {
+    const baseLabel = stripExpandedPointSuffix(pt);
+    const shortCode = baseLabel.includes(':')
+      ? baseLabel.slice(0, baseLabel.indexOf(':')).trim()
+      : baseLabel;
+    const matchedCfg = syncConfig.locationConfigs?.find(
+      (c) =>
+        formatSamplingLocationLabel(c) === baseLabel ||
+        c.code.trim() === baseLabel ||
+        c.code.trim() === shortCode
+    );
+    if (kind === 'bsc') {
+      pushUnique(
+        matchedCfg?.samplingMethod ||
+          syncConfig.bscSamplingMethods?.[baseLabel] ||
+          syncConfig.bscSamplingMethods?.[shortCode]
+      );
+    } else {
+      pushUnique(
+        matchedCfg?.samplingMethod ||
+          syncConfig.locationSamplingMethods?.[baseLabel] ||
+          syncConfig.locationSamplingMethods?.[shortCode]
+      );
+    }
+  }
+
+  if (methods.length === 0 && kind !== 'bsc') {
+    pushUnique(syncConfig.locationSamplingMethod);
+  }
+  return methods.join(' · ');
+}
+
+export interface AcceptancePresetOption {
+  id: string;
+  areaLabel: string;
+  baseZone: SurfaceZoneType | AirZoneType;
+  summary: string;
+  optionLabel: string;
 }
 
 const FORM_CODES: Record<ControlItemSectionKey, string> = {
@@ -266,6 +868,8 @@ export function extractAreaControlItemSyncConfig(
     airMethod?: AirMethod;
     standards?: CatalogStandardItem[];
     equipment?: LabEquipmentItem[];
+    thresholdPresets?: AllowableThresholdCatalog;
+    referenceAcceptancePresetId?: string;
   }
 ): SyncedControlItemConfig {
   const assignments = area?.assignments || {};
@@ -287,10 +891,55 @@ export function extractAreaControlItemSyncConfig(
     Boolean(tempLimits.maxRhStrict)
   );
 
-  const surfaceLimits: CustomSurfaceLimits =
-    area?.customSurface || getDefaultSurfaceLimits(area?.surfaceZone || 'processing');
-  const airLimits: CustomAirLimits =
-    area?.customAir || getDefaultAirLimits(area?.airZone || 'processing');
+  const selectedSurfacePresets =
+    section === 'surface_micro' && options?.thresholdPresets
+      ? resolveSelectedSurfacePresets(
+          assignments.surfaceAcceptanceCriteria,
+          options.thresholdPresets.surface,
+          assignments.surfaceParameters,
+          assignments.surfaceCustomParameter
+        )
+      : [];
+  const activeSurfacePreset =
+    section === 'surface_micro' && options?.thresholdPresets
+      ? resolveActiveSurfaceAcceptancePreset(
+          area,
+          options.thresholdPresets.surface,
+          options.referenceAcceptancePresetId
+        )
+      : null;
+
+  const selectedAirPresets =
+    section === 'air_micro' && options?.thresholdPresets
+      ? resolveSelectedAirPresets(
+          assignments.airAcceptanceCriteria,
+          options.thresholdPresets.air,
+          assignments.airParameters,
+          assignments.airCustomParameter
+        )
+      : [];
+  const activeAirPreset =
+    section === 'air_micro' && options?.thresholdPresets
+      ? resolveActiveAirAcceptancePreset(
+          area,
+          options.thresholdPresets.air,
+          options.referenceAcceptancePresetId
+        )
+      : null;
+
+  const activeSurfaceZone: SurfaceZoneType =
+    activeSurfacePreset?.baseZone || area?.surfaceZone || 'processing';
+  const activeAirZone: AirZoneType =
+    activeAirPreset?.baseZone || area?.airZone || 'processing';
+
+  const surfaceLimits: CustomSurfaceLimits = activeSurfacePreset
+    ? surfacePresetToCustomLimits(activeSurfacePreset) ||
+      getDefaultSurfaceLimits(activeSurfacePreset.baseZone)
+    : area?.customSurface || getDefaultSurfaceLimits(area?.surfaceZone || 'processing');
+  const airLimits: CustomAirLimits = activeAirPreset
+    ? airPresetToCustomLimits(activeAirPreset) ||
+      getDefaultAirLimits(activeAirPreset.baseZone)
+    : area?.customAir || getDefaultAirLimits(area?.airZone || 'processing');
   const uvLimits: CustomUvLimits =
     area?.customUv || getDefaultUvLimits(area?.uvZone || 'uv_standard');
 
@@ -302,8 +951,12 @@ export function extractAreaControlItemSyncConfig(
   let locations: SyncedLocationOption[] = [];
   let bscCodes: string[] = [];
   let locationSamplingMethod: string | undefined;
+  let pointsPerLocation: number | undefined;
   let locationSamplingMethods: Record<string, string> | undefined;
   let bscSamplingMethods: Record<string, string> | undefined;
+  let locationConfigs: SamplingLocationConfig[] | undefined;
+  let locationPointCounts: Record<string, number> | undefined;
+  let locationAcceptanceMap: Record<string, LocationAcceptanceInfo> | undefined;
   let parameters: SyncedMicroParameter[] = [];
   let hasExplicitParameters = false;
   let thresholdSummary = '';
@@ -380,27 +1033,113 @@ export function extractAreaControlItemSyncConfig(
     performerName = (assignments.surfacePerformerName || assignments.performerName || '').trim();
     approverName = (assignments.surfaceApproverName || assignments.approverName || '').trim();
     exceedanceAction = (assignments.surfaceExceedanceAction || '').trim();
+    const savedSurfaceConfigs =
+      Array.isArray(assignments.surfaceLocationConfigs) &&
+      assignments.surfaceLocationConfigs.length > 0
+        ? assignments.surfaceLocationConfigs
+        : undefined;
     const legacyFallback = !hasPerItemSurfaceMethods ? normalizedLegacySurfaceMethod : '';
     const sharedLocFallback = normalizedSurfaceSharedLocMethod || legacyFallback;
     if (sharedLocFallback) {
       locationSamplingMethod = sharedLocFallback;
     }
-    locations = parseLocations(
-      assignments.surfaceLocations,
-      normalizedSurfaceSharedLocMethod ? undefined : surfaceLocMethodsMap,
-      sharedLocFallback
-    );
-    bscCodes = (assignments.surfaceBscCodes || []).map((c) => c.trim()).filter(Boolean);
+    pointsPerLocation = normalizePointsPerLocation(assignments.surfacePointsPerLocation);
 
+    const surfacePresetsList = options?.thresholdPresets?.surface || [];
+    const hydratedConfigs = hydrateSamplingLocationConfigs({
+      savedConfigs: savedSurfaceConfigs,
+      legacyLocations: assignments.surfaceLocations,
+      legacyBscCodes: assignments.surfaceBscCodes,
+      legacySharedMethod: sharedLocFallback,
+      legacyLocMethods: normalizedSurfaceSharedLocMethod ? undefined : surfaceLocMethodsMap,
+      legacyBscMethods: surfaceBscMethodsMap,
+      legacyPointsPerLocation: assignments.surfacePointsPerLocation,
+      defaultBscPresetId: surfacePresetsList.find((p) => p.baseZone === 'bsc')?.id,
+      defaultOtherPresetId: activeSurfacePreset?.id,
+      normalizeMethod: normalizeSurfaceSamplingMethodLabel,
+    });
+    if (savedSurfaceConfigs) {
+      locationConfigs = hydratedConfigs;
+    }
+
+    const ptMap: Record<string, number> = {};
+    const accMap: Record<string, LocationAcceptanceInfo> = {};
     const resolvedLocMethods: Record<string, string> = {};
-    locations.forEach((loc) => {
-      if (loc.samplingMethod) resolvedLocMethods[loc.code] = loc.samplingMethod;
-    });
     const resolvedBscMethods: Record<string, string> = {};
-    bscCodes.forEach((code) => {
-      const m = (surfaceBscMethodsMap[code] || legacyFallback || '').trim();
-      if (m) resolvedBscMethods[code] = m;
-    });
+
+    const buildSurfaceAcceptanceInfo = (presetId?: string): LocationAcceptanceInfo | undefined => {
+      if (!presetId) return undefined;
+      const preset = surfacePresetsList.find((p) => p.id === presetId);
+      if (!preset) return undefined;
+      const lim =
+        surfacePresetToCustomLimits(preset) || getDefaultSurfaceLimits(preset.baseZone);
+      return {
+        presetId: preset.id,
+        areaLabel: preset.areaLabel,
+        baseZone: preset.baseZone,
+        surfaceLimits: lim,
+        summary: formatSurfaceLimitsShort(lim),
+      };
+    };
+
+    if (savedSurfaceConfigs) {
+      locations = [];
+      bscCodes = [];
+      hydratedConfigs.forEach((cfg) => {
+        const label = formatSamplingLocationLabel(cfg);
+        const acc = buildSurfaceAcceptanceInfo(cfg.acceptancePresetId);
+        if (cfg.pointsPerLocation !== undefined) {
+          ptMap[label] = cfg.pointsPerLocation;
+          ptMap[cfg.code] = cfg.pointsPerLocation;
+        }
+        if (acc) {
+          accMap[label] = acc;
+          accMap[cfg.code] = acc;
+        }
+        if (cfg.kind === 'bsc') {
+          bscCodes.push(label);
+          if (cfg.samplingMethod) {
+            resolvedBscMethods[label] = cfg.samplingMethod;
+            resolvedBscMethods[cfg.code] = cfg.samplingMethod;
+          }
+        } else {
+          locations.push({
+            raw: label,
+            code: cfg.code,
+            note: cfg.note || '',
+            label,
+            kind: 'other',
+            ...(cfg.samplingMethod ? { samplingMethod: cfg.samplingMethod } : {}),
+            ...(cfg.pointsPerLocation !== undefined
+              ? { pointsPerLocation: cfg.pointsPerLocation }
+              : {}),
+            ...(cfg.acceptancePresetId ? { acceptancePresetId: cfg.acceptancePresetId } : {}),
+            ...(acc ? { acceptanceLabel: acc.areaLabel } : {}),
+          });
+          if (cfg.samplingMethod) {
+            resolvedLocMethods[cfg.code] = cfg.samplingMethod;
+            resolvedLocMethods[label] = cfg.samplingMethod;
+          }
+        }
+      });
+    } else {
+      locations = parseLocations(
+        assignments.surfaceLocations,
+        normalizedSurfaceSharedLocMethod ? undefined : surfaceLocMethodsMap,
+        sharedLocFallback
+      );
+      bscCodes = (assignments.surfaceBscCodes || []).map((c) => c.trim()).filter(Boolean);
+      locations.forEach((loc) => {
+        if (loc.samplingMethod) resolvedLocMethods[loc.code] = loc.samplingMethod;
+      });
+      bscCodes.forEach((code) => {
+        const m = (surfaceBscMethodsMap[code] || legacyFallback || '').trim();
+        if (m) resolvedBscMethods[code] = m;
+      });
+    }
+
+    if (Object.keys(ptMap).length > 0) locationPointCounts = ptMap;
+    if (Object.keys(accMap).length > 0) locationAcceptanceMap = accMap;
     if (Object.keys(resolvedLocMethods).length > 0) {
       locationSamplingMethods = resolvedLocMethods;
     }
@@ -408,12 +1147,16 @@ export function extractAreaControlItemSyncConfig(
       bscSamplingMethods = resolvedBscMethods;
     }
 
+    const effectiveSurfaceThresholds: Record<string, string> = {
+      ...(activeSurfacePreset?.parameterLimits || {}),
+      ...(assignments.surfaceParameterThresholds || {}),
+    };
     const built = buildMicroParameters(
       'surface_micro',
       assignments.surfaceParameters,
       assignments.surfaceCustomParameter,
       assignments.surfaceCultureMedia,
-      assignments.surfaceParameterThresholds,
+      effectiveSurfaceThresholds,
       surfaceLimits,
       airLimits
     );
@@ -423,7 +1166,7 @@ export function extractAreaControlItemSyncConfig(
       ? formatSurfaceThresholdSummary(
           surfaceLimits,
           assignments.surfaceParameters || [],
-          assignments.surfaceParameterThresholds || {},
+          effectiveSurfaceThresholds,
           assignments.surfaceCustomParameter || ''
         )
       : formatSurfaceLimitsShort(surfaceLimits);
@@ -432,27 +1175,111 @@ export function extractAreaControlItemSyncConfig(
     performerName = (assignments.airPerformerName || assignments.performerName || '').trim();
     approverName = (assignments.airApproverName || assignments.approverName || '').trim();
     exceedanceAction = (assignments.airExceedanceAction || '').trim();
+    const savedAirConfigs =
+      Array.isArray(assignments.airLocationConfigs) && assignments.airLocationConfigs.length > 0
+        ? assignments.airLocationConfigs
+        : undefined;
     const legacyFallback = !hasPerItemAirMethods ? normalizedLegacyAirMethod : '';
     const sharedLocFallback = normalizedAirSharedLocMethod || legacyFallback;
     if (sharedLocFallback) {
       locationSamplingMethod = sharedLocFallback;
     }
-    locations = parseLocations(
-      assignments.airLocations,
-      normalizedAirSharedLocMethod ? undefined : airLocMethodsMap,
-      sharedLocFallback
-    );
-    bscCodes = (assignments.airBscCodes || []).map((c) => c.trim()).filter(Boolean);
+    pointsPerLocation = normalizePointsPerLocation(assignments.airPointsPerLocation);
 
+    const airPresetsList = options?.thresholdPresets?.air || [];
+    const hydratedConfigs = hydrateSamplingLocationConfigs({
+      savedConfigs: savedAirConfigs,
+      legacyLocations: assignments.airLocations,
+      legacyBscCodes: assignments.airBscCodes,
+      legacySharedMethod: sharedLocFallback,
+      legacyLocMethods: normalizedAirSharedLocMethod ? undefined : airLocMethodsMap,
+      legacyBscMethods: airBscMethodsMap,
+      legacyPointsPerLocation: assignments.airPointsPerLocation,
+      defaultBscPresetId: airPresetsList.find((p) => p.baseZone === 'bsc')?.id,
+      defaultOtherPresetId: activeAirPreset?.id,
+      normalizeMethod: normalizeAirSamplingMethodLabel,
+    });
+    if (savedAirConfigs) {
+      locationConfigs = hydratedConfigs;
+    }
+
+    const ptMap: Record<string, number> = {};
+    const accMap: Record<string, LocationAcceptanceInfo> = {};
     const resolvedLocMethods: Record<string, string> = {};
-    locations.forEach((loc) => {
-      if (loc.samplingMethod) resolvedLocMethods[loc.code] = loc.samplingMethod;
-    });
     const resolvedBscMethods: Record<string, string> = {};
-    bscCodes.forEach((code) => {
-      const m = (airBscMethodsMap[code] || legacyFallback || '').trim();
-      if (m) resolvedBscMethods[code] = m;
-    });
+
+    const buildAirAcceptanceInfo = (presetId?: string): LocationAcceptanceInfo | undefined => {
+      if (!presetId) return undefined;
+      const preset = airPresetsList.find((p) => p.id === presetId);
+      if (!preset) return undefined;
+      const lim = airPresetToCustomLimits(preset) || getDefaultAirLimits(preset.baseZone);
+      return {
+        presetId: preset.id,
+        areaLabel: preset.areaLabel,
+        baseZone: preset.baseZone,
+        airLimits: lim,
+        summary: formatAirLimitsShort(lim),
+      };
+    };
+
+    if (savedAirConfigs) {
+      locations = [];
+      bscCodes = [];
+      hydratedConfigs.forEach((cfg) => {
+        const label = formatSamplingLocationLabel(cfg);
+        const acc = buildAirAcceptanceInfo(cfg.acceptancePresetId);
+        if (cfg.pointsPerLocation !== undefined) {
+          ptMap[label] = cfg.pointsPerLocation;
+          ptMap[cfg.code] = cfg.pointsPerLocation;
+        }
+        if (acc) {
+          accMap[label] = acc;
+          accMap[cfg.code] = acc;
+        }
+        if (cfg.kind === 'bsc') {
+          bscCodes.push(label);
+          if (cfg.samplingMethod) {
+            resolvedBscMethods[label] = cfg.samplingMethod;
+            resolvedBscMethods[cfg.code] = cfg.samplingMethod;
+          }
+        } else {
+          locations.push({
+            raw: label,
+            code: cfg.code,
+            note: cfg.note || '',
+            label,
+            kind: 'other',
+            ...(cfg.samplingMethod ? { samplingMethod: cfg.samplingMethod } : {}),
+            ...(cfg.pointsPerLocation !== undefined
+              ? { pointsPerLocation: cfg.pointsPerLocation }
+              : {}),
+            ...(cfg.acceptancePresetId ? { acceptancePresetId: cfg.acceptancePresetId } : {}),
+            ...(acc ? { acceptanceLabel: acc.areaLabel } : {}),
+          });
+          if (cfg.samplingMethod) {
+            resolvedLocMethods[cfg.code] = cfg.samplingMethod;
+            resolvedLocMethods[label] = cfg.samplingMethod;
+          }
+        }
+      });
+    } else {
+      locations = parseLocations(
+        assignments.airLocations,
+        normalizedAirSharedLocMethod ? undefined : airLocMethodsMap,
+        sharedLocFallback
+      );
+      bscCodes = (assignments.airBscCodes || []).map((c) => c.trim()).filter(Boolean);
+      locations.forEach((loc) => {
+        if (loc.samplingMethod) resolvedLocMethods[loc.code] = loc.samplingMethod;
+      });
+      bscCodes.forEach((code) => {
+        const m = (airBscMethodsMap[code] || legacyFallback || '').trim();
+        if (m) resolvedBscMethods[code] = m;
+      });
+    }
+
+    if (Object.keys(ptMap).length > 0) locationPointCounts = ptMap;
+    if (Object.keys(accMap).length > 0) locationAcceptanceMap = accMap;
     if (Object.keys(resolvedLocMethods).length > 0) {
       locationSamplingMethods = resolvedLocMethods;
     }
@@ -460,16 +1287,20 @@ export function extractAreaControlItemSyncConfig(
       bscSamplingMethods = resolvedBscMethods;
     }
 
+    const effectiveAirThresholds: Record<string, string> = {
+      ...(activeAirPreset?.parameterLimits || {}),
+      ...(assignments.airParameterThresholds || {}),
+    };
     const built = buildMicroParameters(
       'air_micro',
       assignments.airParameters,
       assignments.airCustomParameter,
       assignments.airCultureMedia,
-      assignments.airParameterThresholds,
+      effectiveAirThresholds,
       surfaceLimits,
       airLimits,
       options?.airMethod || 'settle_plate',
-      area?.airZone === 'bsc'
+      activeAirZone === 'bsc'
     );
     parameters = built.parameters;
     hasExplicitParameters = built.hasExplicit;
@@ -477,7 +1308,7 @@ export function extractAreaControlItemSyncConfig(
       ? formatAirThresholdSummary(
           airLimits,
           assignments.airParameters || [],
-          assignments.airParameterThresholds || {},
+          effectiveAirThresholds,
           assignments.airCustomParameter || ''
         )
       : formatAirLimitsShort(airLimits);
@@ -520,6 +1351,48 @@ export function extractAreaControlItemSyncConfig(
           ? (assignments.uvAcceptanceCriteria || '').trim()
           : '';
 
+  const acceptancePresetOptions: AcceptancePresetOption[] =
+    section === 'surface_micro'
+      ? selectedSurfacePresets.map((preset) => ({
+          id: preset.id,
+          areaLabel: preset.areaLabel,
+          baseZone: preset.baseZone,
+          summary: formatSurfacePresetParams(
+            preset,
+            assignments.surfaceParameters,
+            assignments.surfaceCustomParameter
+          ),
+          optionLabel: formatSurfacePresetOptionLabel(
+            preset,
+            assignments.surfaceParameters,
+            assignments.surfaceCustomParameter
+          ),
+        }))
+      : section === 'air_micro'
+        ? selectedAirPresets.map((preset) => ({
+            id: preset.id,
+            areaLabel: preset.areaLabel,
+            baseZone: preset.baseZone,
+            summary: formatAirPresetParams(
+              preset,
+              assignments.airParameters,
+              assignments.airCustomParameter
+            ),
+            optionLabel: formatAirPresetOptionLabel(
+              preset,
+              assignments.airParameters,
+              assignments.airCustomParameter
+            ),
+          }))
+        : [];
+
+  const activePresetOption =
+    section === 'surface_micro' && activeSurfacePreset
+      ? acceptancePresetOptions.find((o) => o.id === activeSurfacePreset.id)
+      : section === 'air_micro' && activeAirPreset
+        ? acceptancePresetOptions.find((o) => o.id === activeAirPreset.id)
+        : undefined;
+
   return {
     section,
     formCode: FORM_CODES[section],
@@ -544,8 +1417,12 @@ export function extractAreaControlItemSyncConfig(
     surfaceSamplingMethod: firstSurfacePerItemMethod || normalizedLegacySurfaceMethod || undefined,
     airSamplingMethod: firstAirPerItemMethod || normalizedLegacyAirMethod || undefined,
     ...(locationSamplingMethod ? { locationSamplingMethod } : {}),
+    ...(pointsPerLocation !== undefined ? { pointsPerLocation } : {}),
     ...(locationSamplingMethods ? { locationSamplingMethods } : {}),
     ...(bscSamplingMethods ? { bscSamplingMethods } : {}),
+    ...(locationConfigs ? { locationConfigs } : {}),
+    ...(locationPointCounts ? { locationPointCounts } : {}),
+    ...(locationAcceptanceMap ? { locationAcceptanceMap } : {}),
     surfaceLimits,
     airLimits,
     parameters,
@@ -559,6 +1436,16 @@ export function extractAreaControlItemSyncConfig(
     uvPcaLotNumber: (assignments.uvPcaLotNumber || '').trim(),
     thresholdSummary,
     ...(acceptanceCriteria ? { acceptanceCriteria } : {}),
+    ...(acceptancePresetOptions.length > 0 ? { acceptancePresetOptions } : {}),
+    ...(activePresetOption
+      ? {
+          activeAcceptancePresetId: activePresetOption.id,
+          activeAcceptancePresetLabel: activePresetOption.optionLabel,
+          activeAcceptancePresetAreaLabel: activePresetOption.areaLabel,
+        }
+      : {}),
+    ...(section === 'surface_micro' ? { activeSurfaceZone } : {}),
+    ...(section === 'air_micro' ? { activeAirZone } : {}),
   };
 }
 
@@ -676,6 +1563,14 @@ export function buildReadingTimeSuggestions(recordedAt?: string): string[] {
 export function formatShortLocationLabel(label: string): string {
   const trimmed = label.trim();
   if (!trimmed) return '';
+  const pointMatch = trimmed.match(/^(.*?)\s*·\s*(Đ\d+)$/);
+  if (pointMatch) {
+    const base = pointMatch[1].trim();
+    const pointSuffix = pointMatch[2];
+    const colonIdx = base.indexOf(':');
+    const shortBase = colonIdx > 0 ? base.slice(0, colonIdx).trim() : base;
+    return `${shortBase} · ${pointSuffix}`;
+  }
   const colonIdx = trimmed.indexOf(':');
   return colonIdx > 0 ? trimmed.slice(0, colonIdx).trim() : trimmed;
 }
@@ -773,22 +1668,66 @@ export function applySyncedEvaluationOverrides(
 
     const tpcLocEntries = extras.tpcLocationResults || [];
     const moldLocEntries = extras.moldLocationResults || [];
+    const hasPerLocAcceptance = Boolean(
+      syncConfig.locationAcceptanceMap &&
+        Object.keys(syncConfig.locationAcceptanceMap).length > 0 &&
+        (tpcLocEntries.length > 0 || moldLocEntries.length > 0)
+    );
 
-    if (tpcLocEntries.length > 0) {
-      const limit =
-        syncConfig.section === 'surface_micro'
-          ? syncConfig.surfaceLimits.maxTpcCfu
-          : extras.airMethod === 'air_sampler'
-            ? syncConfig.airLimits.samplerMaxTpc
-            : syncConfig.airLimits.settleMaxTpc;
-      const strict =
-        syncConfig.section === 'surface_micro'
-          ? Boolean(syncConfig.surfaceLimits.strictLess)
-          : Boolean(syncConfig.airLimits.strictLess);
-      const failedTpcLocs = tpcLocEntries.filter((e) =>
-        strict ? e.value >= limit : e.value > limit
-      );
+    const failedTpcLocs = tpcLocEntries.filter((e) => {
+      const crit = resolvePointCriteria(e.location, syncConfig, extras.airMethod);
+      return crit.strictLess ? e.value >= crit.tpcLimit : e.value > crit.tpcLimit;
+    });
+    const failedMoldLocs = moldLocEntries.filter((e) => {
+      const crit = resolvePointCriteria(e.location, syncConfig, extras.airMethod);
+      return crit.strictLess ? e.value >= crit.moldLimit : e.value > crit.moldLimit;
+    });
+
+    if (hasPerLocAcceptance) {
+      const blankNum = Number(baseEval.computedMetrics.blankCfu ?? 0);
+      const blankFailed = Number.isFinite(blankNum) && blankNum > 0;
+      const qualFailed = detectedNames.length > 0;
+      const rebuiltViolations: string[] = [];
+      if (blankFailed) {
+        rebuiltViolations.push(`Mẫu trắng Blank = ${blankNum} CFU (yêu cầu = 0)`);
+      }
+      if (qualFailed) {
+        for (const name of detectedNames) {
+          const hitLocs = detectedLocsByParam[name];
+          rebuiltViolations.push(
+            hitLocs && hitLocs.length > 0
+              ? `Phát hiện ${name} tại: ${hitLocs.map(formatShortLocationLabel).join(', ')}`
+              : `Phát hiện chỉ tiêu không cho phép: ${name}`
+          );
+        }
+      }
       if (failedTpcLocs.length > 0) {
+        rebuiltViolations.push(
+          `TPC vượt ngưỡng tại: ${failedTpcLocs
+            .map((e) => {
+              const crit = resolvePointCriteria(e.location, syncConfig, extras.airMethod);
+              return `${formatShortLocationLabel(e.location)} (${e.value} / ${crit.tpcThresholdLabel})`;
+            })
+            .join(', ')}`
+        );
+      }
+      if (failedMoldLocs.length > 0) {
+        rebuiltViolations.push(
+          `Nấm men-mốc vượt ngưỡng tại: ${failedMoldLocs
+            .map((e) => {
+              const crit = resolvePointCriteria(e.location, syncConfig, extras.airMethod);
+              return `${formatShortLocationLabel(e.location)} (${e.value} / ${crit.moldThresholdLabel})`;
+            })
+            .join(', ')}`
+        );
+      }
+      violationParts.length = 0;
+      violationParts.push(...rebuiltViolations);
+      status = rebuiltViolations.length > 0 ? 'fail' : 'pass';
+      if (qualFailed || blankFailed) severity = 'critical';
+    } else {
+      if (failedTpcLocs.length > 0) {
+        status = 'fail';
         const locDetail = `TPC vượt ngưỡng tại: ${failedTpcLocs
           .map((e) => `${formatShortLocationLabel(e.location)} (${e.value})`)
           .join(', ')}`;
@@ -796,21 +1735,9 @@ export function applySyncedEvaluationOverrides(
           violationParts.push(locDetail);
         }
       }
-    }
 
-    if (moldLocEntries.length > 0) {
-      const limit =
-        syncConfig.section === 'surface_micro'
-          ? syncConfig.surfaceLimits.maxMoldCfu
-          : syncConfig.airLimits.maxMold;
-      const strict =
-        syncConfig.section === 'surface_micro'
-          ? Boolean(syncConfig.surfaceLimits.strictLess)
-          : Boolean(syncConfig.airLimits.strictLess);
-      const failedMoldLocs = moldLocEntries.filter((e) =>
-        strict ? e.value >= limit : e.value > limit
-      );
       if (failedMoldLocs.length > 0) {
+        status = 'fail';
         const locDetail = `Nấm men-mốc vượt ngưỡng tại: ${failedMoldLocs
           .map((e) => `${formatShortLocationLabel(e.location)} (${e.value})`)
           .join(', ')}`;
@@ -839,6 +1766,9 @@ export function applySyncedEvaluationOverrides(
           } else {
             summaryParts.push(`Nấm: ${baseEval.computedMetrics.yeastMoldCfuPerCm2} CFU/cm²`);
           }
+        }
+        if (typeof baseEval.computedMetrics.blankCfu === 'number') {
+          summaryParts.push(`Trắng: ${baseEval.computedMetrics.blankCfu}`);
         }
       } else {
         if (extras.airMethod === 'dna_check') {
@@ -889,12 +1819,69 @@ export function applySyncedEvaluationOverrides(
       if (summaryParts.length > 0) {
         summaryText = summaryParts.join(' · ');
       }
-      if (syncConfig.hasExplicitParameters && syncConfig.thresholdSummary) {
-        thresholdText =
-          syncConfig.section === 'air_micro' && extras.airMethod !== 'dna_check'
+      if (hasPerLocAcceptance) {
+        const distinctLocLimits = Array.from(
+          new Set(
+            (tpcLocEntries.length > 0 ? tpcLocEntries : moldLocEntries).map((e) => {
+              const c = resolvePointCriteria(e.location, syncConfig, extras.airMethod);
+              const kindLabel = c.kind === 'bsc' ? 'ATSH' : 'VT khác';
+              const lim = tpcLocEntries.length > 0 ? c.tpcThresholdLabel : c.moldThresholdLabel;
+              return c.acceptanceLabel ? `${c.acceptanceLabel}: ${lim}` : `${kindLabel}: ${lim}`;
+            })
+          )
+        );
+        if (distinctLocLimits.length > 1) {
+          const includeBlankPrefix =
+            (syncConfig.section === 'air_micro' && extras.airMethod !== 'dna_check') ||
+            (syncConfig.section === 'surface_micro' &&
+              typeof baseEval.computedMetrics.blankCfu === 'number');
+          thresholdText = `${includeBlankPrefix ? 'Mẫu trắng: 0 · ' : ''}Theo vị trí (${distinctLocLimits.join('; ')})`;
+        } else if (distinctLocLimits.length === 1) {
+          const includeBlankPrefix =
+            (syncConfig.section === 'air_micro' && extras.airMethod !== 'dna_check') ||
+            (syncConfig.section === 'surface_micro' &&
+              typeof baseEval.computedMetrics.blankCfu === 'number');
+          thresholdText = `${includeBlankPrefix ? 'Mẫu trắng: 0 · ' : ''}${distinctLocLimits[0]}`;
+        } else if (syncConfig.hasExplicitParameters && syncConfig.thresholdSummary) {
+          const includeBlankPrefix =
+            (syncConfig.section === 'air_micro' && extras.airMethod !== 'dna_check') ||
+            (syncConfig.section === 'surface_micro' &&
+              typeof baseEval.computedMetrics.blankCfu === 'number');
+          const baseThreshold = includeBlankPrefix
             ? `Mẫu trắng: 0 · ${syncConfig.thresholdSummary}`
             : syncConfig.thresholdSummary;
+          thresholdText =
+            syncConfig.activeAcceptancePresetAreaLabel &&
+            !baseThreshold.includes(syncConfig.activeAcceptancePresetAreaLabel)
+              ? `${syncConfig.activeAcceptancePresetAreaLabel} · ${baseThreshold}`
+              : baseThreshold;
+        }
+      } else if (syncConfig.hasExplicitParameters && syncConfig.thresholdSummary) {
+        const includeBlankPrefix =
+          (syncConfig.section === 'air_micro' && extras.airMethod !== 'dna_check') ||
+          (syncConfig.section === 'surface_micro' &&
+            typeof baseEval.computedMetrics.blankCfu === 'number');
+        const baseThreshold = includeBlankPrefix
+          ? `Mẫu trắng: 0 · ${syncConfig.thresholdSummary}`
+          : syncConfig.thresholdSummary;
+        thresholdText =
+          syncConfig.activeAcceptancePresetAreaLabel &&
+          !baseThreshold.includes(syncConfig.activeAcceptancePresetAreaLabel)
+            ? `${syncConfig.activeAcceptancePresetAreaLabel} · ${baseThreshold}`
+            : baseThreshold;
+      } else if (
+        syncConfig.activeAcceptancePresetAreaLabel &&
+        syncConfig.thresholdSummary &&
+        !thresholdText.includes(syncConfig.activeAcceptancePresetAreaLabel)
+      ) {
+        thresholdText = `${syncConfig.activeAcceptancePresetAreaLabel} (${syncConfig.thresholdSummary})`;
       }
+    } else if (
+      syncConfig.activeAcceptancePresetAreaLabel &&
+      syncConfig.thresholdSummary &&
+      !thresholdText.includes(syncConfig.activeAcceptancePresetAreaLabel)
+    ) {
+      thresholdText = `${syncConfig.activeAcceptancePresetAreaLabel} (${syncConfig.thresholdSummary})`;
     }
   }
 
@@ -1012,3 +1999,171 @@ export function applySyncedEvaluationOverrides(
     computedMetrics: mergedMetrics,
   };
 }
+
+export interface UvPointEntry {
+  a1: string;
+  a2: string;
+  b1: string;
+  b2: string;
+  hours: string;
+}
+
+export interface UvPointEvaluation {
+  label: string;
+  shortLabel: string;
+  kind: SamplingLocationKind;
+  status: 'empty' | 'pass' | 'fail';
+  meanA: number;
+  meanB: number;
+  reductionPct: number;
+  hours: number;
+  a1: number;
+  a2: number;
+  b1: number;
+  b2: number;
+  inoculumWarning: boolean;
+  violations: string[];
+}
+
+export interface UvBatchEvaluation {
+  status: 'pass' | 'fail';
+  evaluatedCount: number;
+  passCount: number;
+  failCount: number;
+  emptyCount: number;
+  summaryText: string;
+  violationDetails: string;
+  minReductionPct: number;
+  primaryItem: UvPointEvaluation;
+  items: UvPointEvaluation[];
+}
+
+/**
+ * Evaluates a single configured UV inspection area or Biosafety Cabinet row.
+ */
+export function evaluateUvPointEntry(
+  label: string,
+  kind: SamplingLocationKind,
+  entry: UvPointEntry | undefined,
+  limits: CustomUvLimits
+): UvPointEvaluation {
+  const shortLabel = formatShortLocationLabel(label) || label.trim();
+  const minReductionPct = limits.minReductionPct ?? 80;
+  const maxLampHours =
+    limits.maxLampHours !== undefined && limits.maxLampHours !== null ? limits.maxLampHours : null;
+
+  const baseEmpty: UvPointEvaluation = {
+    label,
+    shortLabel,
+    kind,
+    status: 'empty',
+    meanA: 0,
+    meanB: 0,
+    reductionPct: 0,
+    hours: 0,
+    a1: 0,
+    a2: 0,
+    b1: 0,
+    b2: 0,
+    inoculumWarning: false,
+    violations: [],
+  };
+
+  if (!entry) return baseEmpty;
+  if ([entry.a1, entry.a2, entry.b1, entry.b2].some((s) => s.trim() === '')) {
+    return baseEmpty;
+  }
+
+  const a1 = Number(entry.a1);
+  const a2 = Number(entry.a2);
+  const b1 = Number(entry.b1);
+  const b2 = Number(entry.b2);
+  const rawHours = entry.hours.trim() === '' ? 0 : Number(entry.hours);
+  if ([a1, a2, b1, b2].some((v) => Number.isNaN(v) || v < 0) || Number.isNaN(rawHours) || rawHours < 0) {
+    return baseEmpty;
+  }
+
+  const meanA = (a1 + a2) / 2;
+  const meanB = (b1 + b2) / 2;
+  const violations: string[] = [];
+  let reductionPct = 0;
+
+  if (meanA <= 0) {
+    violations.push(`${shortLabel}: TB đối chứng (A) = 0`);
+  } else {
+    reductionPct = ((meanA - meanB) / meanA) * 100;
+    if (reductionPct < 0) reductionPct = 0;
+    if (reductionPct < minReductionPct) {
+      violations.push(
+        `${shortLabel}: Diệt khuẩn ${reductionPct.toFixed(1)}% < ${minReductionPct}% (A=${meanA.toFixed(1)}, B=${meanB.toFixed(1)})`
+      );
+    }
+  }
+
+  if (maxLampHours !== null && Number.isFinite(maxLampHours) && maxLampHours > 0 && rawHours > maxLampHours) {
+    violations.push(`${shortLabel}: Giờ đèn ${rawHours}h > ${maxLampHours}h`);
+  }
+
+  return {
+    label,
+    shortLabel,
+    kind,
+    status: violations.length === 0 ? 'pass' : 'fail',
+    meanA: Number(meanA.toFixed(1)),
+    meanB: Number(meanB.toFixed(1)),
+    reductionPct: Number(reductionPct.toFixed(1)),
+    hours: rawHours,
+    a1,
+    a2,
+    b1,
+    b2,
+    inoculumWarning: meanA > 0 && (meanA < 200 || meanA > 250),
+    violations,
+  };
+}
+
+/**
+ * Aggregates per-location UV evaluations into a single submission-ready summary
+ * while preserving the primary/worst item metrics for reports and alerts.
+ */
+export function aggregateUvBatchEvaluation(
+  items: UvPointEvaluation[],
+  limits: CustomUvLimits
+): UvBatchEvaluation | null {
+  const evaluated = items.filter((item) => item.status !== 'empty');
+  if (evaluated.length === 0) return null;
+
+  const minReductionPct = limits.minReductionPct ?? 80;
+  const passCount = evaluated.filter((item) => item.status === 'pass').length;
+  const failCount = evaluated.filter((item) => item.status === 'fail').length;
+  const emptyCount = items.length - evaluated.length;
+
+  const primaryItem =
+    evaluated.find((item) => item.status === 'fail') ||
+    [...evaluated].sort((a, b) => a.reductionPct - b.reductionPct)[0];
+
+  const summaryParts = evaluated.map((item) => {
+    const hrs = item.hours > 0 ? ` (${item.hours}h)` : '';
+    return `${item.shortLabel}: ${item.reductionPct.toFixed(1)}%${hrs}`;
+  });
+  const summaryText =
+    evaluated.length === 1
+      ? `Diệt khuẩn ${evaluated[0].shortLabel}: ${evaluated[0].reductionPct.toFixed(1)}% (Đ/C A: ${evaluated[0].meanA.toFixed(1)} · UV B: ${evaluated[0].meanB.toFixed(1)} CFU)`
+      : `Diệt khuẩn (${passCount}/${evaluated.length} đạt) · ${summaryParts.join(' · ')}`;
+
+  const violationDetails = evaluated.flatMap((item) => item.violations).join('; ');
+
+  return {
+    status: failCount > 0 ? 'fail' : 'pass',
+    evaluatedCount: evaluated.length,
+    passCount,
+    failCount,
+    emptyCount,
+    summaryText: sanitizeString(summaryText, 300),
+    violationDetails: sanitizeString(violationDetails, 500),
+    minReductionPct,
+    primaryItem,
+    items,
+  };
+}
+

@@ -67,6 +67,7 @@ interface GoogleSheetsViewProps {
     mode: SheetsSyncMergeMode
   ) => Promise<void>;
   onNavigate: (tab: AppTab) => void;
+  onBackToBackup?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -108,6 +109,7 @@ export function GoogleSheetsView({
   onUpdateSheetsConfig,
   onApplySheetsImport,
   onNavigate,
+  onBackToBackup,
   onNotify,
 }: GoogleSheetsViewProps) {
   const [urlInput, setUrlInput] = useState(sheetsConfig?.spreadsheetUrl || '');
@@ -188,7 +190,7 @@ export function GoogleSheetsView({
       sheetName: 'Khu vực',
       label: 'Danh mục Khu vực & 4 Labo (VSCĐ · SHPT · HCCĐ · PTTP)',
       count: areas.length,
-      targetTab: 'catalog',
+      targetTab: 'monitoring',
       formRef: 'Master Data Khu vực',
     },
     {
@@ -196,7 +198,7 @@ export function GoogleSheetsView({
       sheetName: 'Thiết bị',
       label: 'Danh mục Thiết bị đo & Hạn hiệu chuẩn',
       count: equipment.length,
-      targetTab: 'catalog',
+      targetTab: 'monitoring',
       formRef: 'ISO/IEC 17025 §6.4',
     },
     {
@@ -204,7 +206,7 @@ export function GoogleSheetsView({
       sheetName: 'Nhân sự',
       label: 'Danh mục Nhân sự phòng thử nghiệm',
       count: personnel.length,
-      targetTab: 'catalog',
+      targetTab: 'monitoring',
       formRef: 'ISO/IEC 17025 §6.2',
     },
   ];
@@ -1079,10 +1081,10 @@ export function GoogleSheetsView({
           </div>
           <button
             type="button"
-            onClick={() => onNavigate('backup')}
+            onClick={() => (onBackToBackup ? onBackToBackup() : onNavigate('backup'))}
             className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline"
           >
-            Đi tới Sao lưu & Xuất bản
+            {onBackToBackup ? 'Quay lại Sao lưu & Xuất bản' : 'Đi tới Sao lưu & Xuất bản'}
             <ArrowUpRight className="w-3.5 h-3.5" />
           </button>
         </div>

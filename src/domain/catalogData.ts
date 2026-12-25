@@ -21,6 +21,7 @@ import {
   OvenTempZoneType,
   PersonnelRole,
   PersonnelScope,
+  SamplingLocationConfig,
   SurfaceMethod,
   SurfaceZoneType,
   TempRhZoneType,
@@ -30,6 +31,7 @@ import {
 } from './types';
 import { CATEGORY_LABELS, getDefaultTempRhLimits, LAB_TYPE_LABELS, sanitizeString } from './isoRules';
 import { stripVietnameseDiacritics } from './vietnameseTelex';
+import { ACCEPTANCE_CRITERIA_MAX_LENGTH } from './sopData';
 
 export const EQUIPMENT_KIND_LABELS: Record<EquipmentKind, string> = {
   thermo_hygrometer: 'Nhiệt ẩm kế',
@@ -73,7 +75,7 @@ const AIR_METHOD_LABELS_BY_KEY: Record<AirMethod, string> = {
 
 export function normalizeSurfaceSamplingMethodLabel(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = sanitizeString(raw, 160);
+  const cleaned = sanitizeString(raw, 400);
   if (!cleaned) return '';
   if (cleaned in SURFACE_METHOD_LABELS_BY_KEY) {
     return SURFACE_METHOD_LABELS_BY_KEY[cleaned as SurfaceMethod];
@@ -83,7 +85,7 @@ export function normalizeSurfaceSamplingMethodLabel(raw: unknown): string {
 
 export function normalizeAirSamplingMethodLabel(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = sanitizeString(raw, 160);
+  const cleaned = sanitizeString(raw, 400);
   if (!cleaned) return '';
   if (cleaned in AIR_METHOD_LABELS_BY_KEY) {
     return AIR_METHOD_LABELS_BY_KEY[cleaned as AirMethod];
@@ -708,6 +710,16 @@ export function formatHumidityLimitShort(
   return `${op} ${maxRhPct}% RH`;
 }
 
+export function normalizePointsPerLocation(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw === 'string' && raw.trim() === '') return undefined;
+  const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(num)) return undefined;
+  const rounded = Math.round(num);
+  if (rounded < 2 || rounded > 5) return undefined;
+  return rounded;
+}
+
 export function sanitizeAreaAssignments(
   raw?: AreaPersonnelAssignments | null
 ): AreaPersonnelAssignments | undefined {
@@ -750,6 +762,7 @@ export function sanitizeAreaAssignments(
   const surfaceLocationSamplingMethod = normalizeSurfaceSamplingMethodLabel(
     raw.surfaceLocationSamplingMethod
   );
+  const surfacePointsPerLocation = normalizePointsPerLocation(raw.surfacePointsPerLocation);
   const surfaceLocationSamplingMethods: Record<string, string> = {};
   if (
     raw.surfaceLocationSamplingMethods &&
@@ -824,6 +837,63 @@ export function sanitizeAreaAssignments(
         .filter((loc) => loc.length > 0)
         .slice(0, 30)
     : [];
+  const sanitizeLocationConfigs = (
+    rawList: unknown,
+    normalizeMethod: (val: unknown) => string
+  ): SamplingLocationConfig[] => {
+    if (!Array.isArray(rawList)) return [];
+    const seen = new Set<string>();
+    const out: SamplingLocationConfig[] = [];
+    for (let idx = 0; idx < rawList.length && out.length < 30; idx++) {
+      const item = rawList[idx] as Record<string, unknown> | null | undefined;
+      if (!item || typeof item !== 'object') continue;
+      const kind: 'bsc' | 'other' = item.kind === 'bsc' ? 'bsc' : 'other';
+      const code = sanitizeString(String(item.code || ''), 60);
+      if (!code) continue;
+      const id = sanitizeString(String(item.id || `${kind}-${code}-${idx}`), 80);
+      const dedupKey = id.toLowerCase();
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      const note = item.note ? sanitizeString(String(item.note), 120) : '';
+      const samplingMethod = normalizeMethod(item.samplingMethod);
+      const rawPts = item.pointsPerLocation;
+      const numPts = rawPts === undefined || rawPts === null || rawPts === '' ? NaN : Number(rawPts);
+      const pointsPerLocation =
+        Number.isFinite(numPts) && Math.round(numPts) >= 1 && Math.round(numPts) <= 5
+          ? Math.round(numPts)
+          : undefined;
+      const acceptancePresetId = item.acceptancePresetId
+        ? sanitizeString(String(item.acceptancePresetId), 80)
+        : '';
+      const rawPointLabels = Array.isArray(item.pointLabels)
+        ? item.pointLabels
+            .slice(0, 5)
+            .map((lbl) => sanitizeString(String(lbl ?? ''), 60))
+        : [];
+      const pointLabels = rawPointLabels.some((lbl) => lbl.length > 0)
+        ? rawPointLabels
+        : undefined;
+      out.push({
+        id,
+        kind,
+        code,
+        ...(note ? { note } : {}),
+        ...(samplingMethod ? { samplingMethod } : {}),
+        ...(pointsPerLocation !== undefined ? { pointsPerLocation } : {}),
+        ...(pointLabels ? { pointLabels } : {}),
+        ...(acceptancePresetId ? { acceptancePresetId } : {}),
+      });
+    }
+    return out;
+  };
+  const surfaceLocationConfigs = sanitizeLocationConfigs(
+    raw.surfaceLocationConfigs,
+    normalizeSurfaceSamplingMethodLabel
+  );
+  const airLocationConfigs = sanitizeLocationConfigs(
+    raw.airLocationConfigs,
+    normalizeAirSamplingMethodLabel
+  );
   const surfaceBscCodes = Array.isArray(raw.surfaceBscCodes)
     ? Array.from(
         new Set(
@@ -861,7 +931,7 @@ export function sanitizeAreaAssignments(
     ? sanitizeString(String(raw.surfacePresetId), 80)
     : '';
   const surfaceAcceptanceCriteria = raw.surfaceAcceptanceCriteria
-    ? sanitizeString(String(raw.surfaceAcceptanceCriteria), 600)
+    ? sanitizeString(String(raw.surfaceAcceptanceCriteria), ACCEPTANCE_CRITERIA_MAX_LENGTH)
     : '';
   const surfaceExceedanceAction = raw.surfaceExceedanceAction
     ? sanitizeString(String(raw.surfaceExceedanceAction), 400)
@@ -870,6 +940,7 @@ export function sanitizeAreaAssignments(
   const airLocationSamplingMethod = normalizeAirSamplingMethodLabel(
     raw.airLocationSamplingMethod
   );
+  const airPointsPerLocation = normalizePointsPerLocation(raw.airPointsPerLocation);
   const airLocationSamplingMethods: Record<string, string> = {};
   if (
     raw.airLocationSamplingMethods &&
@@ -982,7 +1053,7 @@ export function sanitizeAreaAssignments(
     ? sanitizeString(String(raw.airApproverName), 100)
     : '';
   const airAcceptanceCriteria = raw.airAcceptanceCriteria
-    ? sanitizeString(String(raw.airAcceptanceCriteria), 600)
+    ? sanitizeString(String(raw.airAcceptanceCriteria), ACCEPTANCE_CRITERIA_MAX_LENGTH)
     : '';
   const airExceedanceAction = raw.airExceedanceAction
     ? sanitizeString(String(raw.airExceedanceAction), 400)
@@ -1032,7 +1103,7 @@ export function sanitizeAreaAssignments(
     ? sanitizeString(String(raw.uvApproverName), 100)
     : '';
   const uvAcceptanceCriteria = raw.uvAcceptanceCriteria
-    ? sanitizeString(String(raw.uvAcceptanceCriteria), 600)
+    ? sanitizeString(String(raw.uvAcceptanceCriteria), ACCEPTANCE_CRITERIA_MAX_LENGTH)
     : '';
 
   if (performerId || performerName) {
@@ -1072,6 +1143,9 @@ export function sanitizeAreaAssignments(
   if (surfaceLocationSamplingMethod) {
     clean.surfaceLocationSamplingMethod = surfaceLocationSamplingMethod;
   }
+  if (surfacePointsPerLocation !== undefined) {
+    clean.surfacePointsPerLocation = surfacePointsPerLocation;
+  }
   if (Object.keys(surfaceLocationSamplingMethods).length > 0) {
     clean.surfaceLocationSamplingMethods = surfaceLocationSamplingMethods;
   }
@@ -1095,6 +1169,9 @@ export function sanitizeAreaAssignments(
   }
   if (surfaceBscCodes.length > 0) {
     clean.surfaceBscCodes = surfaceBscCodes;
+  }
+  if (surfaceLocationConfigs.length > 0) {
+    clean.surfaceLocationConfigs = surfaceLocationConfigs;
   }
   if (surfaceFrequency) {
     clean.surfaceFrequency = surfaceFrequency;
@@ -1127,6 +1204,9 @@ export function sanitizeAreaAssignments(
   if (airLocationSamplingMethod) {
     clean.airLocationSamplingMethod = airLocationSamplingMethod;
   }
+  if (airPointsPerLocation !== undefined) {
+    clean.airPointsPerLocation = airPointsPerLocation;
+  }
   if (Object.keys(airLocationSamplingMethods).length > 0) {
     clean.airLocationSamplingMethods = airLocationSamplingMethods;
   }
@@ -1150,6 +1230,9 @@ export function sanitizeAreaAssignments(
   }
   if (airBscCodes.length > 0) {
     clean.airBscCodes = airBscCodes;
+  }
+  if (airLocationConfigs.length > 0) {
+    clean.airLocationConfigs = airLocationConfigs;
   }
   if (airFrequency) {
     clean.airFrequency = airFrequency;
@@ -2110,7 +2193,7 @@ export function parseSurfaceLocationEntry(
   preserveSpacing = false
 ): { code: string; note: string } {
   const trimmed = (entry || '').trim();
-  const match = trimmed.match(/^(VT\s*\d+)(?:\s*[:—-]\s*(.*)|\s*\((.*)\))?$/i);
+  const match = trimmed.match(/^(VT\s*\d+)(?:\s*[:—-]\s*([\s\S]*)|\s*\(([\s\S]*)\))?$/i);
   if (match) {
     const normalizedCode = match[1].replace(/\s+/g, ' ').toUpperCase().replace(/^VT(\d+)$/, 'VT $1');
     const rawNote = match[2] ?? match[3] ?? '';

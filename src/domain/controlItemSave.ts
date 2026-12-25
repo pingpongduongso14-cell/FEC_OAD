@@ -42,6 +42,7 @@ const SECTION_ASSIGNMENT_KEYS: Record<
   surface_micro: [
     'surfaceSamplingMethod',
     'surfaceLocationSamplingMethod',
+    'surfacePointsPerLocation',
     'surfaceLocationSamplingMethods',
     'surfaceBscSamplingMethods',
     'surfaceParameters',
@@ -50,6 +51,7 @@ const SECTION_ASSIGNMENT_KEYS: Record<
     'surfaceParameterThresholds',
     'surfaceLocations',
     'surfaceBscCodes',
+    'surfaceLocationConfigs',
     'surfaceFrequency',
     'surfaceEquipmentId',
     'surfaceEquipmentCode',
@@ -65,6 +67,7 @@ const SECTION_ASSIGNMENT_KEYS: Record<
   air_micro: [
     'airSamplingMethod',
     'airLocationSamplingMethod',
+    'airPointsPerLocation',
     'airLocationSamplingMethods',
     'airBscSamplingMethods',
     'airParameters',
@@ -73,6 +76,7 @@ const SECTION_ASSIGNMENT_KEYS: Record<
     'airParameterThresholds',
     'airLocations',
     'airBscCodes',
+    'airLocationConfigs',
     'airFrequency',
     'airEquipmentId',
     'airEquipmentCode',

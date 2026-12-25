@@ -10,9 +10,11 @@ import {
   LabPersonnelItem,
   LabType,
   MonitoringCategory,
+  SamplingLocationConfig,
   SurfaceZoneType,
   UvZoneType,
 } from '../domain/types';
+import { SamplingLocationConfigsEditor } from './SamplingLocationConfigsEditor';
 import {
   formatAirLimitsShort,
   formatSurfaceLimitsShort,
@@ -30,6 +32,7 @@ import {
   groupPersonnelForRoleSelect,
   isMicrobiologicalParameter,
   MICRO_CULTURE_MEDIA_PRESETS,
+  normalizePointsPerLocation,
   parseSurfaceLocationEntry,
   PRESET_CONTROL_ITEM_FREQUENCIES,
   PRESET_MICRO_PARAMETERS,
@@ -39,10 +42,14 @@ import {
   AirThresholdPreset,
   airPresetToCustomLimits,
   AllowableThresholdCatalog,
+  findMatchingAirPresetLabel,
+  findMatchingSurfacePresetLabel,
   formatAirPresetOptionLabel,
+  formatAirPresetParams,
   formatAirThresholdSummary,
   formatHumidityPresetOptionLabel,
   formatSurfacePresetOptionLabel,
+  formatSurfacePresetParams,
   formatSurfaceThresholdSummary,
   formatTempPresetOptionLabel,
   formatUvPresetOptionLabel,
@@ -69,8 +76,10 @@ import {
   getSopExceedanceSuggestionsForCategories,
   hasAcceptanceSuggestion,
   hasExceedanceSuggestion,
+  parseMultiSelectTokens,
   toggleAcceptanceSuggestion,
   toggleExceedanceSuggestion,
+  toggleMultiSelectToken,
 } from '../domain/sopData';
 import { ThresholdPresetManager } from './ThresholdPresetManager';
 import { TempRhEquipmentManager } from './TempRhEquipmentManager';
@@ -132,6 +141,7 @@ export interface AreaControlItemsPanelProps {
   tempRhApproverInput: string;
   tempRhExceedanceAction: string;
   surfaceLocationSamplingMethod: string;
+  surfacePointsPerLocationInput: string;
   surfaceBscSamplingMethods: string[];
   surfaceSelectedParams: string[];
   surfaceCustomParam: string;
@@ -146,6 +156,7 @@ export interface AreaControlItemsPanelProps {
   surfaceAcceptanceCriteria: string;
   surfaceExceedanceAction: string;
   airLocationSamplingMethod: string;
+  airPointsPerLocationInput: string;
   airBscSamplingMethods: string[];
   airSelectedParams: string[];
   airCustomParam: string;
@@ -186,6 +197,7 @@ export interface AreaControlItemsPanelProps {
   onChangeCustomSurface: (limits: CustomSurfaceLimits | null) => void;
   onResetCustomSurface: () => void;
   onChangeSurfaceLocationSamplingMethod: (method: string) => void;
+  onChangeSurfacePointsPerLocationInput: (val: string) => void;
   onUpdateSurfaceBscSamplingMethod: (index: number, method: string) => void;
   onRenameSurfaceSamplingMethod: (oldVal: string, newVal: string) => void;
   onDeleteSurfaceSamplingMethod: (deletedVal: string) => void;
@@ -211,6 +223,7 @@ export interface AreaControlItemsPanelProps {
   onChangeCustomAir: (limits: CustomAirLimits | null) => void;
   onResetCustomAir: () => void;
   onChangeAirLocationSamplingMethod: (method: string) => void;
+  onChangeAirPointsPerLocationInput: (val: string) => void;
   onUpdateAirBscSamplingMethod: (index: number, method: string) => void;
   onRenameAirSamplingMethod: (oldVal: string, newVal: string) => void;
   onDeleteAirSamplingMethod: (deletedVal: string) => void;
@@ -251,6 +264,10 @@ export interface AreaControlItemsPanelProps {
   onChangeUvAcceptanceCriteria: (val: string) => void;
   thresholdPresets: AllowableThresholdCatalog;
   onChangeThresholdPresets: (next: AllowableThresholdCatalog) => void;
+  surfaceLocationConfigs?: SamplingLocationConfig[];
+  onChangeSurfaceLocationConfigs?: (next: SamplingLocationConfig[]) => void;
+  airLocationConfigs?: SamplingLocationConfig[];
+  onChangeAirLocationConfigs?: (next: SamplingLocationConfig[]) => void;
   onApplySurfacePreset: (
     zone: SurfaceZoneType,
     limits: CustomSurfaceLimits | null,
@@ -276,6 +293,13 @@ export interface AreaControlItemsPanelProps {
     Record<ControlItemSectionKey, { type: 'success' | 'error'; message: string }>
   >;
   onSaveControlItem?: (section: ControlItemSectionKey) => void;
+  onlySection?: ControlItemSectionKey;
+  hideAssignmentRow?: boolean;
+  hideSaveFooter?: boolean;
+  hideHeaderSummary?: boolean;
+  hideUvStrainSection?: boolean;
+  hideCategoryCheckbox?: boolean;
+  hidePerIndicatorThresholds?: boolean;
 }
 
 function parseNullableNum(raw: string): number | null {
@@ -320,6 +344,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
   tempRhApproverInput,
   tempRhExceedanceAction,
   surfaceLocationSamplingMethod,
+  surfacePointsPerLocationInput,
   surfaceBscSamplingMethods,
   surfaceSelectedParams,
   surfaceCustomParam,
@@ -334,6 +359,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
   surfaceAcceptanceCriteria,
   surfaceExceedanceAction,
   airLocationSamplingMethod,
+  airPointsPerLocationInput,
   airBscSamplingMethods,
   airSelectedParams,
   airCustomParam,
@@ -374,6 +400,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
   onChangeCustomSurface,
   onResetCustomSurface,
   onChangeSurfaceLocationSamplingMethod,
+  onChangeSurfacePointsPerLocationInput,
   onUpdateSurfaceBscSamplingMethod,
   onRenameSurfaceSamplingMethod,
   onDeleteSurfaceSamplingMethod,
@@ -399,6 +426,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
   onChangeCustomAir,
   onResetCustomAir,
   onChangeAirLocationSamplingMethod,
+  onChangeAirPointsPerLocationInput,
   onUpdateAirBscSamplingMethod,
   onRenameAirSamplingMethod,
   onDeleteAirSamplingMethod,
@@ -439,6 +467,10 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
   onChangeUvAcceptanceCriteria,
   thresholdPresets,
   onChangeThresholdPresets,
+  surfaceLocationConfigs,
+  onChangeSurfaceLocationConfigs,
+  airLocationConfigs,
+  onChangeAirLocationConfigs,
   onApplySurfacePreset,
   onChangeSurfacePresetId,
   onApplyAirPreset,
@@ -453,6 +485,13 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
   savingControlItem = null,
   controlItemSaveFeedback = {},
   onSaveControlItem,
+  onlySection,
+  hideAssignmentRow = false,
+  hideSaveFooter = false,
+  hideHeaderSummary = false,
+  hideUvStrainSection = false,
+  hideCategoryCheckbox = false,
+  hidePerIndicatorThresholds = false,
 }) => {
   const [customMediumModes, setCustomMediumModes] = useState<Record<string, boolean>>({});
   const [airCustomMediumModes, setAirCustomMediumModes] = useState<Record<string, boolean>>({});
@@ -478,13 +517,11 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
     | 'temprh-performer'
     | 'temprh-approver'
     | 'surface-sampling-method'
-    | 'surface-bsc-sampling-method'
     | 'surface-culture-media'
     | 'surface-frequency'
     | 'surface-performer'
     | 'surface-approver'
     | 'air-sampling-method'
-    | 'air-bsc-sampling-method'
     | 'air-culture-media'
     | 'air-frequency'
     | 'air-performer'
@@ -752,6 +789,20 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
       ),
     [thresholdPresets.surface, surfaceSelectedParams, surfaceCustomParam]
   );
+  const selectedSurfacePresets = useMemo(
+    () =>
+      thresholdPresets.surface.filter((p) =>
+        Boolean(
+          findMatchingSurfacePresetLabel(
+            surfaceAcceptanceCriteria,
+            p,
+            surfaceSelectedParams,
+            surfaceCustomParam
+          )
+        )
+      ),
+    [thresholdPresets.surface, surfaceAcceptanceCriteria, surfaceSelectedParams, surfaceCustomParam]
+  );
   const airAcceptanceSuggestions = useMemo(
     () =>
       buildAcceptanceCriteriaSuggestions(
@@ -762,6 +813,20 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
         }))
       ),
     [thresholdPresets.air, airSelectedParams, airCustomParam]
+  );
+  const selectedAirPresets = useMemo(
+    () =>
+      thresholdPresets.air.filter((p) =>
+        Boolean(
+          findMatchingAirPresetLabel(
+            airAcceptanceCriteria,
+            p,
+            airSelectedParams,
+            airCustomParam
+          )
+        )
+      ),
+    [thresholdPresets.air, airAcceptanceCriteria, airSelectedParams, airCustomParam]
   );
   const uvAcceptanceSuggestions = useMemo(
     () =>
@@ -1094,7 +1159,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
     sectionTitle: string,
     extraClassName = ''
   ) => {
-    if (!onSaveControlItem) return null;
+    if (!onSaveControlItem || hideSaveFooter) return null;
     const isSavingThis = savingControlItem === section;
     const feedback = controlItemSaveFeedback[section];
     return (
@@ -1172,21 +1237,38 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
       </datalist>
       {/* Section A: Dedicated per-category control items & tailored allowable thresholds */}
       <div data-testid="area-control-items-panel" className="space-y-2.5">
+        {!hideHeaderSummary && (
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <span className="text-xs font-semibold text-slate-800">
-              Hạng mục kiểm soát &amp; Ngưỡng cho phép tương ứng
+              {onlySection
+                ? 'Cấu hình hạng mục & Ngưỡng cho phép'
+                : 'Hạng mục kiểm soát & Ngưỡng cho phép tương ứng'}
             </span>
             <span className="ml-2 text-[11px] text-slate-500">
-              Bật từng hạng mục cần kiểm soát và chọn ngưỡng cho phép phù hợp
+              {onlySection
+                ? 'Bật áp dụng và thiết lập ngưỡng, thiết bị, nhân sự riêng cho hạng mục đang chọn'
+                : 'Bật từng hạng mục cần kiểm soát và chọn ngưỡng cho phép phù hợp'}
             </span>
           </div>
           <span className="text-[11px] font-mono tabular-nums text-slate-500">
-            Đã bật {enabledCount}/4 hạng mục
+            {onlySection
+              ? (onlySection === 'temp_rh'
+                  ? hasTempRh
+                  : onlySection === 'surface_micro'
+                  ? hasSurface
+                  : onlySection === 'air_micro'
+                  ? hasAir
+                  : hasUv)
+                ? 'Đang áp dụng'
+                : 'Chưa áp dụng'
+              : `Đã bật ${enabledCount}/4 hạng mục`}
           </span>
         </div>
+        )}
 
         {/* Row 1: Unified Temperature & Humidity card */}
+        {(!onlySection || onlySection === 'temp_rh') && (
         <div
           data-testid="control-item-card-temp-rh"
           className={`rounded-md border transition-colors ${
@@ -1196,18 +1278,27 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
           }`}
         >
           <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 cursor-pointer min-w-0">
-              <input
-                type="checkbox"
-                checked={hasTempRh}
-                onChange={onToggleTempRh}
-                className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 shrink-0"
-              />
-              <span className="truncate">Nhiệt độ &amp; Độ ẩm (°C / %RH)</span>
-              <span className="font-mono text-[10px] font-normal text-slate-400 shrink-0">
-                BMCL 05/23
-              </span>
-            </label>
+            {hideCategoryCheckbox ? (
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 min-w-0">
+                <span className="truncate">Nhiệt độ &amp; Độ ẩm (°C / %RH)</span>
+                <span className="font-mono text-[10px] font-normal text-slate-400 shrink-0">
+                  BMCL 05/23
+                </span>
+              </div>
+            ) : (
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 cursor-pointer min-w-0">
+                <input
+                  type="checkbox"
+                  checked={hasTempRh}
+                  onChange={onToggleTempRh}
+                  className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 shrink-0"
+                />
+                <span className="truncate">Nhiệt độ &amp; Độ ẩm (°C / %RH)</span>
+                <span className="font-mono text-[10px] font-normal text-slate-400 shrink-0">
+                  BMCL 05/23
+                </span>
+              </label>
+            )}
             <span
               className={`text-[11px] font-mono tabular-nums shrink-0 ${
                 hasTempRh ? 'text-teal-800 font-medium' : 'text-slate-400'
@@ -1221,7 +1312,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
             </span>
           </div>
 
-          {hasTempRh && (
+          {(hideCategoryCheckbox || hasTempRh) && (
             <div className="px-3.5 pb-3.5 pt-3 border-t border-slate-100 grid grid-cols-2 gap-3 sm:gap-4">
               {/* Sub-column 1: Nhiệt độ (°C) */}
               <div className="min-w-0 space-y-2.5 pr-3 sm:pr-4 border-r border-slate-100">
@@ -1467,6 +1558,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
               </div>
 
               {/* Temp/RH item-level Frequency, Equipment, Performer & Approver (Direct Input + Autocomplete) */}
+              {!hideAssignmentRow && (
               <div
                 data-testid="temprh-equipment-personnel-row"
                 className="col-span-2 pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
@@ -1514,6 +1606,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
 
                 {renderControlRowManager('temprh')}
               </div>
+              )}
 
               {/* Temp/RH SOP-linked Exceedance Action */}
               <div
@@ -1620,10 +1713,13 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
             </div>
           )}
         </div>
+        )}
 
         {/* Row 2: Surface Micro, Air Micro, UV Efficacy (stacked full-width cards in order) */}
+        {(!onlySection || onlySection !== 'temp_rh') && (
         <div className="grid grid-cols-1 gap-2.5">
           {/* Card 3: Vi sinh bề mặt */}
+          {(!onlySection || onlySection === 'surface_micro') && (
           <div
             data-testid="control-item-card-surface"
             className={`rounded-md border transition-colors ${
@@ -1633,18 +1729,27 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
             }`}
           >
             <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 cursor-pointer min-w-0">
-                <input
-                  type="checkbox"
-                  checked={hasSurface}
-                  onChange={() => onToggleCategory('surface_micro')}
-                  className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 shrink-0"
-                />
-                <span className="truncate">Vi sinh bề mặt</span>
-                <span className="font-mono text-[10px] font-normal text-slate-400 shrink-0">
-                  BHVS 001/1
-                </span>
-              </label>
+              {hideCategoryCheckbox ? (
+                <div className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 min-w-0">
+                  <span className="truncate">Vi sinh bề mặt</span>
+                  <span className="font-mono text-[10px] font-normal text-slate-400 shrink-0">
+                    BHVS 001/1
+                  </span>
+                </div>
+              ) : (
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 cursor-pointer min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={hasSurface}
+                    onChange={() => onToggleCategory('surface_micro')}
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 shrink-0"
+                  />
+                  <span className="truncate">Vi sinh bề mặt</span>
+                  <span className="font-mono text-[10px] font-normal text-slate-400 shrink-0">
+                    BHVS 001/1
+                  </span>
+                </label>
+              )}
               <span
                 className={`text-[11px] font-mono tabular-nums truncate max-w-[60%] text-right ${
                   hasSurface ? 'text-teal-800 font-medium' : 'text-slate-400'
@@ -1655,7 +1760,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
               </span>
             </div>
 
-            {hasSurface && (
+            {(hideCategoryCheckbox || hasSurface) && (
               <div className="px-3.5 pb-3.5 pt-3 border-t border-slate-100 space-y-3.5">
                 {/* 1. Chỉ tiêu kiểm soát (moved from Ngưỡng tham chiếu & Biểu mẫu above Ngưỡng bề mặt cho phép) */}
                 <div data-testid="surface-control-params-section" className="space-y-2">
@@ -1901,7 +2006,42 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                   )}
                 </div>
 
-                {/* 3. Vị trí thực hiện (VT 1, VT 2, VT 3...) — dùng chung 1 Kỹ thuật lấy mẫu cho tất cả Vị trí */}
+                {/* 3. Vị trí thực hiện: Tủ ATSH & Vị trí khác — cấu hình riêng từng vị trí */}
+                {onChangeSurfaceLocationConfigs ? (
+                  <div className="space-y-2">
+                    <SamplingLocationConfigsEditor
+                      section="surface_micro"
+                      configs={surfaceLocationConfigs || []}
+                      samplingMethodOptions={surfaceSamplingMethodOptions}
+                      surfacePresets={thresholdPresets.surface}
+                      thresholdCatalog={thresholdPresets}
+                      selectedParameters={surfaceSelectedParams}
+                      customParameter={surfaceCustomParam}
+                      onChangeThresholdCatalog={onChangeThresholdPresets}
+                      onChangeConfigs={onChangeSurfaceLocationConfigs}
+                      managerOpen={openRowManager === 'surface-sampling-method'}
+                      onOpenSamplingMethodManager={() => toggleRowManager('surface-sampling-method')}
+                    />
+                    {openRowManager === 'surface-sampling-method' && (
+                      <ManagedFieldOptionsManager
+                        fieldKind="surface_sampling_method"
+                        title="Quản lý danh sách Kỹ thuật lấy mẫu (HDVS 001)"
+                        fieldLabel="Kỹ thuật lấy mẫu"
+                        addPlaceholder="Thêm kỹ thuật lấy mẫu mới (VD: Đĩa tiếp xúc 25 cm², Tăm bông 100 cm²...)"
+                        options={surfaceSamplingMethodOptions}
+                        defaultOptions={DEFAULT_SURFACE_SAMPLING_METHOD_OPTIONS}
+                        selectedValue={surfaceLocationSamplingMethod}
+                        testIdPrefix="surface-sampling-method"
+                        scopeBadgeText="Áp dụng cho Vị trí thực hiện & Tủ ATSH (Vi sinh bề mặt)"
+                        onChangeOptions={handleChangeSurfaceSamplingMethodOptions}
+                        onSelectValue={onChangeSurfaceLocationSamplingMethod}
+                        onRenameValueAcrossItems={onRenameSurfaceSamplingMethod}
+                        onDeleteValueAcrossItems={onDeleteSurfaceSamplingMethod}
+                        onClose={() => setOpenRowManager(null)}
+                      />
+                    )}
+                  </div>
+                ) : (
                 <div
                   data-testid="surface-locations-section"
                   className="pt-3 border-t border-slate-100 space-y-2.5"
@@ -1989,27 +2129,98 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                         </span>
                       </button>
                     </div>
-                    <select
+                    <div
                       id="cat-surface-location-sampling-method"
                       data-testid="surface-location-sampling-method"
+                      role="group"
+                      tabIndex={-1}
                       aria-label="Kỹ thuật lấy mẫu dùng chung cho tất cả Vị trí thực hiện"
-                      value={surfaceLocationSamplingMethod}
-                      onChange={(e) => onChangeSurfaceLocationSamplingMethod(e.target.value)}
-                      className="w-full max-w-md px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+                      className="bg-slate-50/70 border border-slate-200 rounded-md overflow-hidden focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
                     >
-                      <option value="">— Chọn kỹ thuật lấy mẫu cho Vị trí thực hiện —</option>
-                      {surfaceLocationSamplingMethod &&
-                        !surfaceSamplingMethodOptions.includes(surfaceLocationSamplingMethod) && (
-                          <option value={surfaceLocationSamplingMethod}>
-                            {surfaceLocationSamplingMethod}
-                          </option>
-                        )}
-                      {surfaceSamplingMethodOptions.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
+                      {(() => {
+                        const selectedTokens = parseMultiSelectTokens(surfaceLocationSamplingMethod);
+                        const selectedSet = new Set(selectedTokens);
+                        const allOptions = [
+                          ...surfaceSamplingMethodOptions,
+                          ...selectedTokens.filter((t) => !surfaceSamplingMethodOptions.includes(t)),
+                        ];
+                        const selectedCount = allOptions.filter((opt) => selectedSet.has(opt)).length;
+                        return (
+                          <>
+                            <div className="px-2.5 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                              <span>
+                                Chọn nhiều kỹ thuật lấy mẫu ·{' '}
+                                <span
+                                  data-testid="surface-sampling-method-selected-count"
+                                  className={`tabular-nums ${
+                                    selectedCount > 0 ? 'font-medium text-teal-700' : 'text-slate-500'
+                                  }`}
+                                >
+                                  Đã chọn {selectedCount}/{allOptions.length}
+                                </span>
+                              </span>
+                              <div className="inline-flex items-center gap-1.5">
+                                {allOptions.length > 0 && selectedCount < allOptions.length && (
+                                  <button
+                                    type="button"
+                                    data-testid="surface-sampling-method-select-all"
+                                    onClick={() =>
+                                      onChangeSurfaceLocationSamplingMethod(
+                                        allOptions.join(' · ').slice(0, 400)
+                                      )
+                                    }
+                                    className="px-1.5 py-0.5 text-[10px] font-medium text-teal-700 hover:text-teal-900 bg-white hover:bg-teal-50 border border-teal-200 rounded transition-colors whitespace-nowrap"
+                                  >
+                                    Chọn tất cả
+                                  </button>
+                                )}
+                                {selectedCount > 0 && (
+                                  <button
+                                    type="button"
+                                    data-testid="surface-sampling-method-clear-all"
+                                    onClick={() => onChangeSurfaceLocationSamplingMethod('')}
+                                    className="px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:text-rose-700 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 rounded transition-colors whitespace-nowrap"
+                                  >
+                                    Bỏ chọn
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {allOptions.map((opt) => {
+                                const checked = selectedSet.has(opt);
+                                return (
+                                  <label
+                                    key={opt}
+                                    className={`flex items-start gap-2 px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                                      checked
+                                        ? 'bg-teal-50 border-teal-400 text-teal-900 font-medium'
+                                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() =>
+                                        onChangeSurfaceLocationSamplingMethod(
+                                          toggleMultiSelectToken(
+                                            surfaceLocationSamplingMethod,
+                                            opt,
+                                            400
+                                          )
+                                        )
+                                      }
+                                      className="w-3.5 h-3.5 mt-0.5 rounded border-slate-300 text-teal-700 shrink-0"
+                                    />
+                                    <span className="leading-snug flex-1">{opt}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </>
+                        );
+                      })()}
+                    </div>
                     {openRowManager === 'surface-sampling-method' && (
                       <ManagedFieldOptionsManager
                         fieldKind="surface_sampling_method"
@@ -2029,144 +2240,59 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                       />
                     )}
                   </div>
-                </div>
 
-                {/* 3b. Tủ an toàn sinh học — mỗi Tủ ATSH có Kỹ thuật lấy mẫu riêng */}
-                <div
-                  data-testid="surface-bsc-section"
-                  className="pt-3 border-t border-slate-100 space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="block text-[11px] font-semibold text-slate-700">
-                      Tủ an toàn sinh học{' '}
-                      <span className="font-normal text-slate-500">
-                        (Mã số Tủ ATSH
-                        {surfaceBscCodes.filter((c) => c.trim()).length > 0
-                          ? ` · ${surfaceBscCodes.filter((c) => c.trim()).length} tủ`
-                          : ''}
-                        {' · kỹ thuật lấy mẫu riêng)'}
-                      </span>
-                    </span>
-                    <div className="inline-flex items-center gap-2.5">
-                      <button
-                        type="button"
-                        data-testid="toggle-mgr-surface-bsc-sampling-method"
-                        aria-expanded={openRowManager === 'surface-bsc-sampling-method'}
-                        onClick={() => toggleRowManager('surface-bsc-sampling-method')}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900 whitespace-nowrap shrink-0"
-                      >
-                        <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
-                        <span>
-                          {openRowManager === 'surface-bsc-sampling-method'
-                            ? 'Đóng quản lý KT'
-                            : 'Quản lý kỹ thuật lấy mẫu'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="add-surface-bsc-btn"
-                        onClick={onAddSurfaceBscCode}
-                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded transition-colors"
-                      >
-                        <Plus className="w-3 h-3" aria-hidden="true" />
-                        <span>Thêm tủ</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {openRowManager === 'surface-bsc-sampling-method' && (
-                    <ManagedFieldOptionsManager
-                      fieldKind="surface_sampling_method"
-                      title="Quản lý danh sách Kỹ thuật lấy mẫu (HDVS 001)"
-                      fieldLabel="Kỹ thuật lấy mẫu"
-                      addPlaceholder="Thêm kỹ thuật lấy mẫu mới (VD: Đĩa tiếp xúc 25 cm², Tăm bông 100 cm²...)"
-                      options={surfaceSamplingMethodOptions}
-                      defaultOptions={DEFAULT_SURFACE_SAMPLING_METHOD_OPTIONS}
-                      selectedValue=""
-                      testIdPrefix="surface-bsc-sampling-method"
-                      scopeBadgeText="Áp dụng cho từng Vị trí & Tủ ATSH (Vi sinh bề mặt)"
-                      onChangeOptions={handleChangeSurfaceSamplingMethodOptions}
-                      onSelectValue={() => {}}
-                      onRenameValueAcrossItems={onRenameSurfaceSamplingMethod}
-                      onDeleteValueAcrossItems={onDeleteSurfaceSamplingMethod}
-                      onClose={() => setOpenRowManager(null)}
+                  {/* Số điểm lấy mẫu/vị trí (Vi sinh bề mặt) */}
+                  <div
+                    data-testid="surface-points-per-location-box"
+                    className="pt-1 space-y-1.5"
+                  >
+                    <label
+                      htmlFor="cat-surface-points-per-location"
+                      className="block text-[11px] font-medium text-slate-700"
+                    >
+                      Số điểm lấy mẫu/vị trí
+                    </label>
+                    <input
+                      id="cat-surface-points-per-location"
+                      data-testid="surface-points-per-location"
+                      type="number"
+                      min={2}
+                      max={5}
+                      step={1}
+                      inputMode="numeric"
+                      value={surfacePointsPerLocationInput}
+                      onChange={(e) => onChangeSurfacePointsPerLocationInput(e.target.value)}
+                      placeholder="VD: 2, 3, 4, 5"
+                      className="w-full max-w-md px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
                     />
-                  )}
-
-                  {surfaceBscCodes.length === 0 ? (
-                    <div className="px-3 py-2 text-[11px] text-slate-500 bg-slate-50/70 border border-dashed border-slate-200 rounded-md">
-                      Chưa nhập mã số Tủ an toàn sinh học. Nhấn &ldquo;Thêm tủ&rdquo; để khai báo mã số Tủ ATSH và kỹ thuật lấy mẫu riêng.
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      {surfaceBscCodes.map((codeVal, idx) => {
-                        const bscMethod = surfaceBscSamplingMethods[idx] || '';
-                        const selectId = `cat-surface-bsc-method-${idx}`;
+                    {(() => {
+                      const pts = normalizePointsPerLocation(surfacePointsPerLocationInput);
+                      if (pts !== undefined && surfaceLocations.length > 0) {
                         return (
-                          <div
-                            key={`surface-bsc-${idx}`}
-                            data-testid={`surface-bsc-item-${idx}`}
-                            className="p-2 bg-slate-50/70 border border-slate-200 rounded-md space-y-1.5"
-                          >
-                            <div className="flex items-center gap-1.5">
-                              <span className="px-2 py-1 text-[11px] font-mono font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded shrink-0">
-                                ATSH {idx + 1}
-                              </span>
-                              <input
-                                type="text"
-                                list="bsc-cabinet-codes-datalist"
-                                value={codeVal}
-                                onChange={(e) => onUpdateSurfaceBscCode(idx, e.target.value)}
-                                aria-label={`Mã số Tủ an toàn sinh học bề mặt ${idx + 1}`}
-                                placeholder="Mã số Tủ ATSH (VD: BSC-II-01)..."
-                                className="flex-1 min-w-0 px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded focus:outline-none focus:border-teal-600"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => onRemoveSurfaceBscCode(idx)}
-                                aria-label={`Xóa mã số Tủ an toàn sinh học bề mặt ${idx + 1}`}
-                                className="p-1 text-slate-400 hover:text-rose-700 rounded transition-colors shrink-0"
-                              >
-                                <X className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <label
-                                htmlFor={selectId}
-                                className="text-[11px] font-medium text-slate-600 whitespace-nowrap shrink-0"
-                              >
-                                Kỹ thuật lấy mẫu
-                              </label>
-                              <select
-                                id={selectId}
-                                data-testid={`surface-bsc-method-${idx}`}
-                                aria-label={`Kỹ thuật lấy mẫu cho Tủ ATSH bề mặt ${idx + 1}`}
-                                value={bscMethod}
-                                onChange={(e) =>
-                                  onUpdateSurfaceBscSamplingMethod(idx, e.target.value)
-                                }
-                                className="flex-1 min-w-0 px-2 py-1 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-700"
-                              >
-                                <option value="">— Chọn kỹ thuật lấy mẫu —</option>
-                                {bscMethod &&
-                                  !surfaceSamplingMethodOptions.includes(bscMethod) && (
-                                    <option value={bscMethod}>{bscMethod}</option>
-                                  )}
-                                {surfaceSamplingMethodOptions.map((opt) => (
-                                  <option key={opt} value={opt}>
-                                    {opt}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          </div>
+                          <p className="text-[11px] text-slate-500 tabular-nums">
+                            Tổng: {surfaceLocations.length * pts} điểm ({surfaceLocations.length} vị trí × {pts} điểm/vị trí)
+                          </p>
                         );
-                      })}
-                    </div>
-                  )}
+                      }
+                      if (surfacePointsPerLocationInput.trim() !== '' && pts === undefined) {
+                        return (
+                          <p className="text-[11px] text-rose-700">
+                            Vui lòng nhập số nguyên từ 2 đến 5.
+                          </p>
+                        );
+                      }
+                      return (
+                        <p className="text-[11px] text-slate-500">
+                          Số điểm lấy mẫu áp dụng cho mỗi vị trí thực hiện (2–5).
+                        </p>
+                      );
+                    })()}
+                  </div>
                 </div>
+                )}
 
-                {/* 4. Mức chấp nhận (Vi sinh bề mặt) */}
+                {/* 4. Mức chấp nhận (Vi sinh bề mặt) — chỉ hiển thị ở chế độ cũ khi không cấu hình theo từng vị trí */}
+                {!onChangeSurfaceLocationConfigs && (
                 <div className="pt-3 border-t border-slate-100 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label
@@ -2227,43 +2353,181 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                       </button>
                     </div>
                   </div>
-                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
-                    <select
+                  <div className="space-y-1.5">
+                    <div
                       id="cat-area-surfzone"
-                      value={activeSurfacePresetId}
-                      onChange={(e) => {
-                        const preset = thresholdPresets.surface.find(
-                          (p) => p.id === e.target.value
-                        );
-                        if (preset) {
-                          onApplySurfacePreset(
-                            preset.baseZone,
-                            surfacePresetToCustomLimits(preset),
-                            preset.parameterLimits,
-                            preset.id
-                          );
-                        } else if (e.target.value === 'custom') {
-                          onChangeSurfacePresetId?.('');
-                          if (!editingSurfaceLimits) onToggleEditSurface();
-                        } else {
-                          onChangeSurfacePresetId?.('');
-                          onChangeSurfaceZone(e.target.value as SurfaceZoneType);
-                        }
-                      }}
-                      className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                      data-testid="surface-threshold-checkboxes"
+                      role="group"
+                      aria-label="Mức chấp nhận vi sinh bề mặt (chọn nhiều)"
+                      className="bg-slate-50/70 border border-slate-200 rounded-md overflow-hidden"
                     >
-                      {thresholdPresets.surface.map((preset) => (
-                        <option key={preset.id} value={preset.id}>
-                          {formatSurfacePresetOptionLabel(
+                      <div className="px-2.5 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                        <span>
+                          Chọn nhiều ngưỡng áp dụng ·{' '}
+                          <span
+                            data-testid="surface-threshold-selected-count"
+                            className={`tabular-nums ${
+                              selectedSurfacePresets.length > 0
+                                ? 'font-medium text-teal-700'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            Đã chọn {selectedSurfacePresets.length}/{thresholdPresets.surface.length}
+                          </span>
+                        </span>
+                        <div className="inline-flex items-center gap-1.5">
+                          {thresholdPresets.surface.length > 0 &&
+                            selectedSurfacePresets.length < thresholdPresets.surface.length && (
+                              <button
+                                type="button"
+                                data-testid="surface-threshold-select-all"
+                                onClick={() => {
+                                  let next = surfaceAcceptanceCriteria;
+                                  for (const p of thresholdPresets.surface) {
+                                    const matched = findMatchingSurfacePresetLabel(
+                                      next,
+                                      p,
+                                      surfaceSelectedParams,
+                                      surfaceCustomParam
+                                    );
+                                    if (!matched) {
+                                      const label = formatSurfacePresetOptionLabel(
+                                        p,
+                                        surfaceSelectedParams,
+                                        surfaceCustomParam
+                                      );
+                                      next = toggleAcceptanceSuggestion(next, label);
+                                    }
+                                  }
+                                  onChangeSurfaceAcceptanceCriteria(next);
+                                  if (selectedSurfacePresets.length === 0 && thresholdPresets.surface.length > 0) {
+                                    const first = thresholdPresets.surface[0];
+                                    onApplySurfacePreset(
+                                      first.baseZone,
+                                      surfacePresetToCustomLimits(first),
+                                      first.parameterLimits,
+                                      first.id
+                                    );
+                                  }
+                                }}
+                                className="px-1.5 py-0.5 text-[10px] font-medium text-teal-700 hover:text-teal-900 bg-white hover:bg-teal-50 border border-teal-200 rounded transition-colors whitespace-nowrap"
+                              >
+                                Chọn tất cả
+                              </button>
+                            )}
+                          {selectedSurfacePresets.length > 0 && (
+                            <button
+                              type="button"
+                              data-testid="surface-threshold-clear-all"
+                              onClick={() => {
+                                let next = surfaceAcceptanceCriteria;
+                                for (const p of thresholdPresets.surface) {
+                                  const matched = findMatchingSurfacePresetLabel(
+                                    next,
+                                    p,
+                                    surfaceSelectedParams,
+                                    surfaceCustomParam
+                                  );
+                                  if (matched) {
+                                    next = toggleAcceptanceSuggestion(next, matched);
+                                  }
+                                }
+                                onChangeSurfaceAcceptanceCriteria(next);
+                              }}
+                              className="px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:text-rose-700 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 rounded transition-colors whitespace-nowrap"
+                            >
+                              Bỏ chọn
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {thresholdPresets.surface.map((preset) => {
+                          const matchedLabel = findMatchingSurfacePresetLabel(
+                            surfaceAcceptanceCriteria,
                             preset,
                             surfaceSelectedParams,
                             surfaceCustomParam
-                          )}
-                        </option>
-                      ))}
-                      <option value="custom">Tùy chỉnh theo từng chỉ tiêu...</option>
-                    </select>
-                    <div className="inline-flex items-center gap-1 shrink-0">
+                          );
+                          const checked = Boolean(matchedLabel);
+                          return (
+                            <label
+                              key={preset.id}
+                              className={`flex items-start gap-2 px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                                checked
+                                  ? 'bg-teal-50 border-teal-400 text-teal-900 font-medium'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  if (matchedLabel) {
+                                    onChangeSurfaceAcceptanceCriteria(
+                                      toggleAcceptanceSuggestion(
+                                        surfaceAcceptanceCriteria,
+                                        matchedLabel
+                                      )
+                                    );
+                                    const remaining = selectedSurfacePresets.filter(
+                                      (p) => p.id !== preset.id
+                                    );
+                                    if (remaining.length > 0) {
+                                      const nextActive =
+                                        remaining.find((p) => p.id === activeSurfacePresetId) ||
+                                        remaining[0];
+                                      onApplySurfacePreset(
+                                        nextActive.baseZone,
+                                        surfacePresetToCustomLimits(nextActive),
+                                        nextActive.parameterLimits,
+                                        nextActive.id
+                                      );
+                                    }
+                                    return;
+                                  }
+                                  const label = formatSurfacePresetOptionLabel(
+                                    preset,
+                                    surfaceSelectedParams,
+                                    surfaceCustomParam
+                                  );
+                                  onChangeSurfaceAcceptanceCriteria(
+                                    toggleAcceptanceSuggestion(surfaceAcceptanceCriteria, label)
+                                  );
+                                  onApplySurfacePreset(
+                                    preset.baseZone,
+                                    surfacePresetToCustomLimits(preset),
+                                    preset.parameterLimits,
+                                    preset.id
+                                  );
+                                }}
+                                className="w-3.5 h-3.5 mt-0.5 rounded border-slate-300 text-teal-700 shrink-0"
+                              />
+                              <span className="min-w-0 flex-1 leading-snug">
+                                <span className="block truncate" title={preset.areaLabel}>
+                                  {preset.areaLabel}
+                                </span>
+                                <span
+                                  className="block text-[10px] font-mono tabular-nums font-normal text-slate-500 truncate"
+                                  title={formatSurfacePresetParams(
+                                    preset,
+                                    surfaceSelectedParams,
+                                    surfaceCustomParam
+                                  )}
+                                >
+                                  {formatSurfacePresetParams(
+                                    preset,
+                                    surfaceSelectedParams,
+                                    surfaceCustomParam
+                                  )}
+                                </span>
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="inline-flex flex-wrap items-center gap-1 shrink-0">
                       <button
                         type="button"
                         data-testid="surfzone-edit-btn"
@@ -2343,6 +2607,84 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                       initialMode={surfaceMgrLaunch.mode}
                       initialEditPresetId={surfaceMgrLaunch.editId}
                       requestKey={surfaceMgrLaunch.key}
+                      multiSelect
+                      selectedPresetIds={selectedSurfacePresets.map((p) => p.id)}
+                      onTogglePreset={(preset) => {
+                        const p = preset as SurfaceThresholdPreset;
+                        const matchedLabel = findMatchingSurfacePresetLabel(
+                          surfaceAcceptanceCriteria,
+                          p,
+                          surfaceSelectedParams,
+                          surfaceCustomParam
+                        );
+                        if (matchedLabel) {
+                          const next = toggleAcceptanceSuggestion(surfaceAcceptanceCriteria, matchedLabel);
+                          onChangeSurfaceAcceptanceCriteria(next);
+                          const remaining = selectedSurfacePresets.filter((item) => item.id !== p.id);
+                          if (remaining.length > 0) {
+                            const nextActive =
+                              remaining.find((item) => item.id === activeSurfacePresetId) ||
+                              remaining[0];
+                            onApplySurfacePreset(
+                              nextActive.baseZone,
+                              surfacePresetToCustomLimits(nextActive),
+                              nextActive.parameterLimits,
+                              nextActive.id
+                            );
+                          }
+                          return;
+                        }
+                        const label = formatSurfacePresetOptionLabel(
+                          p,
+                          surfaceSelectedParams,
+                          surfaceCustomParam
+                        );
+                        onChangeSurfaceAcceptanceCriteria(
+                          toggleAcceptanceSuggestion(surfaceAcceptanceCriteria, label)
+                        );
+                        onApplySurfacePreset(
+                          p.baseZone,
+                          surfacePresetToCustomLimits(p),
+                          p.parameterLimits,
+                          p.id
+                        );
+                      }}
+                      onSelectAllPresets={(presets) => {
+                        let next = surfaceAcceptanceCriteria;
+                        for (const preset of presets) {
+                          const p = preset as SurfaceThresholdPreset;
+                          const matched = findMatchingSurfacePresetLabel(
+                            next,
+                            p,
+                            surfaceSelectedParams,
+                            surfaceCustomParam
+                          );
+                          if (!matched) {
+                            const label = formatSurfacePresetOptionLabel(
+                              p,
+                              surfaceSelectedParams,
+                              surfaceCustomParam
+                            );
+                            next = toggleAcceptanceSuggestion(next, label);
+                          }
+                        }
+                        onChangeSurfaceAcceptanceCriteria(next);
+                      }}
+                      onClearAllPresets={() => {
+                        let next = surfaceAcceptanceCriteria;
+                        for (const p of thresholdPresets.surface) {
+                          const matched = findMatchingSurfacePresetLabel(
+                            next,
+                            p,
+                            surfaceSelectedParams,
+                            surfaceCustomParam
+                          );
+                          if (matched) {
+                            next = toggleAcceptanceSuggestion(next, matched);
+                          }
+                        }
+                        onChangeSurfaceAcceptanceCriteria(next);
+                      }}
                       onChangeCatalog={onChangeThresholdPresets}
                       onSelectPreset={(preset) => {
                         const p = preset as SurfaceThresholdPreset;
@@ -2354,6 +2696,22 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                         );
                       }}
                       onDeletedPreset={(deletedId) => {
+                        const deletedPreset = thresholdPresets.surface.find(
+                          (p) => p.id === deletedId
+                        );
+                        if (deletedPreset) {
+                          const matched = findMatchingSurfacePresetLabel(
+                            surfaceAcceptanceCriteria,
+                            deletedPreset,
+                            surfaceSelectedParams,
+                            surfaceCustomParam
+                          );
+                          if (matched) {
+                            onChangeSurfaceAcceptanceCriteria(
+                              toggleAcceptanceSuggestion(surfaceAcceptanceCriteria, matched)
+                            );
+                          }
+                        }
                         if (areaSurfacePresetId === deletedId) {
                           onChangeSurfacePresetId?.('');
                         }
@@ -2361,65 +2719,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                       onClose={() => setOpenThresholdManager(null)}
                     />
                   )}
-                  <div
-                    data-testid="surface-acceptance-suggestions"
-                    className="bg-slate-50/70 border border-slate-200 rounded-md overflow-hidden"
-                  >
-                    <div className="px-2.5 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-                      <span>
-                        Gợi ý Mức chấp nhận:{' '}
-                        <span className="font-medium text-teal-800">
-                          Vi sinh bề mặt (BHVS 001/1)
-                        </span>
-                      </span>
-                      <span className="font-mono text-[10px] text-slate-500">
-                        {surfaceAcceptanceSuggestions.length} gợi ý
-                      </span>
-                    </div>
-                    <div className="p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                      {surfaceAcceptanceSuggestions.map((suggestion) => {
-                        const checked = hasAcceptanceSuggestion(
-                          surfaceAcceptanceCriteria,
-                          suggestion.value
-                        );
-                        return (
-                          <label
-                            key={suggestion.id}
-                            className={`flex items-start gap-2 px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
-                              checked
-                                ? 'bg-teal-50 border-teal-400 text-teal-900 font-medium'
-                                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() =>
-                                onChangeSurfaceAcceptanceCriteria(
-                                  toggleAcceptanceSuggestion(
-                                    surfaceAcceptanceCriteria,
-                                    suggestion.value
-                                  )
-                                )
-                              }
-                              className="w-3.5 h-3.5 mt-0.5 rounded border-slate-300 text-teal-700 shrink-0"
-                            />
-                            <span className="leading-snug flex-1">{suggestion.label}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  <textarea
-                    id="cat-surface-acceptance-criteria"
-                    data-testid="surface-acceptance-textarea"
-                    rows={2}
-                    value={surfaceAcceptanceCriteria}
-                    onChange={(e) => onChangeSurfaceAcceptanceCriteria(e.target.value)}
-                    placeholder="Chọn gợi ý Mức chấp nhận ở trên hoặc nhập nội dung mức chấp nhận áp dụng..."
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
-                  />
-                  {surfaceModes.otherParams.length > 0 && (
+                  {!hidePerIndicatorThresholds && surfaceModes.otherParams.length > 0 && (
                     <div
                       data-testid="surface-per-indicator-thresholds"
                       className="mt-2 p-2.5 bg-slate-50/80 border border-slate-200 rounded-md space-y-2"
@@ -2466,6 +2766,53 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                     </div>
                   )}
                 </div>
+                )}
+                {onChangeSurfaceLocationConfigs && !hidePerIndicatorThresholds && surfaceModes.otherParams.length > 0 && (
+                  <div
+                    data-testid="surface-per-indicator-thresholds"
+                    className="mt-2 p-2.5 bg-slate-50/80 border border-slate-200 rounded-md space-y-2"
+                  >
+                    <div className="text-[10px] font-semibold text-slate-600">
+                      Ngưỡng chi tiết theo chỉ tiêu đã chọn ({surfaceModes.otherParams.length})
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {surfaceModes.otherParams.map((param, idx) => {
+                        const listId = `cat-surf-param-thresh-list-${idx}`;
+                        const suggestions = getParameterThresholdSuggestions(param, 'surface');
+                        const val =
+                          surfaceParameterThresholds[param] ??
+                          getDefaultParameterThreshold(param, 'surface');
+                        return (
+                          <div key={param}>
+                            <label
+                              htmlFor={`cat-surf-param-thresh-${idx}`}
+                              className="block text-[10px] font-medium text-slate-600 mb-0.5 truncate"
+                            >
+                              {param}
+                            </label>
+                            <input
+                              id={`cat-surf-param-thresh-${idx}`}
+                              data-param={param}
+                              type="text"
+                              list={listId}
+                              value={val}
+                              onChange={(e) =>
+                                onChangeSurfaceParameterThreshold(param, e.target.value)
+                              }
+                              placeholder={getDefaultParameterThreshold(param, 'surface')}
+                              className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-teal-600"
+                            />
+                            <datalist id={listId}>
+                              {suggestions.map((s) => (
+                                <option key={s} value={s} />
+                              ))}
+                            </datalist>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {editingSurfaceLimits && customSurfaceLimits && (surfaceModes.hasTpc || surfaceModes.hasMold) && (
                   <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-md space-y-2">
@@ -2545,6 +2892,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                 )}
 
                 {/* 5. Surface item-level Frequency, Performer & Approver */}
+                {!hideAssignmentRow && (
                 <div
                   data-testid="surface-personnel-row"
                   className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-3"
@@ -2581,6 +2929,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
 
                   {renderControlRowManager('surface')}
                 </div>
+                )}
 
                 {/* 6. Surface SOP-linked Exceedance Action */}
                 <div
@@ -2687,8 +3036,10 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Card 4: Vi sinh không khí */}
+          {(!onlySection || onlySection === 'air_micro') && (
           <div
             data-testid="control-item-card-air"
             className={`rounded-md border transition-colors ${
@@ -2698,18 +3049,27 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
             }`}
           >
             <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 cursor-pointer min-w-0">
-                <input
-                  type="checkbox"
-                  checked={hasAir}
-                  onChange={() => onToggleCategory('air_micro')}
-                  className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 shrink-0"
-                />
-                <span className="truncate">Vi sinh không khí</span>
-                <span className="font-mono text-[10px] font-normal text-slate-400 shrink-0">
-                  BHVS 001/2
-                </span>
-              </label>
+              {hideCategoryCheckbox ? (
+                <div className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 min-w-0">
+                  <span className="truncate">Vi sinh không khí</span>
+                  <span className="font-mono text-[10px] font-normal text-slate-400 shrink-0">
+                    BHVS 001/2
+                  </span>
+                </div>
+              ) : (
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 cursor-pointer min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={hasAir}
+                    onChange={() => onToggleCategory('air_micro')}
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 shrink-0"
+                  />
+                  <span className="truncate">Vi sinh không khí</span>
+                  <span className="font-mono text-[10px] font-normal text-slate-400 shrink-0">
+                    BHVS 001/2
+                  </span>
+                </label>
+              )}
               <span
                 className={`text-[11px] font-mono tabular-nums truncate max-w-[60%] text-right ${
                   hasAir ? 'text-teal-800 font-medium' : 'text-slate-400'
@@ -2720,7 +3080,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
               </span>
             </div>
 
-            {hasAir && (
+            {(hideCategoryCheckbox || hasAir) && (
               <div className="px-3.5 pb-3.5 pt-3 border-t border-slate-100 space-y-3.5">
                 {/* 1. Chỉ tiêu kiểm soát (Vi sinh không khí) */}
                 <div data-testid="air-control-params-section" className="space-y-2">
@@ -2966,7 +3326,42 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                   )}
                 </div>
 
-                {/* 3. Vị trí thực hiện (VT 1, VT 2, VT 3...) — dùng chung 1 Kỹ thuật lấy mẫu cho tất cả Vị trí */}
+                {/* 3. Vị trí thực hiện: Tủ ATSH & Vị trí khác — cấu hình riêng từng vị trí */}
+                {onChangeAirLocationConfigs ? (
+                  <div className="space-y-2">
+                    <SamplingLocationConfigsEditor
+                      section="air_micro"
+                      configs={airLocationConfigs || []}
+                      samplingMethodOptions={airSamplingMethodOptions}
+                      airPresets={thresholdPresets.air}
+                      thresholdCatalog={thresholdPresets}
+                      selectedParameters={airSelectedParams}
+                      customParameter={airCustomParam}
+                      onChangeThresholdCatalog={onChangeThresholdPresets}
+                      onChangeConfigs={onChangeAirLocationConfigs}
+                      managerOpen={openRowManager === 'air-sampling-method'}
+                      onOpenSamplingMethodManager={() => toggleRowManager('air-sampling-method')}
+                    />
+                    {openRowManager === 'air-sampling-method' && (
+                      <ManagedFieldOptionsManager
+                        fieldKind="air_sampling_method"
+                        title="Quản lý danh sách Kỹ thuật lấy mẫu không khí (HDVS 001)"
+                        fieldLabel="Kỹ thuật lấy mẫu"
+                        addPlaceholder="Thêm kỹ thuật lấy mẫu không khí mới (VD: Lắng bụi, Hút bụi máy lấy mẫu...)"
+                        options={airSamplingMethodOptions}
+                        defaultOptions={DEFAULT_AIR_SAMPLING_METHOD_OPTIONS}
+                        selectedValue={airLocationSamplingMethod}
+                        testIdPrefix="air-sampling-method"
+                        scopeBadgeText="Áp dụng cho Vị trí thực hiện & Tủ ATSH (Vi sinh không khí)"
+                        onChangeOptions={handleChangeAirSamplingMethodOptions}
+                        onSelectValue={onChangeAirLocationSamplingMethod}
+                        onRenameValueAcrossItems={onRenameAirSamplingMethod}
+                        onDeleteValueAcrossItems={onDeleteAirSamplingMethod}
+                        onClose={() => setOpenRowManager(null)}
+                      />
+                    )}
+                  </div>
+                ) : (
                 <div
                   data-testid="air-locations-section"
                   className="pt-3 border-t border-slate-100 space-y-2.5"
@@ -3054,27 +3449,98 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                         </span>
                       </button>
                     </div>
-                    <select
+                    <div
                       id="cat-air-location-sampling-method"
                       data-testid="air-location-sampling-method"
+                      role="group"
+                      tabIndex={-1}
                       aria-label="Kỹ thuật lấy mẫu không khí dùng chung cho tất cả Vị trí thực hiện"
-                      value={airLocationSamplingMethod}
-                      onChange={(e) => onChangeAirLocationSamplingMethod(e.target.value)}
-                      className="w-full max-w-md px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+                      className="bg-slate-50/70 border border-slate-200 rounded-md overflow-hidden focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
                     >
-                      <option value="">— Chọn kỹ thuật lấy mẫu cho Vị trí thực hiện —</option>
-                      {airLocationSamplingMethod &&
-                        !airSamplingMethodOptions.includes(airLocationSamplingMethod) && (
-                          <option value={airLocationSamplingMethod}>
-                            {airLocationSamplingMethod}
-                          </option>
-                        )}
-                      {airSamplingMethodOptions.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
+                      {(() => {
+                        const selectedTokens = parseMultiSelectTokens(airLocationSamplingMethod);
+                        const selectedSet = new Set(selectedTokens);
+                        const allOptions = [
+                          ...airSamplingMethodOptions,
+                          ...selectedTokens.filter((t) => !airSamplingMethodOptions.includes(t)),
+                        ];
+                        const selectedCount = allOptions.filter((opt) => selectedSet.has(opt)).length;
+                        return (
+                          <>
+                            <div className="px-2.5 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                              <span>
+                                Chọn nhiều kỹ thuật lấy mẫu ·{' '}
+                                <span
+                                  data-testid="air-sampling-method-selected-count"
+                                  className={`tabular-nums ${
+                                    selectedCount > 0 ? 'font-medium text-teal-700' : 'text-slate-500'
+                                  }`}
+                                >
+                                  Đã chọn {selectedCount}/{allOptions.length}
+                                </span>
+                              </span>
+                              <div className="inline-flex items-center gap-1.5">
+                                {allOptions.length > 0 && selectedCount < allOptions.length && (
+                                  <button
+                                    type="button"
+                                    data-testid="air-sampling-method-select-all"
+                                    onClick={() =>
+                                      onChangeAirLocationSamplingMethod(
+                                        allOptions.join(' · ').slice(0, 400)
+                                      )
+                                    }
+                                    className="px-1.5 py-0.5 text-[10px] font-medium text-teal-700 hover:text-teal-900 bg-white hover:bg-teal-50 border border-teal-200 rounded transition-colors whitespace-nowrap"
+                                  >
+                                    Chọn tất cả
+                                  </button>
+                                )}
+                                {selectedCount > 0 && (
+                                  <button
+                                    type="button"
+                                    data-testid="air-sampling-method-clear-all"
+                                    onClick={() => onChangeAirLocationSamplingMethod('')}
+                                    className="px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:text-rose-700 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 rounded transition-colors whitespace-nowrap"
+                                  >
+                                    Bỏ chọn
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {allOptions.map((opt) => {
+                                const checked = selectedSet.has(opt);
+                                return (
+                                  <label
+                                    key={opt}
+                                    className={`flex items-start gap-2 px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                                      checked
+                                        ? 'bg-teal-50 border-teal-400 text-teal-900 font-medium'
+                                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() =>
+                                        onChangeAirLocationSamplingMethod(
+                                          toggleMultiSelectToken(
+                                            airLocationSamplingMethod,
+                                            opt,
+                                            400
+                                          )
+                                        )
+                                      }
+                                      className="w-3.5 h-3.5 mt-0.5 rounded border-slate-300 text-teal-700 shrink-0"
+                                    />
+                                    <span className="leading-snug flex-1">{opt}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </>
+                        );
+                      })()}
+                    </div>
                     {openRowManager === 'air-sampling-method' && (
                       <ManagedFieldOptionsManager
                         fieldKind="air_sampling_method"
@@ -3094,143 +3560,59 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                       />
                     )}
                   </div>
-                </div>
 
-                {/* 3b. Tủ an toàn sinh học — mỗi Tủ ATSH có Kỹ thuật lấy mẫu riêng */}
-                <div
-                  data-testid="air-bsc-section"
-                  className="pt-3 border-t border-slate-100 space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="block text-[11px] font-semibold text-slate-700">
-                      Tủ an toàn sinh học{' '}
-                      <span className="font-normal text-slate-500">
-                        (Mã số Tủ ATSH
-                        {airBscCodes.filter((c) => c.trim()).length > 0
-                          ? ` · ${airBscCodes.filter((c) => c.trim()).length} tủ`
-                          : ''}
-                        {' · kỹ thuật lấy mẫu riêng)'}
-                      </span>
-                    </span>
-                    <div className="inline-flex items-center gap-2.5">
-                      <button
-                        type="button"
-                        data-testid="toggle-mgr-air-bsc-sampling-method"
-                        aria-expanded={openRowManager === 'air-bsc-sampling-method'}
-                        onClick={() => toggleRowManager('air-bsc-sampling-method')}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900 whitespace-nowrap shrink-0"
-                      >
-                        <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
-                        <span>
-                          {openRowManager === 'air-bsc-sampling-method'
-                            ? 'Đóng quản lý KT'
-                            : 'Quản lý kỹ thuật lấy mẫu'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="add-air-bsc-btn"
-                        onClick={onAddAirBscCode}
-                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded transition-colors"
-                      >
-                        <Plus className="w-3 h-3" aria-hidden="true" />
-                        <span>Thêm tủ</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {openRowManager === 'air-bsc-sampling-method' && (
-                    <ManagedFieldOptionsManager
-                      fieldKind="air_sampling_method"
-                      title="Quản lý danh sách Kỹ thuật lấy mẫu không khí (HDVS 001)"
-                      fieldLabel="Kỹ thuật lấy mẫu"
-                      addPlaceholder="Thêm kỹ thuật lấy mẫu không khí mới (VD: Lắng bụi, Hút bụi máy lấy mẫu...)"
-                      options={airSamplingMethodOptions}
-                      defaultOptions={DEFAULT_AIR_SAMPLING_METHOD_OPTIONS}
-                      selectedValue=""
-                      testIdPrefix="air-bsc-sampling-method"
-                      scopeBadgeText="Áp dụng cho từng Vị trí & Tủ ATSH (Vi sinh không khí)"
-                      onChangeOptions={handleChangeAirSamplingMethodOptions}
-                      onSelectValue={() => {}}
-                      onRenameValueAcrossItems={onRenameAirSamplingMethod}
-                      onDeleteValueAcrossItems={onDeleteAirSamplingMethod}
-                      onClose={() => setOpenRowManager(null)}
+                  {/* Số điểm lấy mẫu/vị trí (Vi sinh không khí) */}
+                  <div
+                    data-testid="air-points-per-location-box"
+                    className="pt-1 space-y-1.5"
+                  >
+                    <label
+                      htmlFor="cat-air-points-per-location"
+                      className="block text-[11px] font-medium text-slate-700"
+                    >
+                      Số điểm lấy mẫu/vị trí
+                    </label>
+                    <input
+                      id="cat-air-points-per-location"
+                      data-testid="air-points-per-location"
+                      type="number"
+                      min={2}
+                      max={5}
+                      step={1}
+                      inputMode="numeric"
+                      value={airPointsPerLocationInput}
+                      onChange={(e) => onChangeAirPointsPerLocationInput(e.target.value)}
+                      placeholder="VD: 2, 3, 4, 5"
+                      className="w-full max-w-md px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
                     />
-                  )}
-
-                  {airBscCodes.length === 0 ? (
-                    <div className="px-3 py-2 text-[11px] text-slate-500 bg-slate-50/70 border border-dashed border-slate-200 rounded-md">
-                      Chưa nhập mã số Tủ an toàn sinh học. Nhấn &ldquo;Thêm tủ&rdquo; để khai báo mã số Tủ ATSH và kỹ thuật lấy mẫu riêng.
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      {airBscCodes.map((codeVal, idx) => {
-                        const bscMethod = airBscSamplingMethods[idx] || '';
-                        const selectId = `cat-air-bsc-method-${idx}`;
+                    {(() => {
+                      const pts = normalizePointsPerLocation(airPointsPerLocationInput);
+                      if (pts !== undefined && airLocations.length > 0) {
                         return (
-                          <div
-                            key={`air-bsc-${idx}`}
-                            data-testid={`air-bsc-item-${idx}`}
-                            className="p-2 bg-slate-50/70 border border-slate-200 rounded-md space-y-1.5"
-                          >
-                            <div className="flex items-center gap-1.5">
-                              <span className="px-2 py-1 text-[11px] font-mono font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded shrink-0">
-                                ATSH {idx + 1}
-                              </span>
-                              <input
-                                type="text"
-                                list="bsc-cabinet-codes-datalist"
-                                value={codeVal}
-                                onChange={(e) => onUpdateAirBscCode(idx, e.target.value)}
-                                aria-label={`Mã số Tủ an toàn sinh học không khí ${idx + 1}`}
-                                placeholder="Mã số Tủ ATSH (VD: BSC-II-01)..."
-                                className="flex-1 min-w-0 px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded focus:outline-none focus:border-teal-600"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => onRemoveAirBscCode(idx)}
-                                aria-label={`Xóa mã số Tủ an toàn sinh học không khí ${idx + 1}`}
-                                className="p-1 text-slate-400 hover:text-rose-700 rounded transition-colors shrink-0"
-                              >
-                                <X className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <label
-                                htmlFor={selectId}
-                                className="text-[11px] font-medium text-slate-600 whitespace-nowrap shrink-0"
-                              >
-                                Kỹ thuật lấy mẫu
-                              </label>
-                              <select
-                                id={selectId}
-                                data-testid={`air-bsc-method-${idx}`}
-                                aria-label={`Kỹ thuật lấy mẫu không khí cho Tủ ATSH ${idx + 1}`}
-                                value={bscMethod}
-                                onChange={(e) =>
-                                  onUpdateAirBscSamplingMethod(idx, e.target.value)
-                                }
-                                className="flex-1 min-w-0 px-2 py-1 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-700"
-                              >
-                                <option value="">— Chọn kỹ thuật lấy mẫu —</option>
-                                {bscMethod && !airSamplingMethodOptions.includes(bscMethod) && (
-                                  <option value={bscMethod}>{bscMethod}</option>
-                                )}
-                                {airSamplingMethodOptions.map((opt) => (
-                                  <option key={opt} value={opt}>
-                                    {opt}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          </div>
+                          <p className="text-[11px] text-slate-500 tabular-nums">
+                            Tổng: {airLocations.length * pts} điểm ({airLocations.length} vị trí × {pts} điểm/vị trí)
+                          </p>
                         );
-                      })}
-                    </div>
-                  )}
+                      }
+                      if (airPointsPerLocationInput.trim() !== '' && pts === undefined) {
+                        return (
+                          <p className="text-[11px] text-rose-700">
+                            Vui lòng nhập số nguyên từ 2 đến 5.
+                          </p>
+                        );
+                      }
+                      return (
+                        <p className="text-[11px] text-slate-500">
+                          Số điểm lấy mẫu áp dụng cho mỗi vị trí thực hiện (2–5).
+                        </p>
+                      );
+                    })()}
+                  </div>
                 </div>
+                )}
 
-                {/* 4. Mức chấp nhận (Vi sinh không khí) */}
+                {/* 4. Mức chấp nhận (Vi sinh không khí) — chỉ hiển thị ở chế độ cũ khi không cấu hình theo từng vị trí */}
+                {!onChangeAirLocationConfigs && (
                 <div className="pt-3 border-t border-slate-100 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label
@@ -3291,77 +3673,104 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                       </button>
                     </div>
                   </div>
-                  <select
-                    id="cat-area-airzone"
-                    value={activeAirPresetId}
-                    onChange={(e) => {
-                      const preset = thresholdPresets.air.find(
-                        (p) => p.id === e.target.value
-                      );
-                      if (preset) {
-                        onApplyAirPreset(
-                          preset.baseZone,
-                          airPresetToCustomLimits(preset),
-                          preset.parameterLimits
-                        );
-                      } else if (e.target.value === 'custom') {
-                        if (!editingAirLimits) onToggleEditAir();
-                      } else {
-                        onChangeAirZone(e.target.value as AirZoneType);
-                      }
-                    }}
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
-                  >
-                    {thresholdPresets.air.map((preset) => (
-                      <option key={preset.id} value={preset.id}>
-                        {formatAirPresetOptionLabel(preset, airSelectedParams, airCustomParam)}
-                      </option>
-                    ))}
-                    <option value="custom">Tùy chỉnh theo từng chỉ tiêu...</option>
-                  </select>
-                  {openThresholdManager === 'air' && (
-                    <ThresholdPresetManager
-                      category="air"
-                      catalog={thresholdPresets}
-                      activePresetId={activeAirPresetId}
-                      selectedParameters={airSelectedParams}
-                      customParameter={airCustomParam}
-                      onChangeCatalog={onChangeThresholdPresets}
-                      onSelectPreset={(preset) => {
-                        const p = preset as AirThresholdPreset;
-                        onApplyAirPreset(
-                          p.baseZone,
-                          airPresetToCustomLimits(p),
-                          p.parameterLimits
-                        );
-                      }}
-                      onClose={() => setOpenThresholdManager(null)}
-                    />
-                  )}
                   <div
-                    data-testid="air-acceptance-suggestions"
+                    id="cat-area-airzone"
+                    data-testid="air-threshold-checkboxes"
+                    role="group"
+                    aria-label="Mức chấp nhận vi sinh không khí (chọn nhiều)"
                     className="bg-slate-50/70 border border-slate-200 rounded-md overflow-hidden"
                   >
                     <div className="px-2.5 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
                       <span>
-                        Gợi ý Mức chấp nhận:{' '}
-                        <span className="font-medium text-teal-800">
-                          Vi sinh không khí (BHVS 001/2)
+                        Chọn nhiều ngưỡng áp dụng ·{' '}
+                        <span
+                          data-testid="air-threshold-selected-count"
+                          className={`tabular-nums ${
+                            selectedAirPresets.length > 0
+                              ? 'font-medium text-teal-700'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          Đã chọn {selectedAirPresets.length}/{thresholdPresets.air.length}
                         </span>
                       </span>
-                      <span className="font-mono text-[10px] text-slate-500">
-                        {airAcceptanceSuggestions.length} gợi ý
-                      </span>
+                      <div className="inline-flex items-center gap-1.5">
+                        {thresholdPresets.air.length > 0 &&
+                          selectedAirPresets.length < thresholdPresets.air.length && (
+                            <button
+                              type="button"
+                              data-testid="air-threshold-select-all"
+                              onClick={() => {
+                                let next = airAcceptanceCriteria;
+                                for (const p of thresholdPresets.air) {
+                                  const matched = findMatchingAirPresetLabel(
+                                    next,
+                                    p,
+                                    airSelectedParams,
+                                    airCustomParam
+                                  );
+                                  if (!matched) {
+                                    const label = formatAirPresetOptionLabel(
+                                      p,
+                                      airSelectedParams,
+                                      airCustomParam
+                                    );
+                                    next = toggleAcceptanceSuggestion(next, label);
+                                  }
+                                }
+                                onChangeAirAcceptanceCriteria(next);
+                                if (selectedAirPresets.length === 0 && thresholdPresets.air.length > 0) {
+                                  const first = thresholdPresets.air[0];
+                                  onApplyAirPreset(
+                                    first.baseZone,
+                                    airPresetToCustomLimits(first),
+                                    first.parameterLimits
+                                  );
+                                }
+                              }}
+                              className="px-1.5 py-0.5 text-[10px] font-medium text-teal-700 hover:text-teal-900 bg-white hover:bg-teal-50 border border-teal-200 rounded transition-colors whitespace-nowrap"
+                            >
+                              Chọn tất cả
+                            </button>
+                          )}
+                        {selectedAirPresets.length > 0 && (
+                          <button
+                            type="button"
+                            data-testid="air-threshold-clear-all"
+                            onClick={() => {
+                              let next = airAcceptanceCriteria;
+                              for (const p of thresholdPresets.air) {
+                                const matched = findMatchingAirPresetLabel(
+                                  next,
+                                  p,
+                                  airSelectedParams,
+                                  airCustomParam
+                                );
+                                if (matched) {
+                                  next = toggleAcceptanceSuggestion(next, matched);
+                                }
+                              }
+                              onChangeAirAcceptanceCriteria(next);
+                            }}
+                            className="px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:text-rose-700 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 rounded transition-colors whitespace-nowrap"
+                          >
+                            Bỏ chọn
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                      {airAcceptanceSuggestions.map((suggestion) => {
-                        const checked = hasAcceptanceSuggestion(
+                      {thresholdPresets.air.map((preset) => {
+                        const matchedLabel = findMatchingAirPresetLabel(
                           airAcceptanceCriteria,
-                          suggestion.value
+                          preset,
+                          airSelectedParams,
+                          airCustomParam
                         );
+                        const checked = Boolean(matchedLabel);
                         return (
                           <label
-                            key={suggestion.id}
+                            key={preset.id}
                             className={`flex items-start gap-2 px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
                               checked
                                 ? 'bg-teal-50 border-teal-400 text-teal-900 font-medium'
@@ -3371,32 +3780,183 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                             <input
                               type="checkbox"
                               checked={checked}
-                              onChange={() =>
+                              onChange={() => {
+                                if (matchedLabel) {
+                                  onChangeAirAcceptanceCriteria(
+                                    toggleAcceptanceSuggestion(
+                                      airAcceptanceCriteria,
+                                      matchedLabel
+                                    )
+                                  );
+                                  const remaining = selectedAirPresets.filter(
+                                    (p) => p.id !== preset.id
+                                  );
+                                  if (remaining.length > 0) {
+                                    const nextActive =
+                                      remaining.find((p) => p.id === activeAirPresetId) ||
+                                      remaining[0];
+                                    onApplyAirPreset(
+                                      nextActive.baseZone,
+                                      airPresetToCustomLimits(nextActive),
+                                      nextActive.parameterLimits
+                                    );
+                                  }
+                                  return;
+                                }
+                                const label = formatAirPresetOptionLabel(
+                                  preset,
+                                  airSelectedParams,
+                                  airCustomParam
+                                );
                                 onChangeAirAcceptanceCriteria(
-                                  toggleAcceptanceSuggestion(
-                                    airAcceptanceCriteria,
-                                    suggestion.value
-                                  )
-                                )
-                              }
+                                  toggleAcceptanceSuggestion(airAcceptanceCriteria, label)
+                                );
+                                onApplyAirPreset(
+                                  preset.baseZone,
+                                  airPresetToCustomLimits(preset),
+                                  preset.parameterLimits
+                                );
+                              }}
                               className="w-3.5 h-3.5 mt-0.5 rounded border-slate-300 text-teal-700 shrink-0"
                             />
-                            <span className="leading-snug flex-1">{suggestion.label}</span>
+                            <span className="min-w-0 flex-1 leading-snug">
+                              <span className="block truncate" title={preset.areaLabel}>
+                                {preset.areaLabel}
+                              </span>
+                              <span
+                                className="block text-[10px] font-mono tabular-nums font-normal text-slate-500 truncate"
+                                title={formatAirPresetParams(
+                                  preset,
+                                  airSelectedParams,
+                                  airCustomParam
+                                )}
+                              >
+                                {formatAirPresetParams(
+                                  preset,
+                                  airSelectedParams,
+                                  airCustomParam
+                                )}
+                              </span>
+                            </span>
                           </label>
                         );
                       })}
                     </div>
                   </div>
-                  <textarea
-                    id="cat-air-acceptance-criteria"
-                    data-testid="air-acceptance-textarea"
-                    rows={2}
-                    value={airAcceptanceCriteria}
-                    onChange={(e) => onChangeAirAcceptanceCriteria(e.target.value)}
-                    placeholder="Chọn gợi ý Mức chấp nhận ở trên hoặc nhập nội dung mức chấp nhận áp dụng..."
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
-                  />
-                  {airModes.otherParams.length > 0 && (
+                  {openThresholdManager === 'air' && (
+                    <ThresholdPresetManager
+                      category="air"
+                      catalog={thresholdPresets}
+                      activePresetId={activeAirPresetId}
+                      selectedParameters={airSelectedParams}
+                      customParameter={airCustomParam}
+                      multiSelect
+                      selectedPresetIds={selectedAirPresets.map((p) => p.id)}
+                      onTogglePreset={(preset) => {
+                        const p = preset as AirThresholdPreset;
+                        const matchedLabel = findMatchingAirPresetLabel(
+                          airAcceptanceCriteria,
+                          p,
+                          airSelectedParams,
+                          airCustomParam
+                        );
+                        if (matchedLabel) {
+                          const next = toggleAcceptanceSuggestion(airAcceptanceCriteria, matchedLabel);
+                          onChangeAirAcceptanceCriteria(next);
+                          const remaining = selectedAirPresets.filter((item) => item.id !== p.id);
+                          if (remaining.length > 0) {
+                            const nextActive =
+                              remaining.find((item) => item.id === activeAirPresetId) ||
+                              remaining[0];
+                            onApplyAirPreset(
+                              nextActive.baseZone,
+                              airPresetToCustomLimits(nextActive),
+                              nextActive.parameterLimits
+                            );
+                          }
+                          return;
+                        }
+                        const label = formatAirPresetOptionLabel(
+                          p,
+                          airSelectedParams,
+                          airCustomParam
+                        );
+                        onChangeAirAcceptanceCriteria(
+                          toggleAcceptanceSuggestion(airAcceptanceCriteria, label)
+                        );
+                        onApplyAirPreset(
+                          p.baseZone,
+                          airPresetToCustomLimits(p),
+                          p.parameterLimits
+                        );
+                      }}
+                      onSelectAllPresets={(presets) => {
+                        let next = airAcceptanceCriteria;
+                        for (const preset of presets) {
+                          const p = preset as AirThresholdPreset;
+                          const matched = findMatchingAirPresetLabel(
+                            next,
+                            p,
+                            airSelectedParams,
+                            airCustomParam
+                          );
+                          if (!matched) {
+                            const label = formatAirPresetOptionLabel(
+                              p,
+                              airSelectedParams,
+                              airCustomParam
+                            );
+                            next = toggleAcceptanceSuggestion(next, label);
+                          }
+                        }
+                        onChangeAirAcceptanceCriteria(next);
+                      }}
+                      onClearAllPresets={() => {
+                        let next = airAcceptanceCriteria;
+                        for (const p of thresholdPresets.air) {
+                          const matched = findMatchingAirPresetLabel(
+                            next,
+                            p,
+                            airSelectedParams,
+                            airCustomParam
+                          );
+                          if (matched) {
+                            next = toggleAcceptanceSuggestion(next, matched);
+                          }
+                        }
+                        onChangeAirAcceptanceCriteria(next);
+                      }}
+                      onChangeCatalog={onChangeThresholdPresets}
+                      onSelectPreset={(preset) => {
+                        const p = preset as AirThresholdPreset;
+                        onApplyAirPreset(
+                          p.baseZone,
+                          airPresetToCustomLimits(p),
+                          p.parameterLimits
+                        );
+                      }}
+                      onDeletedPreset={(deletedId) => {
+                        const deletedPreset = thresholdPresets.air.find(
+                          (p) => p.id === deletedId
+                        );
+                        if (deletedPreset) {
+                          const matched = findMatchingAirPresetLabel(
+                            airAcceptanceCriteria,
+                            deletedPreset,
+                            airSelectedParams,
+                            airCustomParam
+                          );
+                          if (matched) {
+                            onChangeAirAcceptanceCriteria(
+                              toggleAcceptanceSuggestion(airAcceptanceCriteria, matched)
+                            );
+                          }
+                        }
+                      }}
+                      onClose={() => setOpenThresholdManager(null)}
+                    />
+                  )}
+                  {!hidePerIndicatorThresholds && airModes.otherParams.length > 0 && (
                     <div
                       data-testid="air-per-indicator-thresholds"
                       className="mt-2 p-2.5 bg-slate-50/80 border border-slate-200 rounded-md space-y-2"
@@ -3443,6 +4003,53 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                     </div>
                   )}
                 </div>
+                )}
+                {onChangeAirLocationConfigs && !hidePerIndicatorThresholds && airModes.otherParams.length > 0 && (
+                  <div
+                    data-testid="air-per-indicator-thresholds"
+                    className="mt-2 p-2.5 bg-slate-50/80 border border-slate-200 rounded-md space-y-2"
+                  >
+                    <div className="text-[10px] font-semibold text-slate-600">
+                      Ngưỡng chi tiết theo chỉ tiêu đã chọn ({airModes.otherParams.length})
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {airModes.otherParams.map((param, idx) => {
+                        const listId = `cat-air-param-thresh-list-${idx}`;
+                        const suggestions = getParameterThresholdSuggestions(param, 'air');
+                        const val =
+                          airParameterThresholds[param] ??
+                          getDefaultParameterThreshold(param, 'air');
+                        return (
+                          <div key={param}>
+                            <label
+                              htmlFor={`cat-air-param-thresh-${idx}`}
+                              className="block text-[10px] font-medium text-slate-600 mb-0.5 truncate"
+                            >
+                              {param}
+                            </label>
+                            <input
+                              id={`cat-air-param-thresh-${idx}`}
+                              data-param={param}
+                              type="text"
+                              list={listId}
+                              value={val}
+                              onChange={(e) =>
+                                onChangeAirParameterThreshold(param, e.target.value)
+                              }
+                              placeholder={getDefaultParameterThreshold(param, 'air')}
+                              className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-teal-600"
+                            />
+                            <datalist id={listId}>
+                              {suggestions.map((s) => (
+                                <option key={s} value={s} />
+                              ))}
+                            </datalist>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {editingAirLimits && customAirLimits && (airModes.hasTpc || airModes.hasMold) && (
                   <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-md space-y-2">
@@ -3547,6 +4154,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                 )}
 
                 {/* 5. Air item-level Frequency, Performer & Approver */}
+                {!hideAssignmentRow && (
                 <div
                   data-testid="air-personnel-row"
                   className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-3"
@@ -3583,6 +4191,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
 
                   {renderControlRowManager('air')}
                 </div>
+                )}
 
                 {/* 6. Air SOP-linked Exceedance Action */}
                 <div
@@ -3689,8 +4298,10 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Card 5: Hiệu năng đèn UV */}
+          {(!onlySection || onlySection === 'uv_efficacy') && (
           <div
             data-testid="control-item-card-uv"
             className={`rounded-md border transition-colors ${
@@ -3700,18 +4311,27 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
             }`}
           >
             <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 cursor-pointer min-w-0">
-                <input
-                  type="checkbox"
-                  checked={hasUv}
-                  onChange={() => onToggleCategory('uv_efficacy')}
-                  className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 shrink-0"
-                />
-                <span className="truncate">Hiệu năng đèn UV</span>
-                <span className="font-mono text-[10px] font-normal text-slate-400 shrink-0">
-                  BHVS 001/3
-                </span>
-              </label>
+              {hideCategoryCheckbox ? (
+                <div className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 min-w-0">
+                  <span className="truncate">Hiệu năng đèn UV</span>
+                  <span className="font-mono text-[10px] font-normal text-slate-400 shrink-0">
+                    BHVS 001/3
+                  </span>
+                </div>
+              ) : (
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 cursor-pointer min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={hasUv}
+                    onChange={() => onToggleCategory('uv_efficacy')}
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 shrink-0"
+                  />
+                  <span className="truncate">Hiệu năng đèn UV</span>
+                  <span className="font-mono text-[10px] font-normal text-slate-400 shrink-0">
+                    BHVS 001/3
+                  </span>
+                </label>
+              )}
               <span
                 className={`text-[11px] font-mono tabular-nums shrink-0 ${
                   hasUv ? 'text-teal-800 font-medium' : 'text-slate-400'
@@ -3722,15 +4342,19 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
               </span>
             </div>
 
-            {hasUv && (
+            {(hideCategoryCheckbox || hasUv) && (
               <div className="px-3.5 pb-3.5 pt-3 border-t border-slate-100 space-y-3.5">
-                {/* 1. Vị trí thực hiện (VT 1, VT 2, VT 3...) */}
-                <div data-testid="uv-locations-section" className="space-y-2">
+                {/* 1a. Khu vực kiểm tra (Vị trí thực hiện đèn UV) */}
+                <div
+                  data-testid="uv-locations-section"
+                  className="space-y-2"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="block text-[11px] font-semibold text-slate-700">
-                      Vị trí thực hiện{' '}
+                      Khu vực kiểm tra{' '}
                       <span className="font-normal text-slate-500">
-                        (VT 1, VT 2, VT 3... · {uvLocations.length} vị trí)
+                        (Phòng / khu vực lắp đặt đèn UV
+                        {uvLocations.length > 0 ? ` · ${uvLocations.length} khu vực` : ''})
                       </span>
                     </span>
                     <button
@@ -3740,40 +4364,40 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                       className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded transition-colors"
                     >
                       <Plus className="w-3 h-3" aria-hidden="true" />
-                      <span>Thêm vị trí</span>
+                      <span>Thêm khu vực</span>
                     </button>
                   </div>
 
                   {uvLocations.length === 0 ? (
                     <div className="px-3 py-2 text-[11px] text-slate-500 bg-slate-50/70 border border-dashed border-slate-200 rounded-md">
-                      Chưa có vị trí thực hiện. Nhấn &ldquo;Thêm vị trí&rdquo; để tạo VT 1, VT 2, VT 3...
+                      Chưa có khu vực kiểm tra. Nhấn &ldquo;Thêm khu vực&rdquo; để tạo VT 1, VT 2, VT 3...
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {uvLocations.map((entry, idx) => {
                         const { code, note } = parseSurfaceLocationEntry(entry, idx, true);
                         return (
                           <div
-                            key={`${code}-${idx}`}
+                            key={`uv-loc-${code}-${idx}`}
                             data-testid={`uv-location-item-${idx}`}
-                            className="flex items-center gap-1.5 p-1.5 bg-slate-50/70 border border-slate-200 rounded-md"
+                            className="flex items-start gap-2 p-2 bg-slate-50/70 border border-slate-200 rounded-md"
                           >
-                            <span className="px-2 py-1 text-[11px] font-mono font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded shrink-0">
+                            <span className="px-2 py-1 text-[11px] font-mono font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded shrink-0 mt-0.5">
                               {code}
                             </span>
-                            <input
-                              type="text"
+                            <textarea
+                              rows={2}
                               value={note}
                               onChange={(e) => onUpdateUvLocationNote(idx, e.target.value)}
-                              aria-label={`Mô tả vị trí đèn UV ${code}`}
-                              placeholder="Mô tả vị trí (tùy chọn)..."
-                              className="flex-1 min-w-0 px-2 py-1 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-teal-600"
+                              aria-label={`Khu vực kiểm tra ${code}`}
+                              placeholder="Mô tả chi tiết khu vực (VD: Phòng cấy vô trùng, vị trí đèn UV trần...)"
+                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-normal leading-relaxed text-slate-800 placeholder:text-slate-400 bg-white border border-slate-300 rounded focus:outline-none focus:border-teal-600 focus:ring-1 focus:ring-teal-600/20 resize-y min-h-[54px]"
                             />
                             <button
                               type="button"
                               onClick={() => onRemoveUvLocation(idx)}
-                              aria-label={`Xóa vị trí đèn UV ${code}`}
-                              className="p-1 text-slate-400 hover:text-rose-700 rounded transition-colors shrink-0"
+                              aria-label={`Xóa khu vực kiểm tra ${code}`}
+                              className="p-1 text-slate-400 hover:text-rose-700 rounded transition-colors shrink-0 mt-0.5"
                             >
                               <X className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
@@ -3850,6 +4474,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                 </div>
 
                 {/* 1c. Chủng chuẩn (Mã ATCC, Mã PTN) & Môi trường PCA (Số lô) */}
+                {!hideUvStrainSection && (
                 <div
                   data-testid="uv-strain-media-section"
                   className="pt-3 border-t border-slate-100 grid grid-cols-1 lg:grid-cols-3 gap-3"
@@ -3966,6 +4591,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                     </div>
                   </div>
                 </div>
+                )}
 
                 {/* 2. Mức chấp nhận (Hiệu năng đèn UV) */}
                 <div className="pt-3 border-t border-slate-100 space-y-2">
@@ -4184,6 +4810,7 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
                 )}
 
                 {/* 3. UV item-level Frequency, Performer & Approver */}
+                {!hideAssignmentRow && (
                 <div
                   data-testid="uv-personnel-row"
                   className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-3"
@@ -4220,11 +4847,14 @@ export const AreaControlItemsPanel: React.FC<AreaControlItemsPanelProps> = ({
 
                   {renderControlRowManager('uv')}
                 </div>
+                )}
                 {renderControlItemSaveFooter('uv_efficacy', 'Hiệu năng đèn UV')}
               </div>
             )}
           </div>
+          )}
         </div>
+        )}
       </div>
     </div>
   );

@@ -208,7 +208,9 @@ export function toggleExceedanceSuggestion(
     return [before, after].filter(Boolean).join(' · ');
   }
 
-  return `${trimmed} · ${target}`.slice(0, maxLength);
+  const candidate = `${trimmed} · ${target}`;
+  if (candidate.length <= maxLength) return candidate;
+  return trimmed;
 }
 
 export function applyAllExceedanceSuggestions(
@@ -219,11 +221,16 @@ export function applyAllExceedanceSuggestions(
   let next = currentValue.trim();
   for (const s of suggestions) {
     if (!hasExceedanceSuggestion(next, s.value)) {
-      next = next ? `${next} · ${s.value}` : s.value;
+      const candidate = next ? `${next} · ${s.value}` : s.value;
+      if (candidate.length <= maxLength) {
+        next = candidate;
+      }
     }
   }
-  return next.slice(0, maxLength);
+  return next;
 }
+
+export const ACCEPTANCE_CRITERIA_MAX_LENGTH = 4000;
 
 export interface AcceptanceCriteriaSuggestion {
   id: string;
@@ -258,8 +265,6 @@ export function buildAcceptanceCriteriaSuggestions(
     pushUnique('acc-surface-pathogen', 'VSV gây bệnh / DNA: Không phát hiện (KPH)');
   } else if (category === 'air_micro') {
     pushUnique('acc-air-pathogen', 'VSV gây bệnh / DNA: Không phát hiện (KPH)');
-  } else if (category === 'uv_efficacy') {
-    pushUnique('acc-uv-sop', 'Tỷ lệ diệt khuẩn = [(A) - (B)] / A × 100% ≥ 80% (HDVS 001 §5)');
   }
 
   return out;
@@ -275,7 +280,7 @@ export function hasAcceptanceSuggestion(
 export function toggleAcceptanceSuggestion(
   currentValue: string,
   suggestionValue: string,
-  maxLength = 600
+  maxLength = ACCEPTANCE_CRITERIA_MAX_LENGTH
 ): string {
   return toggleExceedanceSuggestion(currentValue, suggestionValue, maxLength);
 }
@@ -283,14 +288,54 @@ export function toggleAcceptanceSuggestion(
 export function applyAllAcceptanceSuggestions(
   currentValue: string,
   suggestions: AcceptanceCriteriaSuggestion[],
-  maxLength = 600
+  maxLength = ACCEPTANCE_CRITERIA_MAX_LENGTH
 ): string {
   let next = currentValue.trim();
   for (const s of suggestions) {
     if (!hasAcceptanceSuggestion(next, s.value)) {
-      next = next ? `${next} · ${s.value}` : s.value;
+      const candidate = next ? `${next} · ${s.value}` : s.value;
+      if (candidate.length <= maxLength) {
+        next = candidate;
+      }
     }
   }
-  return next.slice(0, maxLength);
+  return next;
 }
+
+/**
+ * Splits a delimiter-joined (` · `) multi-select string into unique trimmed tokens.
+ */
+export function parseMultiSelectTokens(raw: string): string[] {
+  if (!raw || !raw.trim()) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/\s*·\s*/)) {
+    const clean = part.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Toggles an exact token inside a delimiter-joined (` · `) multi-select string.
+ */
+export function toggleMultiSelectToken(
+  currentValue: string,
+  token: string,
+  maxLength = 400
+): string {
+  const clean = token.trim();
+  if (!clean) return currentValue;
+  const list = parseMultiSelectTokens(currentValue);
+  const idx = list.indexOf(clean);
+  if (idx !== -1) {
+    list.splice(idx, 1);
+  } else {
+    list.push(clean);
+  }
+  return list.join(' · ').slice(0, maxLength);
+}
+
 

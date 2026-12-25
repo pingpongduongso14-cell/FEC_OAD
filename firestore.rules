@@ -39,6 +39,31 @@ service cloud.firestore {
       return val is string && val.size() >= 1 && val.size() <= maxLen;
     }
 
+    function currentEmailKey() {
+      return request.auth.token.email.lower()
+        .replace('@', '_at_')
+        .replace('\\.', '_dot_')
+        .replace('[^a-z0-9_-]', '_');
+    }
+
+    function isActiveSharedMemberOf(ownerUid) {
+      let path = /databases/$(database)/documents/shared_members/$(currentEmailKey());
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && exists(path)
+        && get(path).data.active == true
+        && get(path).data.workspaceOwnerId == ownerUid;
+    }
+
+    function isManagementSharedMember() {
+      let path = /databases/$(database)/documents/shared_members/$(currentEmailKey());
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && exists(path)
+        && get(path).data.active == true
+        && get(path).data.role in ['admin', 'lab_manager', 'qa_manager', 'labo_head'];
+    }
+
     // Relational admin check (evaluated AFTER static schema validation)
     function isAdmin() {
       return isVerifiedUser() && (
@@ -177,7 +202,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'ownerId', 'email', 'displayName', 'personnelCode', 'role',
-          'allowedLabos', 'active', 'notes', 'createdAt', 'updatedAt'
+          'allowedLabos', 'assignedCategories', 'assignedAreaIds',
+          'active', 'notes', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.ownerId)
@@ -189,9 +215,37 @@ service cloud.firestore {
         && data.allowedLabos.size() >= 1
         && data.allowedLabos.size() <= 4
         && data.allowedLabos.hasOnly(['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'])
+        && (!('assignedCategories' in data) || (
+          data.assignedCategories is list
+          && data.assignedCategories.size() <= 5
+          && data.assignedCategories.hasOnly(['temp_rh', 'surface_micro', 'air_micro', 'uv_efficacy', 'chem_comfort'])
+        ))
+        && (!('assignedAreaIds' in data) || (
+          data.assignedAreaIds is list
+          && data.assignedAreaIds.size() <= 50
+          && (data.assignedAreaIds.size() == 0 || isNonEmptyString(data.assignedAreaIds[0], 64))
+        ))
         && data.active is bool
         && isValidString(data.notes, 300)
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedMember(data) {
+      return data.keys().hasAll([
+          'memberKey', 'workspaceOwnerId', 'role', 'allowedLabos', 'active', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberKey', 'workspaceOwnerId', 'role', 'allowedLabos', 'active', 'updatedAt'
+        ])
+        && isValidId(data.memberKey)
+        && isValidId(data.workspaceOwnerId)
+        && data.role in ['admin', 'lab_manager', 'qa_manager', 'labo_head', 'analyst', 'viewer']
+        && data.allowedLabos is list
+        && data.allowedLabos.size() >= 1
+        && data.allowedLabos.size() <= 4
+        && data.allowedLabos.hasOnly(['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'])
+        && data.active is bool
         && data.updatedAt is timestamp;
     }
 
@@ -237,10 +291,20 @@ service cloud.firestore {
     match /monitoring_logs/{logId} {
       allow get: if isSignedIn()
         && isValidId(logId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (
+          existing().ownerId == request.auth.uid
+          || isAdmin()
+          || isManagementSharedMember()
+          || isActiveSharedMemberOf(existing().ownerId)
+        );
 
       allow list: if isSignedIn()
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (
+          existing().ownerId == request.auth.uid
+          || isAdmin()
+          || isManagementSharedMember()
+          || isActiveSharedMemberOf(existing().ownerId)
+        );
 
       allow create: if isVerifiedUser()
         && isValidId(logId)
@@ -274,10 +338,20 @@ service cloud.firestore {
     match /capa_tickets/{capaId} {
       allow get: if isSignedIn()
         && isValidId(capaId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (
+          existing().ownerId == request.auth.uid
+          || isAdmin()
+          || isManagementSharedMember()
+          || isActiveSharedMemberOf(existing().ownerId)
+        );
 
       allow list: if isSignedIn()
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (
+          existing().ownerId == request.auth.uid
+          || isAdmin()
+          || isManagementSharedMember()
+          || isActiveSharedMemberOf(existing().ownerId)
+        );
 
       allow create: if isVerifiedUser()
         && isValidId(capaId)
@@ -332,7 +406,8 @@ service cloud.firestore {
               )
             )
           ) ||
-          isAdmin()
+          isAdmin() ||
+          isManagementSharedMember()
         );
 
       allow delete: if isVerifiedUser()
@@ -344,10 +419,20 @@ service cloud.firestore {
     match /saved_reports/{reportId} {
       allow get: if isSignedIn()
         && isValidId(reportId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (
+          existing().ownerId == request.auth.uid
+          || isAdmin()
+          || isManagementSharedMember()
+          || isActiveSharedMemberOf(existing().ownerId)
+        );
 
       allow list: if isSignedIn()
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (
+          existing().ownerId == request.auth.uid
+          || isAdmin()
+          || isManagementSharedMember()
+          || isActiveSharedMemberOf(existing().ownerId)
+        );
 
       allow create: if isVerifiedUser()
         && isValidId(reportId)
@@ -367,10 +452,18 @@ service cloud.firestore {
     match /catalog_items/{itemId} {
       allow get: if isSignedIn()
         && isValidId(itemId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (
+          existing().ownerId == request.auth.uid
+          || isAdmin()
+          || isActiveSharedMemberOf(existing().ownerId)
+        );
 
       allow list: if isSignedIn()
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (
+          existing().ownerId == request.auth.uid
+          || isAdmin()
+          || isActiveSharedMemberOf(existing().ownerId)
+        );
 
       allow create: if isVerifiedUser()
         && isValidId(itemId)
@@ -401,14 +494,22 @@ service cloud.firestore {
         && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // Login Access Control (RBAC) Policies (Pillar 6 PII Isolation: owner or admin only)
+    // Login Access Control (RBAC) Policies (owner, admin, or the matching verified email itself)
     match /access_policies/{policyId} {
       allow get: if isSignedIn()
         && isValidId(policyId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (
+          existing().ownerId == request.auth.uid
+          || isAdmin()
+          || (isVerifiedUser() && existing().email == request.auth.token.email.lower())
+        );
 
       allow list: if isSignedIn()
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (
+          existing().ownerId == request.auth.uid
+          || isAdmin()
+          || (isVerifiedUser() && existing().email == request.auth.token.email.lower())
+        );
 
       allow create: if isVerifiedUser()
         && isValidId(policyId)
@@ -430,7 +531,8 @@ service cloud.firestore {
             existing().ownerId == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'email', 'displayName', 'personnelCode', 'role',
-              'allowedLabos', 'active', 'notes', 'updatedAt'
+              'allowedLabos', 'assignedCategories', 'assignedAreaIds',
+              'active', 'notes', 'updatedAt'
             ])
           ) ||
           isAdmin()
@@ -439,6 +541,29 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidId(policyId)
         && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Non-PII Shared Membership Directory (no list/enumeration allowed)
+    match /shared_members/{memberKey} {
+      allow get: if isVerifiedUser()
+        && isValidId(memberKey)
+        && (memberKey == currentEmailKey() || isAdmin());
+
+      allow list: if false;
+
+      allow create: if isAdmin()
+        && isValidId(memberKey)
+        && isValidSharedMember(incoming())
+        && incoming().memberKey == memberKey
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(memberKey)
+        && isValidSharedMember(incoming())
+        && incoming().memberKey == existing().memberKey
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(memberKey);
     }
   }
 }

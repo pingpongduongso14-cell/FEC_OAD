@@ -14,10 +14,19 @@ import {
   SURFACE_CORRECTION_OPTIONS,
   UV_CORRECTION_OPTIONS,
 } from '../domain/isoRules';
-import { CapaStatus, CapaTicket, MonitoringCategory } from '../domain/types';
+import { canEditCapaForPermissions } from '../domain/governanceData';
+import {
+  CapaStatus,
+  CapaTicket,
+  EffectivePermissions,
+  LabAreaConfig,
+  MonitoringCategory,
+} from '../domain/types';
 
 interface CapaWorkspaceViewProps {
   capas: CapaTicket[];
+  areas?: LabAreaConfig[];
+  effectivePermissions?: EffectivePermissions;
   initialCapaId?: string;
   canUpdateCapa?: boolean;
   canCloseCapa?: boolean;
@@ -60,6 +69,8 @@ function getPresetActions(category: MonitoringCategory, defaultRecommended: stri
 
 export function CapaWorkspaceView({
   capas,
+  areas = [],
+  effectivePermissions,
   initialCapaId,
   canUpdateCapa = true,
   canCloseCapa = true,
@@ -121,6 +132,17 @@ export function CapaWorkspaceView({
     return getPresetActions(activeCapa.category, activeCapa.recommendedAction);
   }, [activeCapa]);
 
+  const canEditTicket = (capa: CapaTicket | null): boolean => {
+    if (!capa || !canUpdateCapa || capa.status === 'closed') return false;
+    if (!effectivePermissions) return true;
+    return canEditCapaForPermissions(capa, areas, effectivePermissions);
+  };
+
+  const canEditActiveCapa = canEditTicket(activeCapa);
+  const isScopeReadOnlyCapa = Boolean(
+    activeCapa && canUpdateCapa && activeCapa.status !== 'closed' && !canEditActiveCapa
+  );
+
   const handleSaveCapa = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeCapa) return;
@@ -134,6 +156,11 @@ export function CapaWorkspaceView({
 
     if (activeCapa.status === 'closed') {
       setErrorMsg('Phiếu CAPA đã đóng và khóa theo quy định ISO 17025.');
+      return;
+    }
+
+    if (!canEditActiveCapa) {
+      setErrorMsg('Phiếu CAPA này thuộc hạng mục/khu vực ngoài phạm vi phân quyền (chế độ chỉ xem).');
       return;
     }
 
@@ -276,12 +303,18 @@ export function CapaWorkspaceView({
                     <div className="mt-1 text-xs text-slate-600 line-clamp-2">
                       {capa.deviationSummary}
                     </div>
-                    <div className="mt-2 flex items-center gap-2 text-[11px] text-slate-500 font-mono">
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 font-mono">
                       <span>{capa.formCode}</span>
                       <span aria-hidden="true">·</span>
                       <span>{STATUS_LABELS[capa.status]}</span>
                       <span aria-hidden="true">·</span>
                       <span>Hạn: {capa.dueDate || '—'}</span>
+                      {canUpdateCapa && capa.status !== 'closed' && !canEditTicket(capa) && (
+                        <span className="ml-auto inline-flex items-center gap-1 font-sans text-[10px] font-medium text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                          <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                          Chỉ xem
+                        </span>
+                      )}
                     </div>
                   </button>
                 );
@@ -360,8 +393,20 @@ export function CapaWorkspaceView({
                 </div>
               )}
 
+              {isScopeReadOnlyCapa && (
+                <div
+                  data-testid="capa-readonly-banner"
+                  className="p-3.5 bg-amber-50 border border-amber-200 rounded-md flex items-center gap-2.5 text-xs text-amber-900"
+                >
+                  <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>
+                    Phiếu CAPA này thuộc hạng mục hoặc khu vực chưa được phân quyền — bạn chỉ có thể <strong>xem</strong> thông tin chi tiết, không thể điều chỉnh.
+                  </span>
+                </div>
+              )}
+
               {/* SOP Quick-Pick Corrective Actions */}
-              {activeCapa.status !== 'closed' && canUpdateCapa && (
+              {canEditActiveCapa && (
                 <div>
                   <span className="block text-xs font-medium text-slate-700 mb-2">
                     Chọn nhanh phương án khắc phục theo quy trình SOP:
@@ -394,7 +439,7 @@ export function CapaWorkspaceView({
                   <textarea
                     id="capa-rootcause"
                     rows={2}
-                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
+                    disabled={!canEditActiveCapa}
                     value={rootCause}
                     onChange={(e) => setRootCause(e.target.value)}
                     placeholder="Ghi nhận nguyên nhân gây vượt ngưỡng (thiết bị, quy trình vệ sinh, mật độ thao tác...)"
@@ -409,7 +454,7 @@ export function CapaWorkspaceView({
                   <textarea
                     id="capa-action"
                     rows={2}
-                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
+                    disabled={!canEditActiveCapa}
                     value={selectedAction}
                     onChange={(e) => setSelectedAction(e.target.value)}
                     placeholder="Mô tả hành động khắc phục cụ thể đã thực hiện..."
@@ -424,7 +469,7 @@ export function CapaWorkspaceView({
                   <input
                     id="capa-retest"
                     type="text"
-                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
+                    disabled={!canEditActiveCapa}
                     value={retestResult}
                     onChange={(e) => setRetestResult(e.target.value)}
                     placeholder="Ví dụ: Tái kiểm đạt 95.4% diệt khuẩn sau thay bóng UV mới / Độ ẩm kho giảm còn 54.0% RH"
@@ -434,17 +479,17 @@ export function CapaWorkspaceView({
               </div>
 
               {/* Workflow & Ownership Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-end">
                 <div>
                   <label htmlFor="capa-status" className="block text-xs font-medium text-slate-700 mb-1.5 whitespace-nowrap">
                     Trạng thái xử lý
                   </label>
                   <select
                     id="capa-status"
-                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
+                    disabled={!canEditActiveCapa}
                     value={nextStatus}
                     onChange={(e) => setNextStatus(e.target.value as CapaStatus)}
-                    className="w-full px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md disabled:bg-slate-50"
+                    className="w-full px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md disabled:bg-slate-50 disabled:text-slate-500"
                   >
                     <option value="open">Mới phát hiện</option>
                     <option value="in_progress">Đang khắc phục</option>
@@ -462,10 +507,10 @@ export function CapaWorkspaceView({
                   <input
                     id="capa-assignee"
                     type="text"
-                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
+                    disabled={!canEditActiveCapa}
                     value={assignee}
                     onChange={(e) => setAssignee(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md disabled:bg-slate-50"
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md disabled:bg-slate-50 disabled:text-slate-500"
                   />
                 </div>
 
@@ -476,11 +521,11 @@ export function CapaWorkspaceView({
                   <input
                     id="capa-verifier"
                     type="text"
-                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
+                    disabled={!canEditActiveCapa}
                     value={verifiedBy}
                     onChange={(e) => setVerifiedBy(e.target.value)}
                     placeholder="TS. Vũ Đình Long"
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md disabled:bg-slate-50"
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md disabled:bg-slate-50 disabled:text-slate-500"
                   />
                 </div>
 
@@ -491,10 +536,10 @@ export function CapaWorkspaceView({
                   <input
                     id="capa-due"
                     type="date"
-                    disabled={activeCapa.status === 'closed' || !canUpdateCapa}
+                    disabled={!canEditActiveCapa}
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-md disabled:bg-slate-50"
+                    className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-md disabled:bg-slate-50 disabled:text-slate-500"
                   />
                 </div>
               </div>
@@ -518,12 +563,14 @@ export function CapaWorkspaceView({
                   </div>
                   <button
                     type="submit"
-                    disabled={saving || !canUpdateCapa}
+                    disabled={saving || !canEditActiveCapa}
                     className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap"
                   >
                     <ClipboardCheck className="w-4 h-4" />
-                    {!canUpdateCapa
-                      ? 'Chế độ chỉ xem'
+                    {!canEditActiveCapa
+                      ? isScopeReadOnlyCapa
+                        ? 'Chỉ xem (Ngoài phạm vi)'
+                        : 'Chế độ chỉ xem'
                       : saving
                       ? 'Đang lưu...'
                       : 'Cập nhật phiếu CAPA'}

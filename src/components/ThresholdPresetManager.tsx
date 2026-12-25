@@ -41,6 +41,11 @@ export interface ThresholdPresetManagerProps {
   initialMode?: 'add' | 'edit';
   initialEditPresetId?: string | null;
   requestKey?: number;
+  multiSelect?: boolean;
+  selectedPresetIds?: string[];
+  onTogglePreset?: (preset: AnyPreset) => void;
+  onSelectAllPresets?: (presets: AnyPreset[]) => void;
+  onClearAllPresets?: () => void;
   onChangeCatalog: (next: AllowableThresholdCatalog) => void;
   onSelectPreset: (preset: AnyPreset) => void;
   onDeletedPreset?: (deletedId: string) => void;
@@ -98,11 +103,25 @@ export const ThresholdPresetManager: React.FC<ThresholdPresetManagerProps> = ({
   initialMode,
   initialEditPresetId,
   requestKey = 0,
+  multiSelect = false,
+  selectedPresetIds = [],
+  onTogglePreset,
+  onSelectAllPresets,
+  onClearAllPresets,
   onChangeCatalog,
   onSelectPreset,
   onDeletedPreset,
   onClose,
 }) => {
+  const selectedIdSet = useMemo(() => new Set(selectedPresetIds), [selectedPresetIds]);
+  const selectedItems = useMemo(
+    () =>
+      multiSelect
+        ? getCategoryItems(catalog, category).filter((item) => selectedIdSet.has(item.id))
+        : [],
+    [multiSelect, catalog, category, selectedIdSet]
+  );
+  const selectedCount = selectedItems.length;
   const meta = CATEGORY_META[category];
   const items = getCategoryItems(catalog, category);
   const microModes = useMemo(
@@ -402,7 +421,11 @@ export const ThresholdPresetManager: React.FC<ThresholdPresetManagerProps> = ({
           return;
         }
         onChangeCatalog({ ...catalog, surface: res.items });
-        if (shouldApply) onSelectPreset(res.saved);
+        if (wasAdding && multiSelect && onTogglePreset) {
+          onTogglePreset(res.saved);
+        } else if (shouldApply) {
+          onSelectPreset(res.saved);
+        }
         resetDraft();
         setStatusMsg(
           wasAdding
@@ -427,7 +450,11 @@ export const ThresholdPresetManager: React.FC<ThresholdPresetManagerProps> = ({
           return;
         }
         onChangeCatalog({ ...catalog, air: res.items });
-        if (shouldApply) onSelectPreset(res.saved);
+        if (wasAdding && multiSelect && onTogglePreset) {
+          onTogglePreset(res.saved);
+        } else if (shouldApply) {
+          onSelectPreset(res.saved);
+        }
         resetDraft();
         setStatusMsg(
           wasAdding
@@ -490,10 +517,46 @@ export const ThresholdPresetManager: React.FC<ThresholdPresetManagerProps> = ({
             {meta.title}
           </p>
           <p className="text-[10px] text-slate-500">
-            {items.length} khu vực cấu hình · Chọn để áp dụng, sửa hoặc xóa
+            {multiSelect ? (
+              <>
+                {items.length} khu vực cấu hình · Chọn nhiều để áp dụng, sửa hoặc xóa ·{' '}
+                <span
+                  data-testid={`threshold-mgr-selected-count-${category}`}
+                  className={`tabular-nums ${
+                    selectedCount > 0 ? 'font-medium text-teal-700' : 'text-slate-500'
+                  }`}
+                >
+                  Đã chọn {selectedCount}/{items.length}
+                </span>
+              </>
+            ) : (
+              <>{items.length} khu vực cấu hình · Chọn để áp dụng, sửa hoặc xóa</>
+            )}
           </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {multiSelect && items.length > 0 && onSelectAllPresets && selectedCount < items.length && (
+            <button
+              type="button"
+              data-testid={`threshold-mgr-select-all-${category}`}
+              aria-label={`Chọn tất cả ${items.length} ngưỡng`}
+              onClick={() => onSelectAllPresets(items)}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-teal-700 hover:text-teal-900 bg-white hover:bg-teal-50 border border-teal-200 rounded transition-colors whitespace-nowrap"
+            >
+              Chọn tất cả ({items.length})
+            </button>
+          )}
+          {multiSelect && onClearAllPresets && selectedCount > 0 && (
+            <button
+              type="button"
+              data-testid={`threshold-mgr-clear-all-${category}`}
+              aria-label={`Bỏ chọn ${selectedCount} ngưỡng đang chọn`}
+              onClick={onClearAllPresets}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-slate-600 hover:text-rose-700 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 rounded transition-colors whitespace-nowrap"
+            >
+              Bỏ chọn ({selectedCount})
+            </button>
+          )}
           <button
             type="button"
             onClick={handleRestoreDefaults}
@@ -516,8 +579,23 @@ export const ThresholdPresetManager: React.FC<ThresholdPresetManagerProps> = ({
         </div>
       </div>
 
+      {multiSelect && selectedItems.length > 0 && (
+        <div
+          data-testid={`threshold-mgr-selected-summary-${category}`}
+          className="px-2 py-1 text-[10px] text-teal-900 bg-teal-50/80 border border-teal-200/80 rounded"
+        >
+          <span className="font-semibold">Đang chọn ({selectedItems.length}):</span>{' '}
+          {selectedItems.map((item) => item.areaLabel).join(' · ')}
+        </div>
+      )}
+
       {/* Existing presets list */}
-      <div className="max-h-48 overflow-y-auto bg-white border border-slate-200 rounded divide-y divide-slate-100">
+      <div
+        {...(multiSelect
+          ? { role: 'group', 'aria-label': `Chọn nhiều ${meta.title}` }
+          : {})}
+        className="max-h-48 overflow-y-auto bg-white border border-slate-200 rounded divide-y divide-slate-100"
+      >
         {items.length === 0 ? (
           <div className="px-2.5 py-3 text-[11px] text-slate-500 text-center">
             Chưa có ngưỡng khu vực nào. Thêm mới bên dưới hoặc bấm Mặc định.
@@ -525,6 +603,7 @@ export const ThresholdPresetManager: React.FC<ThresholdPresetManagerProps> = ({
         ) : (
           items.map((preset) => {
             const isActive = preset.id === activePresetId;
+            const isSelected = multiSelect && selectedIdSet.has(preset.id);
             const isEditing = preset.id === editingId;
             const paramText = formatRowParams(preset);
             return (
@@ -534,30 +613,61 @@ export const ThresholdPresetManager: React.FC<ThresholdPresetManagerProps> = ({
                 className={`flex items-center justify-between gap-2 px-2 py-1.5 transition-colors ${
                   isEditing
                     ? 'bg-amber-50/80'
-                    : isActive
+                    : isSelected || (!multiSelect && isActive)
                     ? 'bg-teal-50/70'
                     : 'hover:bg-slate-50'
                 }`}
               >
-                <button
-                  type="button"
-                  onClick={() => onSelectPreset(preset)}
-                  className="min-w-0 flex-1 text-left"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] font-medium text-slate-800 truncate">
-                      {preset.areaLabel}
-                    </span>
-                    {isActive && (
-                      <span className="text-[10px] font-medium text-teal-700 shrink-0">
-                        · Đang chọn
+                {multiSelect ? (
+                  <label className="min-w-0 flex-1 flex items-start gap-2 cursor-pointer text-left">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => onTogglePreset?.(preset)}
+                      aria-label={`Chọn ${preset.areaLabel}`}
+                      className="w-3.5 h-3.5 mt-0.5 rounded border-slate-300 text-teal-700 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-medium text-slate-800 truncate">
+                          {preset.areaLabel}
+                        </span>
+                        {isSelected ? (
+                          <span className="text-[10px] font-medium text-teal-700 shrink-0">
+                            · Đã chọn
+                          </span>
+                        ) : isActive ? (
+                          <span className="text-[10px] text-slate-500 shrink-0">
+                            · Ngưỡng chính
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="text-[10px] font-mono tabular-nums text-slate-500 truncate">
+                        {paramText}
+                      </div>
+                    </div>
+                  </label>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onSelectPreset(preset)}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-slate-800 truncate">
+                        {preset.areaLabel}
                       </span>
-                    )}
-                  </div>
-                  <div className="text-[10px] font-mono tabular-nums text-slate-500 truncate">
-                    {paramText}
-                  </div>
-                </button>
+                      {isActive && (
+                        <span className="text-[10px] font-medium text-teal-700 shrink-0">
+                          · Đang chọn
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] font-mono tabular-nums text-slate-500 truncate">
+                      {paramText}
+                    </div>
+                  </button>
+                )}
                 <div className="flex items-center gap-0.5 shrink-0">
                   <button
                     type="button"
@@ -839,7 +949,7 @@ export const ThresholdPresetManager: React.FC<ThresholdPresetManagerProps> = ({
                           htmlFor="tm-air-settle"
                           className="block text-[10px] text-slate-600 mb-0.5"
                         >
-                          TPC lắng bụi (CFU/đĩa)
+                          TPC lắng bụi (30 phút CFU/đĩa)
                         </label>
                         <input
                           id="tm-air-settle"
@@ -856,7 +966,7 @@ export const ThresholdPresetManager: React.FC<ThresholdPresetManagerProps> = ({
                           htmlFor="tm-air-sampler"
                           className="block text-[10px] text-slate-600 mb-0.5"
                         >
-                          TPC hút khí (CFU/m³)
+                          TPC hút khí (30 phút CFU/m³)
                         </label>
                         <input
                           id="tm-air-sampler"
@@ -876,7 +986,7 @@ export const ThresholdPresetManager: React.FC<ThresholdPresetManagerProps> = ({
                         htmlFor="tm-air-mold"
                         className="block text-[10px] text-slate-600 mb-0.5"
                       >
-                        Men-Mốc max (CFU)
+                        Men-Mốc max (30 phút CFU)
                       </label>
                       <input
                         id="tm-air-mold"

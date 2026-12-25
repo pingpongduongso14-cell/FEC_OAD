@@ -572,6 +572,81 @@ export function formatSurfacePresetOptionLabel(
   return `${preset.areaLabel} (${formatSurfacePresetParams(preset, selectedParams, customParam)})`;
 }
 
+function findMatchingPresetLabel(
+  criteria: string,
+  areaLabel: string,
+  currentLabel: string,
+  baseLabel: string,
+  shortBase: string
+): string | null {
+  const trimmed = criteria.trim();
+  if (!trimmed) return null;
+
+  if (currentLabel && trimmed.includes(currentLabel)) return currentLabel;
+  if (baseLabel && trimmed.includes(baseLabel)) return baseLabel;
+  if (shortBase && trimmed.includes(shortBase)) return shortBase;
+
+  const cleanArea = areaLabel.trim();
+  if (!cleanArea) return null;
+  const prefix = `${cleanArea} (`;
+
+  let searchFrom = 0;
+  while (searchFrom < trimmed.length) {
+    const startIdx = trimmed.indexOf(prefix, searchFrom);
+    if (startIdx === -1) break;
+    const before = trimmed.slice(0, startIdx);
+    const validStart = startIdx === 0 || /(?:^|\s)[·;]\s*$/.test(before);
+    if (validStart) {
+      let depth = 0;
+      let endIdx = -1;
+      for (let i = startIdx + prefix.length - 1; i < trimmed.length; i += 1) {
+        const ch = trimmed[i];
+        if (ch === '(') depth += 1;
+        else if (ch === ')') {
+          depth -= 1;
+          if (depth === 0) {
+            endIdx = i;
+            break;
+          }
+        }
+      }
+      if (endIdx !== -1) {
+        const after = trimmed.slice(endIdx + 1);
+        const validEnd = after.length === 0 || /^\s*[·;](?:\s|$)/.test(after);
+        if (validEnd) {
+          return trimmed.slice(startIdx, endIdx + 1);
+        }
+      } else if (depth > 0) {
+        return trimmed.slice(startIdx);
+      }
+    }
+    searchFrom = startIdx + prefix.length;
+  }
+
+  return null;
+}
+
+/**
+ * Finds the exact label substring representing `preset` inside `surfaceAcceptanceCriteria`.
+ * Matches the current formatted label, the base preset label, or a delimiter-bounded
+ * `${areaLabel} (...)` segment so multi-selected thresholds stay checked when indicators change.
+ */
+export function findMatchingSurfacePresetLabel(
+  criteria: string,
+  preset: SurfaceThresholdPreset,
+  selectedParams?: string[],
+  customParam?: string
+): string | null {
+  const currentLabel = formatSurfacePresetOptionLabel(preset, selectedParams, customParam).trim();
+  const baseLabel = formatSurfacePresetOptionLabel(preset).trim();
+  const shortBase = `${preset.areaLabel} (${formatSurfaceLimitsShort({
+    maxTpcCfu: preset.maxTpcCfu,
+    maxMoldCfu: preset.maxMoldCfu,
+    strictLess: preset.strictLess,
+  })})`.trim();
+  return findMatchingPresetLabel(criteria, preset.areaLabel, currentLabel, baseLabel, shortBase);
+}
+
 export function formatAirPresetParams(
   preset: Pick<
     AirThresholdPreset,
@@ -602,6 +677,146 @@ export function formatAirPresetOptionLabel(
   customParam?: string
 ): string {
   return `${preset.areaLabel} (${formatAirPresetParams(preset, selectedParams, customParam)})`;
+}
+
+/**
+ * Finds the exact label substring representing `preset` inside `airAcceptanceCriteria`.
+ * Matches the current formatted label, the base preset label, or a delimiter-bounded
+ * `${areaLabel} (...)` segment so multi-selected air thresholds stay checked when indicators change.
+ */
+export function findMatchingAirPresetLabel(
+  criteria: string,
+  preset: AirThresholdPreset,
+  selectedParams?: string[],
+  customParam?: string
+): string | null {
+  const currentLabel = formatAirPresetOptionLabel(preset, selectedParams, customParam).trim();
+  const baseLabel = formatAirPresetOptionLabel(preset).trim();
+  const shortBase = `${preset.areaLabel} (${formatAirLimitsShort({
+    settleMaxTpc: preset.settleMaxTpc,
+    samplerMaxTpc: preset.samplerMaxTpc,
+    maxMold: preset.maxMold,
+    strictLess: preset.strictLess,
+  })})`.trim();
+  return findMatchingPresetLabel(criteria, preset.areaLabel, currentLabel, baseLabel, shortBase);
+}
+
+/**
+ * Returns all surface threshold presets matched inside `criteria`, preserving catalog order.
+ */
+export function resolveSelectedSurfacePresets(
+  criteria: string | undefined,
+  presets: SurfaceThresholdPreset[] | undefined,
+  selectedParams?: string[],
+  customParam?: string
+): SurfaceThresholdPreset[] {
+  const raw = (criteria || '').trim();
+  if (!raw || !presets || presets.length === 0) return [];
+  return presets.filter((preset) =>
+    Boolean(findMatchingSurfacePresetLabel(raw, preset, selectedParams, customParam))
+  );
+}
+
+/**
+ * Returns all air threshold presets matched inside `criteria`, preserving catalog order.
+ */
+export function resolveSelectedAirPresets(
+  criteria: string | undefined,
+  presets: AirThresholdPreset[] | undefined,
+  selectedParams?: string[],
+  customParam?: string
+): AirThresholdPreset[] {
+  const raw = (criteria || '').trim();
+  if (!raw || !presets || presets.length === 0) return [];
+  return presets.filter((preset) =>
+    Boolean(findMatchingAirPresetLabel(raw, preset, selectedParams, customParam))
+  );
+}
+
+/**
+ * Resolves the active surface acceptance criterion preset for evaluation.
+ * Preference order: explicit `preferredPresetId` -> saved `surfacePresetId` -> preset matching `surfaceZone` -> first selected preset.
+ */
+export function resolveActiveSurfaceAcceptancePreset(
+  area:
+    | {
+        surfaceZone?: SurfaceZoneType;
+        assignments?: {
+          surfaceAcceptanceCriteria?: string;
+          surfacePresetId?: string;
+          surfaceParameters?: string[];
+          surfaceCustomParameter?: string;
+        };
+      }
+    | null
+    | undefined,
+  presets: SurfaceThresholdPreset[] | undefined,
+  preferredPresetId?: string
+): SurfaceThresholdPreset | null {
+  if (!area || !presets || presets.length === 0) return null;
+  const asg = area.assignments;
+  const selected = resolveSelectedSurfacePresets(
+    asg?.surfaceAcceptanceCriteria,
+    presets,
+    asg?.surfaceParameters,
+    asg?.surfaceCustomParameter
+  );
+  if (selected.length === 0) return null;
+  const pref = (preferredPresetId || '').trim();
+  if (pref) {
+    const byPref = selected.find((p) => p.id === pref);
+    if (byPref) return byPref;
+  }
+  const savedId = (asg?.surfacePresetId || '').trim();
+  if (savedId) {
+    const bySaved = selected.find((p) => p.id === savedId);
+    if (bySaved) return bySaved;
+  }
+  if (area.surfaceZone) {
+    const byZone = selected.find((p) => p.baseZone === area.surfaceZone);
+    if (byZone) return byZone;
+  }
+  return selected[0];
+}
+
+/**
+ * Resolves the active air acceptance criterion preset for evaluation.
+ * Preference order: explicit `preferredPresetId` -> preset matching `airZone` -> first selected preset.
+ */
+export function resolveActiveAirAcceptancePreset(
+  area:
+    | {
+        airZone?: AirZoneType;
+        assignments?: {
+          airAcceptanceCriteria?: string;
+          airParameters?: string[];
+          airCustomParameter?: string;
+        };
+      }
+    | null
+    | undefined,
+  presets: AirThresholdPreset[] | undefined,
+  preferredPresetId?: string
+): AirThresholdPreset | null {
+  if (!area || !presets || presets.length === 0) return null;
+  const asg = area.assignments;
+  const selected = resolveSelectedAirPresets(
+    asg?.airAcceptanceCriteria,
+    presets,
+    asg?.airParameters,
+    asg?.airCustomParameter
+  );
+  if (selected.length === 0) return null;
+  const pref = (preferredPresetId || '').trim();
+  if (pref) {
+    const byPref = selected.find((p) => p.id === pref);
+    if (byPref) return byPref;
+  }
+  if (area.airZone) {
+    const byZone = selected.find((p) => p.baseZone === area.airZone);
+    if (byZone) return byZone;
+  }
+  return selected[0];
 }
 
 export function formatUvPresetParams(

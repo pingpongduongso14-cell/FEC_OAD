@@ -1,9 +1,15 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  createUserWithEmailAndPassword,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   User,
 } from 'firebase/auth';
 import {
@@ -39,6 +45,11 @@ import {
   sanitizeString,
 } from '../domain/isoRules';
 import {
+  mapFirebaseAuthErrorVi,
+  normalizeAuthEmail,
+  sanitizeDisplayName,
+} from '../domain/authValidation';
+import {
   DEFAULT_EQUIPMENT_CATALOG,
   DEFAULT_PERSONNEL_CATALOG,
   findAreaCodeConflict,
@@ -49,11 +60,17 @@ import {
 } from '../domain/catalogData';
 import {
   ALL_LABO_CODES,
+  canEditAreaCategoryForPermissions,
+  canEditCapaForPermissions,
+  canEditLogForPermissions,
   DEFAULT_ACCESS_POLICIES,
   DEFAULT_PUBLISH_RECORDS,
   DEFAULT_ROLE_PERMISSIONS_MATRIX,
+  emailToMemberKey,
   resolveEffectivePermissions,
   resolvePolicyForEmail,
+  sanitizeAssignedAreaIds,
+  sanitizeAssignedCategories,
   sanitizeRolePermissionsMatrix,
 } from '../domain/governanceData';
 import {
@@ -83,6 +100,7 @@ import {
   SEED_MONITORING_LOGS,
   SEED_SAVED_REPORTS,
 } from '../domain/seedData';
+import { clearMonitoringPreferences } from '../domain/monitoringPreferences';
 import {
   addDeletedDefaultId,
   appendCloudBackupHistory,
@@ -382,6 +400,7 @@ interface LabStoreContextValue {
   user: User | null;
   authReady: boolean;
   isCloudMode: boolean;
+  needsEmailVerification: boolean;
   quotaExceeded: boolean;
   loadingData: boolean;
   syncNotice: string | null;
@@ -398,10 +417,25 @@ interface LabStoreContextValue {
   publishRecords: PublishRecord[];
   sheetsConfig: SheetsLinkConfig | null;
   activeRoleOverride: AccessRole | null;
+  previewPolicyId: string | null;
+  previewPolicy: AccessPolicy | null;
   effectivePermissions: EffectivePermissions;
   isAccountLocked: boolean;
   setActiveRoleOverride: (role: AccessRole | null) => void;
+  setPreviewPolicyId: (policyId: string | null) => void;
   signInWithGoogle: () => Promise<{ user: User; accessToken: string | null } | null>;
+  signInWithEmail: (
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string; needsVerification?: boolean }>;
+  registerWithEmail: (
+    displayName: string,
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string; needsVerification?: boolean }>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  resendVerificationEmail: () => Promise<{ ok: boolean; error?: string }>;
+  refreshEmailVerification: () => Promise<{ ok: boolean; verified: boolean; error?: string }>;
   reauthorizeGoogleSheets: () => Promise<{ user: User; accessToken: string | null } | null>;
   invalidateSheetsToken: () => void;
   signOutUser: () => Promise<void>;
@@ -409,6 +443,10 @@ interface LabStoreContextValue {
     draft: Omit<MonitoringLog, 'id' | 'ownerId' | 'capaId'>,
     evaluation: EvaluationResult
   ) => Promise<{ log: MonitoringLog; capa: CapaTicket | null }>;
+  updateMonitoringLog: (
+    logId: string,
+    patch: Partial<Pick<MonitoringLog, 'notes' | 'recordedBy' | 'recordedAt'>>
+  ) => Promise<void>;
   updateCapaTicket: (
     capaId: string,
     patch: Partial<
@@ -504,7 +542,18 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
   const [sheetsAccessToken, setSheetsTokenState] = useState<string | null>(
     () => getSheetsAccessToken()
   );
-  const [activeRoleOverride, setActiveRoleOverride] = useState<AccessRole | null>(null);
+  const [activeRoleOverride, setActiveRoleOverrideState] = useState<AccessRole | null>(null);
+  const [previewPolicyId, setPreviewPolicyIdState] = useState<string | null>(null);
+
+  const setActiveRoleOverride = (nextRole: AccessRole | null) => {
+    setPreviewPolicyIdState(null);
+    setActiveRoleOverrideState(nextRole);
+  };
+
+  const setPreviewPolicyId = (nextPolicyId: string | null) => {
+    setActiveRoleOverrideState(null);
+    setPreviewPolicyIdState(nextPolicyId);
+  };
 
   const initialBundleRef = useRef<LoadedLocalBundle | null>(null);
   if (!initialBundleRef.current) {
@@ -696,16 +745,55 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
   };
 
   const userUid = user?.uid ?? null;
-  const isCloudMode = Boolean(authReady && user && !quotaExceeded);
+  const userEmailLower = (user?.email || '').trim().toLowerCase();
+  const userVerified = Boolean(user?.emailVerified);
+  const needsEmailVerification = Boolean(authReady && user && !user.emailVerified);
+  const isCloudMode = Boolean(authReady && user && user.emailVerified && !quotaExceeded);
+
+  const previewPolicy = useMemo(() => {
+    if (!previewPolicyId) return null;
+    return accessPolicies.find((p) => p.id === previewPolicyId) || null;
+  }, [previewPolicyId, accessPolicies]);
 
   const { effectivePermissions, isAccountLocked } = useMemo(() => {
+    if (previewPolicy) {
+      return {
+        effectivePermissions: resolveEffectivePermissions(
+          previewPolicy.active ? previewPolicy.role : 'viewer',
+          previewPolicy.allowedLabos,
+          rolePermissionsMatrix,
+          {
+            assignedCategories: previewPolicy.assignedCategories,
+            assignedAreaIds: previewPolicy.assignedAreaIds,
+            assignedEmail: previewPolicy.email,
+            assignedDisplayName: previewPolicy.displayName,
+          }
+        ),
+        isAccountLocked: !previewPolicy.active,
+      };
+    }
+    if (user && !user.emailVerified && !activeRoleOverride) {
+      return {
+        effectivePermissions: resolveEffectivePermissions('viewer', ['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'], rolePermissionsMatrix, {
+          assignedEmail: user.email || undefined,
+          assignedDisplayName: user.displayName || undefined,
+        }),
+        isAccountLocked: false,
+      };
+    }
     const resolved = resolvePolicyForEmail(user?.email, accessPolicies, rolePermissionsMatrix);
     if (activeRoleOverride) {
       return {
         effectivePermissions: resolveEffectivePermissions(
           activeRoleOverride,
           resolved.permissions.allowedLabos,
-          rolePermissionsMatrix
+          rolePermissionsMatrix,
+          {
+            assignedCategories: resolved.permissions.assignedCategories,
+            assignedAreaIds: resolved.permissions.assignedAreaIds,
+            assignedEmail: resolved.permissions.assignedEmail,
+            assignedDisplayName: resolved.permissions.assignedDisplayName,
+          }
         ),
         isAccountLocked: false,
       };
@@ -714,7 +802,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       effectivePermissions: resolved.permissions,
       isAccountLocked: resolved.isLocked,
     };
-  }, [user?.email, accessPolicies, activeRoleOverride, rolePermissionsMatrix]);
+  }, [user, activeRoleOverride, previewPolicy, accessPolicies, rolePermissionsMatrix]);
 
   // Subscribe to Firebase Auth state
   useEffect(() => {
@@ -723,6 +811,12 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       setAuthReady(true);
 
       if (nextUser) {
+        if (!nextUser.emailVerified) {
+          setCloudHydrated(false);
+          setLoadingData(false);
+          setCloudBackupStatus('offline');
+          return;
+        }
         // Guard profile bootstrap with a local sentinel so we don't burn a getDoc read on every reload
         const profileMarker = `${USER_PROFILE_READY_PREFIX}${nextUser.uid}`;
         let alreadyBootstrapped = false;
@@ -794,52 +888,99 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
   // Quota-efficient one-time bounded Cloud fetch keyed strictly on primitive userUid.
   // Eliminates 5 permanent real-time onSnapshot listeners that exhaust Spark free-tier daily read units.
   useEffect(() => {
-    if (!authReady || !userUid || quotaExceeded) return;
+    if (!authReady || !userUid || !userVerified || quotaExceeded) return;
     let cancelled = false;
     setLoadingData(true);
     setCloudHydrated(false);
 
-    const logsQuery = query(
-      collection(db, 'monitoring_logs'),
-      where('ownerId', '==', userUid),
-      limit(100)
-    );
-    const capasQuery = query(
-      collection(db, 'capa_tickets'),
-      where('ownerId', '==', userUid),
-      limit(80)
-    );
-    const reportsQuery = query(
-      collection(db, 'saved_reports'),
-      where('ownerId', '==', userUid),
-      limit(30)
-    );
-    const catalogQuery = query(
-      collection(db, 'catalog_items'),
-      where('ownerId', '==', userUid),
-      limit(250)
-    );
-    const accessQuery = query(
-      collection(db, 'access_policies'),
-      where('ownerId', '==', userUid),
-      limit(60)
-    );
+    const isCloudAdmin = userEmailLower === 'pingpongduongso14@gmail.com';
 
     const loadCloudCollections = async () => {
       try {
-        const [logsSnap, capasSnap, reportsSnap, catalogSnap, accessSnap] = await Promise.all([
+        let workspaceOwnerId = userUid;
+        let isManagementMember = isCloudAdmin;
+
+        if (!isCloudAdmin && userEmailLower) {
+          const memberKey = emailToMemberKey(userEmailLower);
+          if (memberKey) {
+            try {
+              const memberSnap = await getDoc(doc(db, 'shared_members', memberKey));
+              if (memberSnap.exists()) {
+                const mData = memberSnap.data();
+                if (mData.active === true && typeof mData.workspaceOwnerId === 'string' && mData.workspaceOwnerId) {
+                  workspaceOwnerId = mData.workspaceOwnerId;
+                  isManagementMember = ['admin', 'lab_manager', 'qa_manager', 'labo_head'].includes(
+                    String(mData.role || '')
+                  );
+                }
+              }
+            } catch {
+              // Non-fatal fallback: keep user-scoped queries if membership doc does not exist yet
+            }
+          }
+        }
+
+        const mergeDocsById = <T extends { id: string }>(lists: T[][]): T[] => {
+          const map = new Map<string, T>();
+          lists.forEach((list) => list.forEach((docItem) => map.set(docItem.id, docItem)));
+          return Array.from(map.values());
+        };
+
+        const hasSharedWorkspace = !isManagementMember && workspaceOwnerId !== userUid;
+
+        const logsQuery = isManagementMember
+          ? query(collection(db, 'monitoring_logs'), limit(150))
+          : query(collection(db, 'monitoring_logs'), where('ownerId', '==', userUid), limit(100));
+        const capasQuery = isManagementMember
+          ? query(collection(db, 'capa_tickets'), limit(120))
+          : query(collection(db, 'capa_tickets'), where('ownerId', '==', userUid), limit(80));
+        const reportsQuery = isManagementMember
+          ? query(collection(db, 'saved_reports'), limit(50))
+          : query(collection(db, 'saved_reports'), where('ownerId', '==', userUid), limit(30));
+        const catalogQuery = isCloudAdmin
+          ? query(collection(db, 'catalog_items'), limit(300))
+          : query(collection(db, 'catalog_items'), where('ownerId', '==', workspaceOwnerId), limit(250));
+        const accessQuery = isCloudAdmin
+          ? query(collection(db, 'access_policies'), limit(100))
+          : userEmailLower
+            ? query(collection(db, 'access_policies'), where('email', '==', userEmailLower), limit(10))
+            : query(collection(db, 'access_policies'), where('ownerId', '==', userUid), limit(10));
+
+        const [
+          logsSnap,
+          capasSnap,
+          reportsSnap,
+          catalogSnap,
+          accessSnap,
+          sharedLogsSnap,
+          sharedCapasSnap,
+          sharedReportsSnap,
+        ] = await Promise.all([
           getDocs(logsQuery),
           getDocs(capasQuery),
           getDocs(reportsQuery),
           getDocs(catalogQuery),
           getDocs(accessQuery),
+          hasSharedWorkspace
+            ? getDocs(query(collection(db, 'monitoring_logs'), where('ownerId', '==', workspaceOwnerId), limit(150)))
+            : Promise.resolve(null),
+          hasSharedWorkspace
+            ? getDocs(query(collection(db, 'capa_tickets'), where('ownerId', '==', workspaceOwnerId), limit(120)))
+            : Promise.resolve(null),
+          hasSharedWorkspace
+            ? getDocs(query(collection(db, 'saved_reports'), where('ownerId', '==', workspaceOwnerId), limit(50)))
+            : Promise.resolve(null),
         ]);
 
         if (cancelled) return;
 
         // 1. Monitoring logs
         const nextLogRegistry = new Map<string, { ownerId: string }>();
-        const loadedLogs: MonitoringLog[] = logsSnap.docs
+        const allLogDocs = mergeDocsById([
+          logsSnap.docs,
+          sharedLogsSnap ? sharedLogsSnap.docs : [],
+        ]);
+        const loadedLogs: MonitoringLog[] = allLogDocs
           .map((d): MonitoringLog => {
             const data = d.data();
             const ownerId = String(data.ownerId || userUid);
@@ -870,7 +1011,11 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           string,
           { ownerId: string; logId: string; status: CapaTicket['status'] }
         >();
-        const loadedCapas: CapaTicket[] = capasSnap.docs
+        const allCapaDocs = mergeDocsById([
+          capasSnap.docs,
+          sharedCapasSnap ? sharedCapasSnap.docs : [],
+        ]);
+        const loadedCapas: CapaTicket[] = allCapaDocs
           .map((d): CapaTicket => {
             const data = d.data();
             const ownerId = String(data.ownerId || userUid);
@@ -906,7 +1051,11 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
 
         // 3. Saved reports
         const nextReportRegistry = new Map<string, { ownerId: string }>();
-        const loadedReports: SavedReport[] = reportsSnap.docs
+        const allReportDocs = mergeDocsById([
+          reportsSnap.docs,
+          sharedReportsSnap ? sharedReportsSnap.docs : [],
+        ]);
+        const loadedReports: SavedReport[] = allReportDocs
           .map((d) => {
             const data = d.data();
             const ownerId = String(data.ownerId || userUid);
@@ -1150,6 +1299,8 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
                 ALL_LABO_CODES.includes(x as LaboCode)
               ) as LaboCode[])
             : ALL_LABO_CODES;
+          const assignedCategories = sanitizeAssignedCategories(data.assignedCategories);
+          const assignedAreaIds = sanitizeAssignedAreaIds(data.assignedAreaIds);
           return {
             id: d.id,
             email: String(data.email || ''),
@@ -1157,6 +1308,8 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
             personnelCode: String(data.personnelCode || ''),
             role: (data.role as AccessRole) || 'analyst',
             allowedLabos: rawLabos.length > 0 ? rawLabos : ALL_LABO_CODES,
+            ...(assignedCategories.length > 0 ? { assignedCategories } : {}),
+            ...(assignedAreaIds.length > 0 ? { assignedAreaIds } : {}),
             active: data.active !== false,
             notes: String(data.notes || ''),
             updatedAtIso: timestampToIso(data.updatedAt, new Date().toISOString()),
@@ -1323,11 +1476,11 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, userUid, quotaExceeded, cloudRefreshTick]);
+  }, [authReady, userUid, userEmailLower, userVerified, quotaExceeded, cloudRefreshTick]);
 
   // Automatic change-detected persistence to localStorage (+ auto checkpoint on real edits)
   useEffect(() => {
-    if (loadingData || (user && !cloudHydrated && !quotaExceeded)) {
+    if (loadingData || (user && user.emailVerified && !cloudHydrated && !quotaExceeded)) {
       return;
     }
 
@@ -1447,9 +1600,128 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       );
       return { user: result.user, accessToken: token };
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Không thể đăng nhập Google.';
+      const msg = mapFirebaseAuthErrorVi(error);
       setSyncNotice(`Đăng nhập chưa hoàn tất: ${msg}`);
       return null;
+    }
+  };
+
+  const signInWithEmail = async (
+    rawEmail: string,
+    password: string
+  ): Promise<{ ok: boolean; error?: string; needsVerification?: boolean }> => {
+    try {
+      setQuotaExceeded(false);
+      const email = normalizeAuthEmail(rawEmail);
+      const cred = await signInWithEmailAndPassword(auth, email, password);
+      if (!cred.user.emailVerified) {
+        setUser(cred.user);
+        setSyncNotice(
+          `Đã đăng nhập (${email}), nhưng email chưa được xác minh. Vui lòng kiểm tra hộp thư để mở khóa đồng bộ Cloud và phân quyền.`
+        );
+        return { ok: true, needsVerification: true };
+      }
+      setUser(cred.user);
+      setSyncNotice(`Đã đăng nhập bằng ${email} và bật đồng bộ dữ liệu Firestore.`);
+      return { ok: true, needsVerification: false };
+    } catch (error) {
+      const msg = mapFirebaseAuthErrorVi(error);
+      return { ok: false, error: msg };
+    }
+  };
+
+  const registerWithEmail = async (
+    rawDisplayName: string,
+    rawEmail: string,
+    password: string
+  ): Promise<{ ok: boolean; error?: string; needsVerification?: boolean }> => {
+    try {
+      setQuotaExceeded(false);
+      const email = normalizeAuthEmail(rawEmail);
+      const displayName = sanitizeDisplayName(rawDisplayName);
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      if (displayName) {
+        try {
+          await updateProfile(cred.user, { displayName });
+        } catch {
+          // Non-fatal if profile name update fails
+        }
+      }
+      try {
+        await sendEmailVerification(cred.user);
+      } catch {
+        // User can retry verification email from banner
+      }
+      setUser(auth.currentUser || cred.user);
+      setSyncNotice(
+        `Đã tạo tài khoản ${email}. Chúng tôi đã gửi email xác minh — vui lòng mở hộp thư (kể cả Spam/Junk) để kích hoạt đồng bộ Cloud.`
+      );
+      return { ok: true, needsVerification: true };
+    } catch (error) {
+      const msg = mapFirebaseAuthErrorVi(error);
+      return { ok: false, error: msg };
+    }
+  };
+
+  const sendPasswordReset = async (
+    rawEmail: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const email = normalizeAuthEmail(rawEmail);
+      await sendPasswordResetEmail(auth, email);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: mapFirebaseAuthErrorVi(error) };
+    }
+  };
+
+  const resendVerificationEmail = async (): Promise<{ ok: boolean; error?: string }> => {
+    const current = auth.currentUser;
+    if (!current) {
+      return { ok: false, error: 'Chưa có phiên đăng nhập để gửi lại email xác minh.' };
+    }
+    try {
+      await sendEmailVerification(current);
+      setSyncNotice(`Đã gửi lại email xác minh tới ${current.email || 'địa chỉ email của bạn'}.`);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: mapFirebaseAuthErrorVi(error) };
+    }
+  };
+
+  const refreshEmailVerification = async (): Promise<{
+    ok: boolean;
+    verified: boolean;
+    error?: string;
+  }> => {
+    const current = auth.currentUser;
+    if (!current) {
+      return { ok: false, verified: false, error: 'Chưa có phiên đăng nhập hiện tại.' };
+    }
+    try {
+      await reload(current);
+      const refreshed = auth.currentUser || current;
+      if (!refreshed.emailVerified) {
+        return {
+          ok: true,
+          verified: false,
+          error: 'Email vẫn chưa được xác minh. Hãy mở liên kết xác minh trong hộp thư rồi thử lại.',
+        };
+      }
+      await refreshed.getIdToken(true);
+      setUser(refreshed);
+      try {
+        window.localStorage.removeItem(`${USER_PROFILE_READY_PREFIX}${refreshed.uid}`);
+      } catch {
+        // Ignore storage errors
+      }
+      setCloudRefreshTick((t) => t + 1);
+      setSyncNotice(
+        `Email ${refreshed.email || ''} đã được xác minh! Hệ thống đang đồng bộ dữ liệu Cloud và quyền truy cập.`
+      );
+      return { ok: true, verified: true };
+    } catch (error) {
+      return { ok: false, verified: false, error: mapFirebaseAuthErrorVi(error) };
     }
   };
 
@@ -1495,6 +1767,12 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     if (!effectivePermissions.canRecordLogs) {
       setSyncNotice('Vai trò hiện tại chỉ có quyền xem, không thể ghi nhận số liệu mới.');
       throw new Error('Vai trò hiện tại không có quyền ghi nhận số liệu mới.');
+    }
+    const targetArea = areas.find((a) => a.id === draft.areaId);
+    if (!canEditAreaCategoryForPermissions(targetArea, draft.category, effectivePermissions)) {
+      const msg = 'Khu vực hoặc hạng mục này không thuộc phạm vi được phân quyền (chế độ chỉ xem).';
+      setSyncNotice(msg);
+      throw new Error(msg);
     }
     const logId = makeDocId('LOG');
     const capaId = evaluation.status === 'fail' ? makeDocId('CAPA') : '';
@@ -1590,6 +1868,67 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     return { log: newLog, capa: newCapa };
   };
 
+  const updateMonitoringLog = async (
+    logId: string,
+    patch: Partial<Pick<MonitoringLog, 'notes' | 'recordedBy' | 'recordedAt'>>
+  ): Promise<void> => {
+    const existingLog = logs.find((l) => l.id === logId);
+    if (!existingLog) {
+      throw new Error('Không tìm thấy bản ghi cần điều chỉnh.');
+    }
+    if (!canEditLogForPermissions(existingLog, areas, effectivePermissions)) {
+      const msg = 'Bản ghi này thuộc hạng mục/khu vực chỉ xem, bạn không có quyền điều chỉnh.';
+      setSyncNotice(msg);
+      throw new Error(msg);
+    }
+    const sanitizedNotes =
+      patch.notes !== undefined ? validString(patch.notes, 500) : existingLog.notes;
+    const isFullAdminEdit = effectivePermissions.role === 'admin';
+    const sanitizedRecordedBy =
+      isFullAdminEdit && patch.recordedBy !== undefined
+        ? nonEmptyString(patch.recordedBy, existingLog.recordedBy, 100)
+        : existingLog.recordedBy;
+    const sanitizedRecordedAt =
+      isFullAdminEdit && patch.recordedAt !== undefined
+        ? nonEmptyString(patch.recordedAt, existingLog.recordedAt, 40)
+        : existingLog.recordedAt;
+
+    if (isCloudMode && user) {
+      const reg = cloudRegistryRef.current.logs.get(logId);
+      const isCloudAdmin = userEmailLower === 'pingpongduongso14@gmail.com';
+      if (reg && (reg.ownerId === user.uid || isCloudAdmin)) {
+        try {
+          await updateDoc(doc(db, 'monitoring_logs', logId), {
+            notes: sanitizedNotes,
+            ...(isCloudAdmin
+              ? {
+                  recordedBy: sanitizedRecordedBy,
+                  recordedAt: sanitizedRecordedAt,
+                }
+              : {}),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleCloudMutationError(error, OperationType.UPDATE, `monitoring_logs/${logId}`);
+        }
+      }
+    }
+
+    setLogs((prev) =>
+      prev.map((l) =>
+        l.id === logId
+          ? {
+              ...l,
+              notes: sanitizedNotes,
+              recordedBy: sanitizedRecordedBy,
+              recordedAt: sanitizedRecordedAt,
+            }
+          : l
+      )
+    );
+    setSyncNotice(`Đã cập nhật điều chỉnh bản ghi ${logId}.`);
+  };
+
   const updateCapaTicket = async (
     capaId: string,
     patch: Partial<
@@ -1606,8 +1945,17 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       >
     >
   ): Promise<void> => {
+    const targetCapa = capas.find((c) => c.id === capaId);
     if (!effectivePermissions.canUpdateCapa) {
       const msg = 'Vai trò hiện tại không có quyền cập nhật phiếu CAPA.';
+      setSyncNotice(msg);
+      throw new Error(msg);
+    }
+    if (targetCapa && !canEditCapaForPermissions(targetCapa, areas, effectivePermissions)) {
+      const msg =
+        targetCapa.status === 'closed'
+          ? 'Phiếu CAPA đã đóng và khóa theo quy định ISO 17025.'
+          : 'Phiếu CAPA này thuộc hạng mục/khu vực chỉ xem, bạn không có quyền cập nhật.';
       setSyncNotice(msg);
       throw new Error(msg);
     }
@@ -2381,6 +2729,43 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     setStandards(ISO_STANDARDS_CATALOG);
   };
 
+  const syncSharedMemberDoc = async (
+    policy: AccessPolicy,
+    mode: 'upsert' | 'delete'
+  ): Promise<void> => {
+    if (!isCloudMode || !user) return;
+    if ((user.email || '').trim().toLowerCase() !== 'pingpongduongso14@gmail.com') return;
+    const memberKey = emailToMemberKey(policy.email);
+    if (!memberKey) return;
+    try {
+      const memberRef = doc(db, 'shared_members', memberKey);
+      if (mode === 'delete') {
+        if (policy.email.trim().toLowerCase() === 'pingpongduongso14@gmail.com') return;
+        await deleteDoc(memberRef);
+        return;
+      }
+      const safeLabos = policy.allowedLabos
+        .filter((x): x is LaboCode => ALL_LABO_CODES.includes(x))
+        .slice(0, 4);
+      await setDoc(memberRef, {
+        memberKey,
+        workspaceOwnerId: user.uid,
+        role: policy.role,
+        allowedLabos: safeLabos.length > 0 ? safeLabos : [...ALL_LABO_CODES],
+        active: Boolean(policy.active),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      if (isFirestoreQuotaError(error)) {
+        activateQuotaFallback(
+          'Hạn mức ghi miễn phí hàng ngày của Firestore đã đạt giới hạn. Thay đổi phân quyền đã lưu cục bộ.'
+        );
+      } else {
+        console.warn('Shared member directory sync skipped:', error);
+      }
+    }
+  };
+
   const upsertAccessPolicy = async (policy: AccessPolicy): Promise<void> => {
     if (!effectivePermissions.canManageAccess) {
       const msg = 'Chỉ Quản trị hệ thống mới có quyền chỉnh sửa phân quyền đăng nhập.';
@@ -2393,12 +2778,16 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       const safeLabos = policy.allowedLabos
         .filter((x): x is LaboCode => ALL_LABO_CODES.includes(x))
         .slice(0, 4);
+      const safeCategories = sanitizeAssignedCategories(policy.assignedCategories);
+      const safeAreaIds = sanitizeAssignedAreaIds(policy.assignedAreaIds);
       const body = {
         email: safeEmail,
         displayName: nonEmptyString(policy.displayName, safeEmail.split('@')[0] || 'Cán bộ PTN', 120),
         personnelCode: validString(policy.personnelCode, 32),
         role: policy.role,
         allowedLabos: safeLabos.length > 0 ? safeLabos : [...ALL_LABO_CODES],
+        assignedCategories: safeCategories,
+        assignedAreaIds: safeAreaIds,
         active: Boolean(policy.active),
         notes: validString(policy.notes, 300),
         updatedAt: serverTimestamp(),
@@ -2433,6 +2822,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           }
         }
         cloudRegistryRef.current.accessPolicies.set(policy.id, { ownerId: user.uid });
+        await syncSharedMemberDoc(policy, 'upsert');
       } catch (error) {
         handleCloudMutationError(error, OperationType.WRITE, `access_policies/${policy.id}`);
       }
@@ -2450,10 +2840,14 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
       setSyncNotice(msg);
       throw new Error(msg);
     }
+    const existingPolicy = accessPolicies.find((p) => p.id === policyId);
     if (isCloudMode && user && cloudRegistryRef.current.accessPolicies.has(policyId)) {
       try {
         await deleteDoc(doc(db, 'access_policies', policyId));
         cloudRegistryRef.current.accessPolicies.delete(policyId);
+        if (existingPolicy) {
+          await syncSharedMemberDoc(existingPolicy, 'delete');
+        }
       } catch (error) {
         if (isFirestoreCode(error, 'not-found')) {
           cloudRegistryRef.current.accessPolicies.delete(policyId);
@@ -2461,6 +2855,9 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           handleCloudMutationError(error, OperationType.DELETE, `access_policies/${policyId}`);
         }
       }
+    }
+    if (previewPolicyId === policyId) {
+      setPreviewPolicyIdState(null);
     }
     await markDefaultDeleted('accessPolicies', policyId);
     setAccessPolicies((prev) => prev.filter((p) => p.id !== policyId));
@@ -3289,7 +3686,9 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
     setSheetsConfig(null);
     deletedDefaultIdsRef.current = EMPTY_DELETED_DEFAULT_IDS;
     setDeletedDefaultIds(EMPTY_DELETED_DEFAULT_IDS);
-    setActiveRoleOverride(null);
+    setActiveRoleOverrideState(null);
+    setPreviewPolicyIdState(null);
+    clearMonitoringPreferences();
     setSyncNotice('Đã khôi phục bộ dữ liệu mẫu chuẩn ISO 17025/GLP và danh mục gốc.');
   };
 
@@ -3299,6 +3698,7 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         user,
         authReady,
         isCloudMode,
+        needsEmailVerification,
         quotaExceeded,
         loadingData,
         syncNotice,
@@ -3315,14 +3715,23 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
         publishRecords,
         sheetsConfig,
         activeRoleOverride,
+        previewPolicyId,
+        previewPolicy,
         effectivePermissions,
         isAccountLocked,
         setActiveRoleOverride,
+        setPreviewPolicyId,
         signInWithGoogle,
+        signInWithEmail,
+        registerWithEmail,
+        sendPasswordReset,
+        resendVerificationEmail,
+        refreshEmailVerification,
         reauthorizeGoogleSheets,
         invalidateSheetsToken,
         signOutUser,
         recordMonitoringLog,
+        updateMonitoringLog,
         updateCapaTicket,
         saveComplianceReport,
         deleteLog,

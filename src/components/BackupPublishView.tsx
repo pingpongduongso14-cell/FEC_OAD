@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -63,7 +63,10 @@ import {
   MonitoringLog,
   PublishRecord,
   SavedReport,
+  SheetsLinkConfig,
 } from '../domain/types';
+import { SheetsImportParseResult, SheetsSyncMergeMode } from '../domain/sheetsImporter';
+import { GoogleSheetsView } from './GoogleSheetsView';
 
 interface BackupPublishViewProps {
   logs: MonitoringLog[];
@@ -112,8 +115,21 @@ interface BackupPublishViewProps {
     customLabel?: string;
   }) => Promise<{ ok: boolean; summary: string; stats: FirestoreSyncPlanSummary }>;
   onDismissPendingLocalSnapshot?: () => void;
-  onSignInGoogle?: () => Promise<unknown>;
+  onSignInGoogle?: () => Promise<{ accessToken: string | null } | null>;
+  onOpenAuthModal?: (tab?: 'login' | 'register') => void;
   onRetryCloudSync?: () => void;
+  // Integrated Google Sheets props
+  initialSubTab?: 'backup' | 'sheets';
+  onSubTabChange?: (subTab: 'backup' | 'sheets') => void;
+  sheetsAccessToken?: string | null;
+  sheetsConfig?: SheetsLinkConfig | null;
+  onReauthorizeGoogleSheets?: () => Promise<{ accessToken: string | null } | null>;
+  onInvalidateSheetsToken?: () => void;
+  onUpdateSheetsConfig?: (config: SheetsLinkConfig | null) => Promise<void>;
+  onApplySheetsImport?: (
+    parsed: SheetsImportParseResult,
+    mode: SheetsSyncMergeMode
+  ) => Promise<void>;
   onNavigate: (tab: AppTab) => void;
   onNotify: (msg: string) => void;
 }
@@ -138,8 +154,8 @@ const APP_MODULE_LINKS: { tab: AppTab; name: string; desc: string }[] = [
   },
   {
     tab: 'monitoring',
-    name: 'Ghi nhận Kiểm soát',
-    desc: '5 biểu mẫu Nhiệt ẩm, Vi sinh bề mặt, Không khí, UV & Hóa',
+    name: 'Ghi nhận Kiểm soát & Danh mục',
+    desc: 'Biểu mẫu Nhiệt ẩm, Vi sinh bề mặt, Không khí, UV kèm cấu hình Khu vực, Thiết bị & Nhân sự',
   },
   {
     tab: 'capa',
@@ -150,11 +166,6 @@ const APP_MODULE_LINKS: { tab: AppTab; name: string; desc: string }[] = [
     tab: 'reports',
     name: 'Báo cáo Tự động',
     desc: 'Biên bản tổng hợp định kỳ & xuất CSV tiếng Việt',
-  },
-  {
-    tab: 'catalog',
-    name: 'Danh mục Dữ liệu',
-    desc: 'Khu vực (VSCĐ, SHPT, HCCĐ, PTTP), Thiết bị & Nhân sự',
   },
   {
     tab: 'sheets',
@@ -206,10 +217,48 @@ export function BackupPublishView({
   onOverwriteCloudNow,
   onDismissPendingLocalSnapshot,
   onSignInGoogle,
+  onOpenAuthModal,
   onRetryCloudSync,
+  initialSubTab = 'backup',
+  onSubTabChange,
+  sheetsAccessToken = null,
+  sheetsConfig = null,
+  onReauthorizeGoogleSheets,
+  onInvalidateSheetsToken,
+  onUpdateSheetsConfig,
+  onApplySheetsImport,
   onNavigate,
   onNotify,
 }: BackupPublishViewProps) {
+  const hasSheetsIntegration = Boolean(
+    onSignInGoogle &&
+      onReauthorizeGoogleSheets &&
+      onInvalidateSheetsToken &&
+      onUpdateSheetsConfig &&
+      onApplySheetsImport
+  );
+  const canViewBackupTab = permissions.canBackupPublish || !permissions.canSyncSheets;
+  const canViewSheetsTab = hasSheetsIntegration && (permissions.canSyncSheets || permissions.canBackupPublish);
+
+  const [activeSubTab, setActiveSubTab] = useState<'backup' | 'sheets'>(() => {
+    if (initialSubTab === 'sheets' && canViewSheetsTab) return 'sheets';
+    if (!canViewBackupTab && canViewSheetsTab) return 'sheets';
+    return 'backup';
+  });
+
+  useEffect(() => {
+    if (initialSubTab === 'sheets' && canViewSheetsTab) {
+      setActiveSubTab('sheets');
+    } else if (initialSubTab === 'backup' && canViewBackupTab) {
+      setActiveSubTab('backup');
+    }
+  }, [initialSubTab, canViewBackupTab, canViewSheetsTab]);
+
+  const switchSubTab = (next: 'backup' | 'sheets') => {
+    setActiveSubTab(next);
+    onSubTabChange?.(next);
+  };
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pendingRestore, setPendingRestore] = useState<FecBackupBundle | null>(null);
@@ -510,7 +559,7 @@ export function BackupPublishView({
 
         <button
           type="button"
-          onClick={() => onNavigate('catalog')}
+          onClick={() => onNavigate('monitoring')}
           className="text-left bg-white border border-slate-200 hover:border-teal-600 rounded-lg p-4 transition-colors"
         >
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
@@ -538,6 +587,138 @@ export function BackupPublishView({
           </div>
         </div>
       </section>
+
+      {/* Unified Sub-Tabs: Sao lưu & Xuất bản | Google Sheets */}
+      {canViewSheetsTab && (
+        <div
+          role="tablist"
+          aria-label="Phân mục Sao lưu, Google Sheets và Xuất bản"
+          className="flex flex-wrap items-center justify-between gap-2 p-1.5 bg-slate-100 rounded-lg border border-slate-200/80"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {canViewBackupTab && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSubTab === 'backup'}
+                data-testid="backup-subtab-backup"
+                onClick={() => switchSubTab('backup')}
+                className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
+                  activeSubTab === 'backup'
+                    ? 'bg-white text-teal-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <HardDriveDownload className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Sao lưu &amp; Xuất bản</span>
+              </button>
+            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === 'sheets'}
+              data-testid="backup-subtab-sheets"
+              onClick={() => switchSubTab('sheets')}
+              className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
+                activeSubTab === 'sheets'
+                  ? 'bg-white text-teal-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Google Sheets</span>
+              <span
+                className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                  sheetsAccessToken
+                    ? 'bg-teal-50 text-teal-800 border-teal-200'
+                    : sheetsConfig
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-slate-50 text-slate-500 border-slate-200'
+                }`}
+              >
+                {sheetsAccessToken ? 'Đã kết nối' : sheetsConfig ? 'Đã lưu link' : 'Chưa kết nối'}
+              </span>
+            </button>
+          </div>
+          {sheetsConfig && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 text-[11px] text-slate-600 truncate max-w-[320px]">
+              <FileSpreadsheet className="w-3.5 h-3.5 text-teal-700 shrink-0" aria-hidden="true" />
+              <span className="truncate" title={sheetsConfig.spreadsheetTitle}>
+                {sheetsConfig.spreadsheetTitle}
+              </span>
+            </span>
+          )}
+        </div>
+      )}
+
+      {activeSubTab === 'sheets' && canViewSheetsTab ? (
+        <GoogleSheetsView
+          userEmail={cloudUserEmail}
+          sheetsAccessToken={sheetsAccessToken}
+          sheetsConfig={sheetsConfig}
+          logs={logs}
+          capas={capas}
+          areas={areas}
+          equipment={equipment}
+          personnel={personnel}
+          accessPolicies={accessPolicies}
+          permissions={permissions}
+          onSignInGoogle={onSignInGoogle!}
+          onReauthorizeGoogleSheets={onReauthorizeGoogleSheets!}
+          onInvalidateSheetsToken={onInvalidateSheetsToken!}
+          onUpdateSheetsConfig={onUpdateSheetsConfig!}
+          onApplySheetsImport={onApplySheetsImport!}
+          onNavigate={onNavigate}
+          onBackToBackup={canViewBackupTab ? () => switchSubTab('backup') : undefined}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
+          {/* Compact Google Sheets Sync Card inside Backup & Publish */}
+          {canViewSheetsTab && (
+            <section
+              data-testid="backup-sheets-summary-card"
+              className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-md bg-teal-50 border border-teal-200 flex items-center justify-center shrink-0">
+                  <FileSpreadsheet className="w-4 h-4 text-teal-700" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 space-y-0.5">
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Đồng bộ trực tiếp Google Sheets (5 trang tính FEC)
+                  </h2>
+                  <p className="text-xs text-slate-500 truncate">
+                    {sheetsConfig
+                      ? `${sheetsConfig.spreadsheetTitle}${sheetsConfig.lastSyncSummary ? ` · ${sheetsConfig.lastSyncSummary}` : ''}`
+                      : 'Chưa liên kết bảng tính Google Sheets — tạo mới hoặc dán link bảng tính để đồng bộ hai chiều.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {sheetsConfig?.spreadsheetUrl && (
+                  <a
+                    href={sheetsConfig.spreadsheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:border-teal-600 rounded-md"
+                  >
+                    Mở Sheets
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  data-testid="open-sheets-subtab-btn"
+                  onClick={() => switchSubTab('sheets')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-300 rounded-md transition-colors whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
+                  Quản lý Google Sheets
+                </button>
+              </div>
+            </section>
+          )}
 
       {/* Google Cloud Automatic Backup & Overwrite Control Panel */}
       {cloudAutoBackupConfig && onUpdateCloudAutoBackupConfig && (
@@ -576,15 +757,21 @@ export function BackupPublishView({
                   Thử kết nối lại Cloud
                 </button>
               ) : (
-                onSignInGoogle && (
+                (onOpenAuthModal || onSignInGoogle) && (
                   <button
                     type="button"
                     data-testid="cloud-signin-btn"
-                    onClick={() => void onSignInGoogle()}
+                    onClick={() => {
+                      if (onOpenAuthModal) {
+                        onOpenAuthModal('login');
+                      } else if (onSignInGoogle) {
+                        void onSignInGoogle();
+                      }
+                    }}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md transition-colors"
                   >
                     <LogIn className="w-3.5 h-3.5" />
-                    Đăng nhập Google Cloud
+                    Đăng nhập / Đăng ký
                   </button>
                 )
               )}
@@ -1042,7 +1229,7 @@ export function BackupPublishView({
               <h3 className="text-xs font-semibold text-slate-800">Khôi phục từ tệp sao lưu</h3>
               <button
                 type="button"
-                onClick={() => onNavigate('sheets')}
+                onClick={() => (canViewSheetsTab ? switchSubTab('sheets') : onNavigate('sheets'))}
                 className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
@@ -1497,6 +1684,8 @@ git push -u origin main`}
           </table>
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 }

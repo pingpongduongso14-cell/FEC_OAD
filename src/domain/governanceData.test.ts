@@ -8,12 +8,24 @@ import {
   buildBackupBundle,
   buildGitHubSharedBundle,
   buildSheetsExportPayloads,
+  canEditAreaCategoryForPermissions,
+  canEditCapaForPermissions,
+  canEditLogForPermissions,
   DEFAULT_ACCESS_POLICIES,
   DEFAULT_PUBLISH_RECORDS,
   DEFAULT_ROLE_PERMISSIONS_MATRIX,
+  emailToMemberKey,
   extractSpreadsheetGid,
   extractSpreadsheetId,
+  filterAreasForPermissions,
+  filterCapasForPermissions,
+  filterCategoriesForPermissions,
+  filterLogsForPermissions,
   formatSheetA1Range,
+  hasRestrictedAssignmentScope,
+  inferAssignedAreasFromPersonnel,
+  inferAssignedCategoriesFromAreas,
+  isCategoryAssignedForPermissions,
   isCustomRolePermissionsMatrix,
   normalizeSheetGrid,
   resolveEffectivePermissions,
@@ -21,6 +33,7 @@ import {
   resolvePolicyForEmail,
   sanitizeRolePermissionsMatrix,
   setRoleMatrixAllPermissions,
+  syncPoliciesFromAreaAssignments,
   toggleRoleMatrixPermission,
   validateAccessPolicyDraft,
   validateAndParseBackupJson,
@@ -1115,6 +1128,180 @@ test('buildFirestoreSyncPlan persists deletedDefaultIds tombstone doc and never 
     false
   );
   assert.ok(updatePlan.deleteOps.some((d) => d.id === 'stale-custom-area'));
+});
+
+test('emailToMemberKey produces Firestore-safe deterministic keys for shared membership lookup', () => {
+  const key = emailToMemberKey('  KTV.MinhAnh+01@FEC-Lab.vn ');
+  assert.equal(key, 'ktv_dot_minhanh_01_at_fec-lab_dot_vn');
+  assert.match(key, /^[a-zA-Z0-9_-]+$/);
+  assert.equal(key.length <= 128, true);
+  assert.equal(emailToMemberKey(''), '');
+});
+
+test('assignment scoping filters restrict analysts strictly to assigned labos, areas, and categories while admin sees all', () => {
+  const targetArea = LAB_AREAS.find((a) => (a.laboCode || 'VSCĐ') === 'VSCĐ')!;
+  const otherArea = LAB_AREAS.find((a) => a.id !== targetArea.id)!;
+
+  const analystPerms = resolveEffectivePermissions(
+    'analyst',
+    ['VSCĐ'],
+    DEFAULT_ROLE_PERMISSIONS_MATRIX,
+    {
+      assignedAreaIds: [targetArea.id],
+      assignedCategories: ['temp_rh', 'surface_micro'],
+      assignedEmail: 'ktv.a@fec-lab.vn',
+      assignedDisplayName: 'KTV. A',
+    }
+  );
+  const adminPerms = resolveEffectivePermissions('admin');
+
+  const scopedAreas = filterAreasForPermissions(LAB_AREAS, analystPerms);
+  assert.deepEqual(scopedAreas.map((a) => a.id), [targetArea.id]);
+  assert.equal(filterAreasForPermissions(LAB_AREAS, adminPerms).length, LAB_AREAS.length);
+
+  const allowedCats = filterCategoriesForPermissions(analystPerms, scopedAreas);
+  assert.equal(allowedCats.includes('uv_efficacy'), false);
+  assert.equal(allowedCats.includes('air_micro'), false);
+  assert.equal(allowedCats.includes('temp_rh'), true);
+
+  const logs = [
+    { ...SEED_MONITORING_LOGS[0], id: 'L1', areaId: targetArea.id, areaName: targetArea.name, category: 'temp_rh' as const },
+    { ...SEED_MONITORING_LOGS[0], id: 'L2', areaId: targetArea.id, areaName: targetArea.name, category: 'uv_efficacy' as const },
+    { ...SEED_MONITORING_LOGS[0], id: 'L3', areaId: otherArea.id, areaName: otherArea.name, category: 'temp_rh' as const },
+  ];
+  assert.deepEqual(
+    filterLogsForPermissions(logs, LAB_AREAS, analystPerms).map((l) => l.id),
+    ['L1']
+  );
+  assert.equal(filterLogsForPermissions(logs, LAB_AREAS, adminPerms).length, 3);
+
+  const capas = [
+    { ...SEED_CAPA_TICKETS[0], id: 'C1', areaName: targetArea.name, category: 'surface_micro' as const },
+    { ...SEED_CAPA_TICKETS[0], id: 'C2', areaName: targetArea.name, category: 'air_micro' as const },
+    { ...SEED_CAPA_TICKETS[0], id: 'C3', areaName: otherArea.name, category: 'temp_rh' as const },
+  ];
+  assert.deepEqual(
+    filterCapasForPermissions(capas, LAB_AREAS, analystPerms).map((c) => c.id),
+    ['C1']
+  );
+});
+
+test('inferAssignedAreasFromPersonnel and syncPoliciesFromAreaAssignments derive staff scopes from area assignments', () => {
+  const areaWithAssignments = {
+    ...LAB_AREAS[0],
+    id: 'area-assigned-1',
+    laboCode: 'VSCĐ' as const,
+    categories: ['temp_rh' as const, 'surface_micro' as const, 'uv_efficacy' as const],
+    assignments: {
+      tempRhPerformerName: 'KTV. Nguyễn Minh Anh',
+      surfacePerformerName: 'KTV. Nguyễn Minh Anh',
+      uvPerformerName: 'ThS. Lê Thu Hà',
+    },
+  };
+  const inferredAreas = inferAssignedAreasFromPersonnel(
+    { fullName: 'KTV. Nguyễn Minh Anh', code: 'NV-VS-01' },
+    [areaWithAssignments, ...LAB_AREAS.slice(1)]
+  );
+  assert.deepEqual(inferredAreas, ['area-assigned-1']);
+
+  const inferredCats = inferAssignedCategoriesFromAreas(inferredAreas, [areaWithAssignments], {
+    fullName: 'KTV. Nguyễn Minh Anh',
+  });
+  assert.deepEqual(inferredCats, ['temp_rh', 'surface_micro']);
+
+  const policy = {
+    id: 'acc-test-sync',
+    email: 'minhanh.vs@fec-lab.vn',
+    displayName: 'KTV. Nguyễn Minh Anh',
+    personnelCode: 'NV-VS-01',
+    role: 'analyst' as const,
+    allowedLabos: ['VSCĐ', 'SHPT'] as ('VSCĐ' | 'SHPT')[],
+    active: true,
+    notes: '',
+    updatedAtIso: '2026-12-10T08:00:00.000Z',
+  };
+  const synced = syncPoliciesFromAreaAssignments([policy], [areaWithAssignments], DEFAULT_PERSONNEL_CATALOG);
+  assert.equal(synced.changedCount, 1);
+  assert.deepEqual(synced.updatedPolicies[0].assignedAreaIds, ['area-assigned-1']);
+  assert.deepEqual(synced.updatedPolicies[0].assignedCategories, ['temp_rh', 'surface_micro']);
+  assert.deepEqual(synced.updatedPolicies[0].allowedLabos, ['VSCĐ']);
+});
+
+test('editability helpers allow analyst to edit only assigned categories, areas, logs, and open CAPAs while keeping rest read-only', () => {
+  const targetArea = LAB_AREAS.find((a) => (a.laboCode || 'VSCĐ') === 'VSCĐ')!;
+  const otherArea = LAB_AREAS.find((a) => a.id !== targetArea.id)!;
+
+  const analystPerms = resolveEffectivePermissions(
+    'analyst',
+    ['VSCĐ'],
+    DEFAULT_ROLE_PERMISSIONS_MATRIX,
+    {
+      assignedAreaIds: [targetArea.id],
+      assignedCategories: ['temp_rh', 'surface_micro'],
+      assignedEmail: 'ktv.a@fec-lab.vn',
+      assignedDisplayName: 'KTV. A',
+    }
+  );
+  const viewerPerms = resolveEffectivePermissions('viewer', ['VSCĐ']);
+  const adminPerms = resolveEffectivePermissions('admin');
+
+  assert.equal(hasRestrictedAssignmentScope(analystPerms), true);
+  assert.equal(hasRestrictedAssignmentScope(adminPerms), false);
+
+  assert.equal(isCategoryAssignedForPermissions('temp_rh', analystPerms), true);
+  assert.equal(isCategoryAssignedForPermissions('uv_efficacy', analystPerms), false);
+
+  assert.equal(canEditAreaCategoryForPermissions(targetArea, 'temp_rh', analystPerms), true);
+  assert.equal(canEditAreaCategoryForPermissions(targetArea, 'uv_efficacy', analystPerms), false);
+  assert.equal(canEditAreaCategoryForPermissions(otherArea, 'temp_rh', analystPerms), false);
+  assert.equal(canEditAreaCategoryForPermissions(targetArea, 'temp_rh', viewerPerms), false);
+  assert.equal(canEditAreaCategoryForPermissions(otherArea, 'uv_efficacy', adminPerms), true);
+
+  const assignedLog = {
+    ...SEED_MONITORING_LOGS[0],
+    id: 'LOG-A',
+    areaId: targetArea.id,
+    areaName: targetArea.name,
+    category: 'surface_micro' as const,
+  };
+  const unassignedCatLog = {
+    ...SEED_MONITORING_LOGS[0],
+    id: 'LOG-B',
+    areaId: targetArea.id,
+    areaName: targetArea.name,
+    category: 'air_micro' as const,
+  };
+  const unassignedAreaLog = {
+    ...SEED_MONITORING_LOGS[0],
+    id: 'LOG-C',
+    areaId: otherArea.id,
+    areaName: otherArea.name,
+    category: 'temp_rh' as const,
+  };
+  assert.equal(canEditLogForPermissions(assignedLog, LAB_AREAS, analystPerms), true);
+  assert.equal(canEditLogForPermissions(unassignedCatLog, LAB_AREAS, analystPerms), false);
+  assert.equal(canEditLogForPermissions(unassignedAreaLog, LAB_AREAS, analystPerms), false);
+
+  const openAssignedCapa = {
+    ...SEED_CAPA_TICKETS[0],
+    id: 'CAPA-A',
+    areaName: targetArea.name,
+    category: 'temp_rh' as const,
+    status: 'open' as const,
+  };
+  const closedAssignedCapa = {
+    ...openAssignedCapa,
+    id: 'CAPA-CLOSED',
+    status: 'closed' as const,
+  };
+  const openUnassignedCapa = {
+    ...openAssignedCapa,
+    id: 'CAPA-B',
+    category: 'uv_efficacy' as const,
+  };
+  assert.equal(canEditCapaForPermissions(openAssignedCapa, LAB_AREAS, analystPerms), true);
+  assert.equal(canEditCapaForPermissions(closedAssignedCapa, LAB_AREAS, analystPerms), false);
+  assert.equal(canEditCapaForPermissions(openUnassignedCapa, LAB_AREAS, analystPerms), false);
 });
 
 

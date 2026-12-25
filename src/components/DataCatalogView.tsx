@@ -52,6 +52,7 @@ import {
   ISO_STANDARDS_CATALOG,
   normalizeAirSamplingMethodLabel,
   normalizePersonnelRole,
+  normalizePointsPerLocation,
   normalizeSurfaceSamplingMethodLabel,
   parsePersonnelResponsibilities,
   parseStandardParameters,
@@ -146,6 +147,12 @@ interface DataCatalogViewProps {
   personnel: LabPersonnelItem[];
   standards?: CatalogStandardItem[];
   initialSubTab?: CatalogTab;
+  focusTarget?: {
+    areaId?: string;
+    focusField?: 'surface_sampling_method';
+    token: number;
+  } | null;
+  onConsumeFocusTarget?: () => void;
   onUpsertArea: (area: LabAreaConfig) => Promise<void>;
   onDeleteArea: (areaId: string) => Promise<void>;
   onUpsertEquipment: (item: LabEquipmentItem) => Promise<void>;
@@ -156,7 +163,11 @@ interface DataCatalogViewProps {
   onDeleteStandard?: (standardId: string) => Promise<void>;
   onResetStandards?: () => Promise<void>;
   canManageCatalog?: boolean;
-  onQuickMonitorArea: (category: MonitoringCategory, areaId: string) => void;
+  onQuickMonitorArea?: (category: MonitoringCategory, areaId: string) => void;
+  scopedCategory?: ControlItemSectionKey;
+  embedded?: boolean;
+  selectedAreaId?: string;
+  onSelectAreaForMonitoring?: (areaId: string) => void;
 }
 
 const ALL_CATEGORIES: MonitoringCategory[] = ACTIVE_MONITORING_CATEGORIES;
@@ -187,6 +198,8 @@ export function DataCatalogView({
   personnel,
   standards = ISO_STANDARDS_CATALOG,
   initialSubTab = 'areas',
+  focusTarget = null,
+  onConsumeFocusTarget,
   onUpsertArea,
   onDeleteArea,
   onUpsertEquipment,
@@ -197,6 +210,10 @@ export function DataCatalogView({
   onDeleteStandard,
   onResetStandards,
   canManageCatalog = true,
+  scopedCategory,
+  embedded = false,
+  selectedAreaId,
+  onSelectAreaForMonitoring,
 }: DataCatalogViewProps) {
   const normalizeSubTab = (_tab: CatalogTab): 'areas' => 'areas';
 
@@ -204,11 +221,21 @@ export function DataCatalogView({
     normalizeSubTab(initialSubTab)
   );
   const [activeFormType, setActiveFormType] = useState<CatalogTab>('areas');
+  const [areaScopeFilter, setAreaScopeFilter] = useState<'category' | 'all'>('category');
   const formDrawerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setActiveSubTab(normalizeSubTab(initialSubTab));
   }, [initialSubTab]);
+
+  useEffect(() => {
+    if (!scopedCategory) return;
+    setAreaScopeFilter('category');
+    setEditingAreaId(undefined);
+    setAreaCategories([scopedCategory]);
+    setAreaMonitorTemp(scopedCategory === 'temp_rh');
+    setAreaMonitorRh(scopedCategory === 'temp_rh');
+  }, [scopedCategory]);
   const [labFilter, setLabFilter] = useState<'all' | LabType>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [formOpen, setFormOpen] = useState<boolean>(false);
@@ -265,6 +292,7 @@ export function DataCatalogView({
   const [tempRhApproverInput, setTempRhApproverInput] = useState<string>('');
   const [tempRhExceedanceAction, setTempRhExceedanceAction] = useState<string>('');
   const [surfaceLocationSamplingMethod, setSurfaceLocationSamplingMethod] = useState<string>('');
+  const [surfacePointsPerLocationInput, setSurfacePointsPerLocationInput] = useState<string>('');
   const [surfaceCultureMedia, setSurfaceCultureMedia] = useState<Record<string, string>>({});
   const [surfaceParameterThresholds, setSurfaceParameterThresholds] = useState<Record<string, string>>({});
   const [surfaceLocations, setSurfaceLocations] = useState<string[]>(() => [
@@ -279,6 +307,7 @@ export function DataCatalogView({
   const [surfaceAcceptanceCriteria, setSurfaceAcceptanceCriteria] = useState<string>('');
   const [surfaceExceedanceAction, setSurfaceExceedanceAction] = useState<string>('');
   const [airLocationSamplingMethod, setAirLocationSamplingMethod] = useState<string>('');
+  const [airPointsPerLocationInput, setAirPointsPerLocationInput] = useState<string>('');
   const [airSelectedParams, setAirSelectedParams] = useState<string[]>([]);
   const [airCustomParam, setAirCustomParam] = useState<string>('');
   const [airCultureMedia, setAirCultureMedia] = useState<Record<string, string>>({});
@@ -413,8 +442,19 @@ export function DataCatalogView({
     };
   }, [areaTempZone, areaMonitorTemp, areaMonitorRh, tempMinInput, tempMaxInput, rhMinInput, rhMaxInput, rhMaxStrict]);
 
+  const scopedCategoryAreaCount = useMemo(
+    () =>
+      scopedCategory
+        ? areas.filter((a) => a.categories.includes(scopedCategory)).length
+        : areas.length,
+    [areas, scopedCategory]
+  );
+
   const filteredAreas = useMemo(() => {
     const matched = sortedAreas.filter((a) => {
+      if (scopedCategory && areaScopeFilter === 'category' && !a.categories.includes(scopedCategory)) {
+        return false;
+      }
       if (labFilter !== 'all' && a.labType !== labFilter) return false;
       if (!q) return true;
       const fields = [
@@ -459,7 +499,7 @@ export function DataCatalogView({
       });
     });
     return sortAreasByCodeAsc(matched);
-  }, [sortedAreas, labFilter, q, qAscii]);
+  }, [sortedAreas, scopedCategory, areaScopeFilter, labFilter, q, qAscii]);
 
   const savedAssignmentSuggestions = useMemo(() => {
     const eqs: Array<string | undefined> = [];
@@ -637,9 +677,10 @@ export function DataCatalogView({
     setAreaName('');
     setAreaLabo('VSCĐ');
     setAreaLabType('micro');
-    setAreaCategories(['temp_rh']);
-    setAreaMonitorTemp(true);
-    setAreaMonitorRh(true);
+    const defaultCat: MonitoringCategory = scopedCategory || 'temp_rh';
+    setAreaCategories([defaultCat]);
+    setAreaMonitorTemp(defaultCat === 'temp_rh');
+    setAreaMonitorRh(defaultCat === 'temp_rh');
     const defaultTempRh = getDefaultTempRhLimits('micro_testing');
     setAreaTempZone('micro_testing');
     setTempMinInput(defaultTempRh.minTempC === null || defaultTempRh.minTempC === undefined ? '' : String(defaultTempRh.minTempC));
@@ -671,6 +712,7 @@ export function DataCatalogView({
     setTempRhExceedanceAction('');
     setControlItemSaveFeedback({});
     setSurfaceLocationSamplingMethod('');
+    setSurfacePointsPerLocationInput('');
     setSurfaceCultureMedia({});
     setSurfaceParameterThresholds({});
     setSurfaceLocations([...DEFAULT_SURFACE_LOCATIONS]);
@@ -683,6 +725,7 @@ export function DataCatalogView({
     setSurfaceAcceptanceCriteria('');
     setSurfaceExceedanceAction('');
     setAirLocationSamplingMethod('');
+    setAirPointsPerLocationInput('');
     setAirSelectedParams([]);
     setAirCustomParam('');
     setAirCultureMedia({});
@@ -883,6 +926,11 @@ export function DataCatalogView({
       return '';
     });
     setSurfaceLocationSamplingMethod(loadedSurfaceLocMethod);
+    setSurfacePointsPerLocationInput(
+      area.assignments?.surfacePointsPerLocation !== undefined
+        ? String(area.assignments.surfacePointsPerLocation)
+        : ''
+    );
     setSurfaceCultureMedia(savedSurfaceMedia);
     setSurfaceParameterThresholds(savedSurfaceThresholds);
     setSurfaceLocations(nextSurfaceLocations);
@@ -962,6 +1010,11 @@ export function DataCatalogView({
       return '';
     });
     setAirLocationSamplingMethod(loadedAirLocMethod);
+    setAirPointsPerLocationInput(
+      area.assignments?.airPointsPerLocation !== undefined
+        ? String(area.assignments.airPointsPerLocation)
+        : ''
+    );
     setAirSelectedParams(savedAirParams);
     setAirCustomParam(area.assignments?.airCustomParameter || '');
     setAirCultureMedia(savedAirMedia);
@@ -1048,6 +1101,29 @@ export function DataCatalogView({
     setFormOpen(true);
     scrollToFormDrawer();
   };
+
+  useEffect(() => {
+    if (!focusTarget || !canManageCatalog) return;
+    const targetArea =
+      (focusTarget.areaId ? areas.find((a) => a.id === focusTarget.areaId) : undefined) ||
+      areas.find((a) => a.categories.includes('surface_micro')) ||
+      areas[0];
+    if (targetArea) {
+      openEditArea(targetArea);
+      if (focusTarget.focusField === 'surface_sampling_method') {
+        window.setTimeout(() => {
+          const boxEl = document.querySelector('[data-testid="surface-location-sampling-method-box"]');
+          if (boxEl) {
+            boxEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+          const targetEl = document.getElementById('cat-surface-location-sampling-method');
+          targetEl?.focus({ preventScroll: true });
+        }, 90);
+      }
+    }
+    onConsumeFocusTarget?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTarget?.token]);
 
   const openEditEquipment = (item: LabEquipmentItem) => {
     resetForms();
@@ -1611,6 +1687,7 @@ export function DataCatalogView({
       ...(hasSurfaceCategory
         ? (() => {
             const locMethod = surfaceLocationSamplingMethod.trim();
+            const ptsPerLoc = normalizePointsPerLocation(surfacePointsPerLocationInput);
             const bscMap: Record<string, string> = {};
             surfaceBscCodes.forEach((codeVal, idx) => {
               const cleanCode = codeVal.trim();
@@ -1621,6 +1698,7 @@ export function DataCatalogView({
             return {
               ...(firstMethod ? { surfaceSamplingMethod: firstMethod } : {}),
               ...(locMethod ? { surfaceLocationSamplingMethod: locMethod } : {}),
+              ...(ptsPerLoc !== undefined ? { surfacePointsPerLocation: ptsPerLoc } : {}),
               ...(Object.keys(bscMap).length > 0 ? { surfaceBscSamplingMethods: bscMap } : {}),
             };
           })()
@@ -1689,6 +1767,7 @@ export function DataCatalogView({
       ...(hasAirCategory
         ? (() => {
             const locMethod = airLocationSamplingMethod.trim();
+            const ptsPerLoc = normalizePointsPerLocation(airPointsPerLocationInput);
             const bscMap: Record<string, string> = {};
             airBscCodes.forEach((codeVal, idx) => {
               const cleanCode = codeVal.trim();
@@ -1699,6 +1778,7 @@ export function DataCatalogView({
             return {
               ...(firstMethod ? { airSamplingMethod: firstMethod } : {}),
               ...(locMethod ? { airLocationSamplingMethod: locMethod } : {}),
+              ...(ptsPerLoc !== undefined ? { airPointsPerLocation: ptsPerLoc } : {}),
               ...(Object.keys(bscMap).length > 0 ? { airBscSamplingMethods: bscMap } : {}),
             };
           })()
@@ -1940,6 +2020,7 @@ export function DataCatalogView({
       };
     } else if (section === 'surface_micro') {
       const surfaceLocMethod = surfaceLocationSamplingMethod.trim();
+      const surfacePtsPerLoc = normalizePointsPerLocation(surfacePointsPerLocationInput);
       const surfaceBscMethodMap: Record<string, string> = {};
       surfaceBscCodes.forEach((codeVal, idx) => {
         const cleanCode = codeVal.trim();
@@ -1951,6 +2032,7 @@ export function DataCatalogView({
       sectionAssignments = {
         ...(firstSurfaceMethod ? { surfaceSamplingMethod: firstSurfaceMethod } : {}),
         ...(surfaceLocMethod ? { surfaceLocationSamplingMethod: surfaceLocMethod } : {}),
+        ...(surfacePtsPerLoc !== undefined ? { surfacePointsPerLocation: surfacePtsPerLoc } : {}),
         ...(Object.keys(surfaceBscMethodMap).length > 0
           ? { surfaceBscSamplingMethods: surfaceBscMethodMap }
           : {}),
@@ -2029,6 +2111,7 @@ export function DataCatalogView({
       };
     } else if (section === 'air_micro') {
       const airLocMethod = airLocationSamplingMethod.trim();
+      const airPtsPerLoc = normalizePointsPerLocation(airPointsPerLocationInput);
       const airBscMethodMap: Record<string, string> = {};
       airBscCodes.forEach((codeVal, idx) => {
         const cleanCode = codeVal.trim();
@@ -2039,6 +2122,7 @@ export function DataCatalogView({
       sectionAssignments = {
         ...(firstAirMethod ? { airSamplingMethod: firstAirMethod } : {}),
         ...(airLocMethod ? { airLocationSamplingMethod: airLocMethod } : {}),
+        ...(airPtsPerLoc !== undefined ? { airPointsPerLocation: airPtsPerLoc } : {}),
         ...(Object.keys(airBscMethodMap).length > 0
           ? { airBscSamplingMethods: airBscMethodMap }
           : {}),
@@ -2394,9 +2478,12 @@ export function DataCatalogView({
 
 
   return (
-    <div className="space-y-6">
+    <div className={embedded ? 'space-y-4' : 'space-y-6'}>
       {/* Compact 4-Column Master Data Summary Strip */}
-      <section aria-label="Tổng quan danh mục dữ liệu" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <section
+        aria-label="Tổng quan danh mục dữ liệu"
+        className={`grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 ${embedded ? 'gap-3' : 'gap-4'}`}
+      >
         <div className="bg-white border border-slate-200 rounded-lg p-5">
           <div className="text-xs font-medium text-slate-500">Khu vực</div>
           <div className="mt-2 flex items-baseline gap-1.5">
@@ -2488,25 +2575,56 @@ export function DataCatalogView({
               />
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md self-start">
-              {(
-                [
-                  ['all', 'Tất cả lĩnh vực'],
-                  ['micro', 'Sinh học'],
-                  ['chem', 'Hóa học'],
-                ] as const
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => setLabFilter(val)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                    labFilter === val ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                  }`}
+            <div className="flex flex-wrap items-center gap-2 self-start">
+              {scopedCategory && (
+                <div
+                  data-testid="catalog-category-scope-toggle"
+                  className="flex items-center gap-1 p-1 bg-slate-100 rounded-md"
                 >
-                  {label}
-                </button>
-              ))}
+                  <button
+                    type="button"
+                    onClick={() => setAreaScopeFilter('category')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                      areaScopeFilter === 'category'
+                        ? 'bg-white text-teal-800 shadow-xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    {CONTROL_ITEM_SECTION_LABELS[scopedCategory]} ({scopedCategoryAreaCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAreaScopeFilter('all')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                      areaScopeFilter === 'all'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Tất cả khu vực ({areas.length})
+                  </button>
+                </div>
+              )}
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+                {(
+                  [
+                    ['all', 'Tất cả lĩnh vực'],
+                    ['micro', 'Sinh học'],
+                    ['chem', 'Hóa học'],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setLabFilter(val)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                      labFilter === val ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </div>
@@ -2623,6 +2741,7 @@ export function DataCatalogView({
             </div>
 
             <AreaControlItemsPanel
+              onlySection={scopedCategory}
               areaLabo={areaLabo}
               areaLabType={areaLabType}
               areaCategories={areaCategories}
@@ -2657,6 +2776,7 @@ export function DataCatalogView({
               tempRhApproverInput={tempRhApproverInput}
               tempRhExceedanceAction={tempRhExceedanceAction}
               surfaceLocationSamplingMethod={surfaceLocationSamplingMethod}
+              surfacePointsPerLocationInput={surfacePointsPerLocationInput}
               surfaceBscSamplingMethods={surfaceBscSamplingMethods}
               surfaceSelectedParams={stdSelectedParams}
               surfaceCustomParam={stdCustomParam}
@@ -2671,6 +2791,7 @@ export function DataCatalogView({
               surfaceAcceptanceCriteria={surfaceAcceptanceCriteria}
               surfaceExceedanceAction={surfaceExceedanceAction}
               airLocationSamplingMethod={airLocationSamplingMethod}
+              airPointsPerLocationInput={airPointsPerLocationInput}
               airBscSamplingMethods={airBscSamplingMethods}
               airSelectedParams={airSelectedParams}
               airCustomParam={airCustomParam}
@@ -2843,10 +2964,12 @@ export function DataCatalogView({
                 setEditingSurfaceLimits(false);
               }}
               onChangeSurfaceLocationSamplingMethod={setSurfaceLocationSamplingMethod}
+              onChangeSurfacePointsPerLocationInput={setSurfacePointsPerLocationInput}
               onUpdateSurfaceBscSamplingMethod={handleUpdateSurfaceBscSamplingMethod}
               onRenameSurfaceSamplingMethod={handleRenameSurfaceSamplingMethod}
               onDeleteSurfaceSamplingMethod={handleDeleteSurfaceSamplingMethod}
               onChangeAirLocationSamplingMethod={setAirLocationSamplingMethod}
+              onChangeAirPointsPerLocationInput={setAirPointsPerLocationInput}
               onUpdateAirBscSamplingMethod={handleUpdateAirBscSamplingMethod}
               onRenameAirSamplingMethod={handleRenameAirSamplingMethod}
               onDeleteAirSamplingMethod={handleDeleteAirSamplingMethod}
@@ -4040,7 +4163,12 @@ export function DataCatalogView({
                       const isDuplicateCode = duplicateAreaCodeKeys.has(
                         normalizeAreaCodeKey(area.code)
                       );
-                      const hasTempRh = area.categories.includes('temp_rh');
+                      const showOnlyScoped = Boolean(scopedCategory && areaScopeFilter === 'category');
+                      const showTempRhRow = !showOnlyScoped || scopedCategory === 'temp_rh';
+                      const showSurfaceRow = !showOnlyScoped || scopedCategory === 'surface_micro';
+                      const showAirRow = !showOnlyScoped || scopedCategory === 'air_micro';
+                      const showUvRow = !showOnlyScoped || scopedCategory === 'uv_efficacy';
+                      const hasTempRh = showTempRhRow && area.categories.includes('temp_rh');
                       const showTemp = hasTempRh && area.monitorTemperature !== false;
                       const showRh = hasTempRh && area.monitorHumidity !== false;
                       const tempRhLimits =
@@ -4089,7 +4217,7 @@ export function DataCatalogView({
                           );
                         }
                       }
-                      if (area.categories.includes('surface_micro')) {
+                      if (showSurfaceRow && area.categories.includes('surface_micro')) {
                         controlItems.push({
                           label: 'Vi sinh bề mặt',
                           formCode: 'BHVS 001/1',
@@ -4118,10 +4246,17 @@ export function DataCatalogView({
                         ) {
                           const sharedSurfLocMethod =
                             area.assignments?.surfaceLocationSamplingMethod || '';
+                          const surfPtsPerLoc = normalizePointsPerLocation(
+                            area.assignments?.surfacePointsPerLocation
+                          );
                           const surfLocText = area.assignments.surfaceLocations.join(', ');
+                          const surfSuffixParts = [
+                            sharedSurfLocMethod ? `KT: ${sharedSurfLocMethod}` : '',
+                            surfPtsPerLoc !== undefined ? `${surfPtsPerLoc} điểm/vị trí` : '',
+                          ].filter(Boolean);
                           thresholdLines.push(
-                            sharedSurfLocMethod
-                              ? `Vị trí thực hiện: ${surfLocText} · KT: ${sharedSurfLocMethod}`
+                            surfSuffixParts.length > 0
+                              ? `Vị trí thực hiện: ${surfLocText} · ${surfSuffixParts.join(' · ')}`
                               : `Vị trí thực hiện: ${surfLocText}`
                           );
                         }
@@ -4154,7 +4289,7 @@ export function DataCatalogView({
                           );
                         }
                       }
-                      if (area.categories.includes('air_micro')) {
+                      if (showAirRow && area.categories.includes('air_micro')) {
                         controlItems.push({
                           label: 'Vi sinh không khí',
                           formCode: 'BHVS 001/2',
@@ -4183,10 +4318,17 @@ export function DataCatalogView({
                         ) {
                           const sharedAirLocMethod =
                             area.assignments?.airLocationSamplingMethod || '';
+                          const airPtsPerLoc = normalizePointsPerLocation(
+                            area.assignments?.airPointsPerLocation
+                          );
                           const airLocText = area.assignments.airLocations.join(', ');
+                          const airSuffixParts = [
+                            sharedAirLocMethod ? `KT: ${sharedAirLocMethod}` : '',
+                            airPtsPerLoc !== undefined ? `${airPtsPerLoc} điểm/vị trí` : '',
+                          ].filter(Boolean);
                           thresholdLines.push(
-                            sharedAirLocMethod
-                              ? `Vị trí thực hiện KK: ${airLocText} · KT: ${sharedAirLocMethod}`
+                            airSuffixParts.length > 0
+                              ? `Vị trí thực hiện KK: ${airLocText} · ${airSuffixParts.join(' · ')}`
                               : `Vị trí thực hiện KK: ${airLocText}`
                           );
                         }
@@ -4219,7 +4361,7 @@ export function DataCatalogView({
                           );
                         }
                       }
-                      if (area.categories.includes('uv_efficacy')) {
+                      if (showUvRow && area.categories.includes('uv_efficacy')) {
                         controlItems.push({
                           label: 'Hiệu năng đèn UV',
                           formCode: 'BHVS 001/3',
@@ -4268,30 +4410,59 @@ export function DataCatalogView({
                           thresholdLines.push(`Thiết bị đo (UV): ${uvEqLabel}`);
                         }
                       }
-                      const effectivePerformer = collectUniqueAssignmentNames([
-                        area.assignments?.performerName,
-                        area.assignments?.tempRhPerformerName,
-                        area.assignments?.surfacePerformerName,
-                        area.assignments?.airPerformerName,
-                        area.assignments?.uvPerformerName,
-                      ]).join(', ');
+                      const effectivePerformer = collectUniqueAssignmentNames(
+                        showOnlyScoped
+                          ? [
+                              area.assignments?.performerName,
+                              scopedCategory === 'temp_rh'
+                                ? area.assignments?.tempRhPerformerName
+                                : scopedCategory === 'surface_micro'
+                                ? area.assignments?.surfacePerformerName
+                                : scopedCategory === 'air_micro'
+                                ? area.assignments?.airPerformerName
+                                : area.assignments?.uvPerformerName,
+                            ]
+                          : [
+                              area.assignments?.performerName,
+                              area.assignments?.tempRhPerformerName,
+                              area.assignments?.surfacePerformerName,
+                              area.assignments?.airPerformerName,
+                              area.assignments?.uvPerformerName,
+                            ]
+                      ).join(', ');
                       const effectiveSupervisor = area.assignments?.supervisorName;
-                      const effectiveApprover = collectUniqueAssignmentNames([
-                        area.assignments?.approverName,
-                        area.assignments?.tempRhApproverName,
-                        area.assignments?.surfaceApproverName,
-                        area.assignments?.airApproverName,
-                        area.assignments?.uvApproverName,
-                      ]).join(', ');
+                      const effectiveApprover = collectUniqueAssignmentNames(
+                        showOnlyScoped
+                          ? [
+                              area.assignments?.approverName,
+                              scopedCategory === 'temp_rh'
+                                ? area.assignments?.tempRhApproverName
+                                : scopedCategory === 'surface_micro'
+                                ? area.assignments?.surfaceApproverName
+                                : scopedCategory === 'air_micro'
+                                ? area.assignments?.airApproverName
+                                : area.assignments?.uvApproverName,
+                            ]
+                          : [
+                              area.assignments?.approverName,
+                              area.assignments?.tempRhApproverName,
+                              area.assignments?.surfaceApproverName,
+                              area.assignments?.airApproverName,
+                              area.assignments?.uvApproverName,
+                            ]
+                      ).join(', ');
                       const hasAssignments = Boolean(
                         effectivePerformer || effectiveSupervisor || effectiveApprover
                       );
+                      const isSelectedForMonitoring = Boolean(selectedAreaId && area.id === selectedAreaId);
                       return (
                         <tr
                           key={area.id}
                           className={
                             isDuplicateCode
                               ? 'bg-rose-50/70 hover:bg-rose-50 transition-colors align-top'
+                              : isSelectedForMonitoring
+                              ? 'bg-teal-50/40 hover:bg-teal-50/60 transition-colors align-top'
                               : 'hover:bg-slate-50/70 transition-colors align-top'
                           }
                         >
@@ -4382,6 +4553,20 @@ export function DataCatalogView({
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-2">
+                              {onSelectAreaForMonitoring && (
+                                <button
+                                  type="button"
+                                  data-testid={`area-select-monitor-${area.code}`}
+                                  onClick={() => onSelectAreaForMonitoring(area.id)}
+                                  className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                                    isSelectedForMonitoring
+                                      ? 'bg-teal-700 border-teal-700 text-white'
+                                      : 'bg-white border-slate-200 text-teal-800 hover:border-teal-600 hover:bg-teal-50'
+                                  }`}
+                                >
+                                  {isSelectedForMonitoring ? 'Đang chọn' : 'Chọn đo'}
+                                </button>
+                              )}
                               {canManageCatalog && (
                                 <>
                                   <button
