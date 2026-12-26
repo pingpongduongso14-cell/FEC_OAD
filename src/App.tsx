@@ -393,7 +393,7 @@ function LabComfortShell() {
             }}
             className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
-            FEC
+            FEC_OAD
           </a>
         </div>
 
@@ -502,7 +502,7 @@ function LabComfortShell() {
           <div className="relative w-72 max-w-[85vw] bg-white h-full flex flex-col justify-between shadow-xl z-50">
             <div className="flex-1 flex flex-col min-h-0">
               <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200 shrink-0">
-                <span className="font-display text-base font-bold text-slate-900">FEC</span>
+                <span className="font-display text-base font-bold text-slate-900">FEC_OAD</span>
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -16,6 +16,7 @@ import {
   LAB_AREAS,
 } from '../domain/isoRules';
 import { CapaTicket, LabAreaConfig, MonitoringCategory, MonitoringLog } from '../domain/types';
+import { TempRhTrendChart } from './TempRhTrendChart';
 
 interface DashboardViewProps {
   logs: MonitoringLog[];
@@ -28,38 +29,12 @@ interface DashboardViewProps {
 }
 
 export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: DashboardViewProps) {
-  const [chartLabFilter, setChartLabFilter] = useState<'all' | 'micro' | 'chem'>('all');
-  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-
   const summary = useMemo(() => computeComplianceSummary(logs, capas), [logs, capas]);
 
   const openCapasList = useMemo(
     () => capas.filter((c) => c.status !== 'closed'),
     [capas]
   );
-
-  // Extract room Temp & RH trend points sorted chronologically (excluding equipment temperature logs)
-  const trendPoints = useMemo(() => {
-    return logs
-      .filter(
-        (l) =>
-          l.category === 'temp_rh' &&
-          l.metrics?.mode !== 'equipment_temp' &&
-          (chartLabFilter === 'all' || l.labType === chartLabFilter) &&
-          (typeof l.metrics?.temperatureC === 'number' || typeof l.metrics?.humidityPct === 'number')
-      )
-      .slice(0, 12)
-      .reverse()
-      .map((l) => ({
-        id: l.id,
-        label: l.recordedAt.slice(5, 10),
-        time: l.recordedAt.replace('T', ' ').slice(5, 16),
-        areaName: l.areaName,
-        temp: typeof l.metrics?.temperatureC === 'number' ? l.metrics.temperatureC : null,
-        rh: typeof l.metrics?.humidityPct === 'number' ? l.metrics.humidityPct : null,
-        status: l.status,
-      }));
-  }, [logs, chartLabFilter]);
 
   const areaById = useMemo(() => {
     const map = new Map<string, LabAreaConfig>();
@@ -87,60 +62,6 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
     () => sortAreasByCodeAsc(areas.filter((a) => a.labType === 'chem')),
     [areas]
   );
-
-  // SVG Chart dimensions
-  const svgW = 680;
-  const svgH = 220;
-  const padL = 42;
-  const padR = 42;
-  const padT = 18;
-  const padB = 34;
-  const plotW = svgW - padL - padR;
-  const plotH = svgH - padT - padB;
-
-  const tempToY = (t: number) => {
-    const minT = 14;
-    const maxT = 32;
-    const clamped = Math.max(minT, Math.min(maxT, t));
-    return padT + plotH - ((clamped - minT) / (maxT - minT)) * plotH;
-  };
-
-  const rhToY = (rh: number) => {
-    const minR = 30;
-    const maxR = 85;
-    const clamped = Math.max(minR, Math.min(maxR, rh));
-    return padT + plotH - ((clamped - minR) / (maxR - minR)) * plotH;
-  };
-
-  const idxToX = (idx: number, total: number) => {
-    if (total <= 1) return padL + plotW / 2;
-    return padL + (idx / (total - 1)) * plotW;
-  };
-
-  const buildSegmentedPath = (
-    getter: (pt: (typeof trendPoints)[number]) => number | null,
-    toY: (val: number) => number
-  ): string => {
-    const commands: string[] = [];
-    let drawing = false;
-    trendPoints.forEach((pt, i) => {
-      const val = getter(pt);
-      if (val === null) {
-        drawing = false;
-        return;
-      }
-      const x = idxToX(i, trendPoints.length).toFixed(1);
-      const y = toY(val).toFixed(1);
-      commands.push(`${drawing ? 'L' : 'M'} ${x} ${y}`);
-      drawing = true;
-    });
-    return commands.join(' ');
-  };
-
-  const tempPath = buildSegmentedPath((p) => p.temp, tempToY);
-  const rhPath = buildSegmentedPath((p) => p.rh, rhToY);
-
-  const activePoint = hoveredIdx !== null ? trendPoints[hoveredIdx] : trendPoints[trendPoints.length - 1];
 
   return (
     <div className="space-y-8">
@@ -238,225 +159,11 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
 
       {/* Environmental Trend Chart + Category Compliance Breakdown */}
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
-        <div className="xl:col-span-8 bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                Biểu đồ kiểm soát Nhiệt độ (°C) &amp; Độ ẩm (%RH)
-              </h2>
-              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                <span className="inline-flex items-center gap-1.5 text-teal-800 font-medium">
-                  <span className="w-3 h-0.5 bg-teal-700 inline-block" aria-hidden="true" />
-                  Nhiệt độ (°C)
-                </span>
-                <span className="inline-flex items-center gap-1.5 text-sky-800 font-medium">
-                  <span className="w-3 h-0.5 bg-sky-600 inline-block" aria-hidden="true" />
-                  Độ ẩm (%RH)
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>Ngưỡng trên: 27 °C · 70 %RH (Thử nghiệm) · 60 %RH (Kho)</span>
-              </div>
-            </div>
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md self-start">
-              {(
-                [
-                  ['all', 'Tất cả'],
-                  ['micro', 'Sinh học'],
-                  ['chem', 'Hóa học'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setChartLabFilter(key);
-                    setHoveredIdx(null);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                    chartLabFilter === key
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {trendPoints.length === 0 ? (
-            <div className="h-52 flex items-center justify-center text-sm text-slate-500 border border-dashed border-slate-200 rounded">
-              Chưa có dữ liệu Nhiệt độ &amp; Độ ẩm cho lĩnh vực đang chọn.
-            </div>
-          ) : (
-            <div className="w-full overflow-x-auto">
-              <svg
-                viewBox={`0 0 ${svgW} ${svgH}`}
-                className="w-full min-w-[520px] h-56 select-none"
-                role="img"
-                aria-label="Biểu đồ đường nhiệt độ và độ ẩm phòng thử nghiệm"
-              >
-                {/* Horizontal grid lines */}
-                {[18, 22, 27].map((t) => (
-                  <g key={`tgrid-${t}`}>
-                    <line
-                      x1={padL}
-                      x2={svgW - padR}
-                      y1={tempToY(t)}
-                      y2={tempToY(t)}
-                      stroke={t === 27 ? '#cbd5e1' : '#f1f5f9'}
-                      strokeDasharray={t === 27 ? '4 4' : undefined}
-                      strokeWidth="1"
-                    />
-                    <text
-                      x={padL - 8}
-                      y={tempToY(t) + 4}
-                      textAnchor="end"
-                      className="fill-slate-400 text-[10px] font-mono"
-                    >
-                      {t}°C
-                    </text>
-                  </g>
-                ))}
-
-                {/* RH Limit lines (70% & 60%) */}
-                <line
-                  x1={padL}
-                  x2={svgW - padR}
-                  y1={rhToY(70)}
-                  y2={rhToY(70)}
-                  stroke="#e11d48"
-                  strokeOpacity="0.45"
-                  strokeDasharray="5 4"
-                  strokeWidth="1.2"
-                />
-                <text
-                  x={svgW - padR + 6}
-                  y={rhToY(70) + 4}
-                  className="fill-rose-600 text-[10px] font-mono"
-                >
-                  70%
-                </text>
-                <line
-                  x1={padL}
-                  x2={svgW - padR}
-                  y1={rhToY(60)}
-                  y2={rhToY(60)}
-                  stroke="#d97706"
-                  strokeOpacity="0.45"
-                  strokeDasharray="3 4"
-                  strokeWidth="1.1"
-                />
-                <text
-                  x={svgW - padR + 6}
-                  y={rhToY(60) + 4}
-                  className="fill-amber-700 text-[10px] font-mono"
-                >
-                  60%
-                </text>
-
-                {/* Humidity Curve */}
-                {rhPath && (
-                  <path
-                    d={rhPath}
-                    fill="none"
-                    stroke="#0284c7"
-                    strokeWidth="2"
-                    strokeLinejoin="round"
-                  />
-                )}
-
-                {/* Temperature Curve */}
-                {tempPath && (
-                  <path
-                    d={tempPath}
-                    fill="none"
-                    stroke="#0f766e"
-                    strokeWidth="2.2"
-                    strokeLinejoin="round"
-                  />
-                )}
-
-                {/* Interactive data vertices */}
-                {trendPoints.map((pt, i) => {
-                  const cx = idxToX(i, trendPoints.length);
-                  const cyT = pt.temp !== null ? tempToY(pt.temp) : null;
-                  const cyR = pt.rh !== null ? rhToY(pt.rh) : null;
-                  const isActive = activePoint?.id === pt.id;
-                  return (
-                    <g
-                      key={pt.id}
-                      onMouseEnter={() => setHoveredIdx(i)}
-                      className="cursor-pointer"
-                    >
-                      {isActive && (
-                        <line
-                          x1={cx}
-                          x2={cx}
-                          y1={padT}
-                          y2={svgH - padB}
-                          stroke="#94a3b8"
-                          strokeDasharray="2 3"
-                          strokeWidth="1"
-                        />
-                      )}
-                      {cyR !== null && (
-                        <circle
-                          cx={cx}
-                          cy={cyR}
-                          r={isActive ? 4.5 : 3.2}
-                          fill={pt.status === 'fail' ? '#be123c' : '#0284c7'}
-                          stroke="#ffffff"
-                          strokeWidth="1.5"
-                        />
-                      )}
-                      {cyT !== null && (
-                        <circle
-                          cx={cx}
-                          cy={cyT}
-                          r={isActive ? 4.5 : 3.2}
-                          fill={pt.status === 'fail' ? '#be123c' : '#0f766e'}
-                          stroke="#ffffff"
-                          strokeWidth="1.5"
-                        />
-                      )}
-                      <text
-                        x={cx}
-                        y={svgH - 10}
-                        textAnchor="middle"
-                        className="fill-slate-500 text-[10px] font-mono"
-                      >
-                        {pt.label}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
-            </div>
-          )}
-
-          {/* Monospace Crosshair Readout Bar */}
-          {activePoint && (
-            <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="font-medium text-slate-900">{activePoint.areaName}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">{activePoint.time}</span>
-              </div>
-              <div className="flex items-center gap-4 font-mono tabular-nums">
-                <span className="text-teal-700 font-medium">
-                  Nhiệt độ: {activePoint.temp !== null ? `${activePoint.temp.toFixed(1)} °C` : '—'}
-                </span>
-                <span className="text-sky-700 font-medium">
-                  Độ ẩm: {activePoint.rh !== null ? `${activePoint.rh.toFixed(1)} %RH` : '—'}
-                </span>
-                <span className={activePoint.status === 'pass' ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-semibold'}>
-                  {activePoint.status === 'pass' ? '● Đạt' : '✖ Vượt ngưỡng'}
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
+        <TempRhTrendChart
+          logs={logs}
+          areas={areas}
+          onRecordTempRh={(opts) => onNavigate('monitoring', opts)}
+        />
 
         {/* Compliance by SOP Category */}
         <div className="xl:col-span-4 bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between">
@@ -518,7 +225,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
             <div className="flex items-center gap-2.5">
               <Microscope className="w-4 h-4 text-teal-700" aria-hidden="true" />
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">Lĩnh vực Sinh học</h2>
+                <h2 className="text-sm font-semibold text-slate-900">Lab Sinh</h2>
                 <p className="text-xs text-slate-500">Mã TL: HDVS 001 - LBH: 08 · BHVS 001/1-3</p>
               </div>
             </div>
@@ -586,7 +293,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
             <div className="flex items-center gap-2.5">
               <FlaskConical className="w-4 h-4 text-sky-700" aria-hidden="true" />
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">Lĩnh vực Hoá học</h2>
+                <h2 className="text-sm font-semibold text-slate-900">Lab Hóa</h2>
               </div>
             </div>
             <button
