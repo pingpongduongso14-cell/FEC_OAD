@@ -524,7 +524,7 @@ export function CapaWorkspaceView({
                     disabled={!canEditActiveCapa}
                     value={verifiedBy}
                     onChange={(e) => setVerifiedBy(e.target.value)}
-                    placeholder="TS. Vũ Đình Long"
+                    placeholder="Nhập họ tên người xác nhận"
                     className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md disabled:bg-slate-50 disabled:text-slate-500"
                   />
                 </div>

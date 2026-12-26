@@ -50,7 +50,7 @@ export function MonthlyPrintReportModal({
   initialLabScope = 'all',
   initialCategory = 'all',
   initialStatus = 'all',
-  defaultPreparedBy: _defaultPreparedBy = 'KTV. Nguyễn Minh Anh',
+  defaultPreparedBy: _defaultPreparedBy = '',
   onClose,
 }: MonthlyPrintReportModalProps) {
   const availableMonths = useMemo(() => listAvailableReportMonths(logs), [logs]);

@@ -67,7 +67,7 @@ export function ReportsView({
     const defMonth = getDefaultReportMonth(logs);
     return `${formatMonthLabelVi(defMonth)} (ISO 17025/GLP)`;
   });
-  const [preparedBy, setPreparedBy] = useState<string>(defaultPreparedBy || 'TS. Vũ Đình Long');
+  const [preparedBy, setPreparedBy] = useState<string>(defaultPreparedBy || '');
   const [statusNotice, setStatusNotice] = useState<string>('');
   const [archiving, setArchiving] = useState<boolean>(false);
 

@@ -345,7 +345,8 @@ function LabComfortShell() {
     previewPolicy?.displayName ||
     effectivePermissions.assignedDisplayName ||
     user?.displayName ||
-    'KTV. Nguyễn Minh Anh';
+    personnel.find((p) => p.active)?.fullName ||
+    '';
 
   const renderNavButton = (item: (typeof navItems)[number], compactMobile = false) => {
     const Icon = item.icon;
