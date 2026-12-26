@@ -160,15 +160,21 @@ const SAVE_CHECKPOINTS_STORAGE_KEY = 'fec_save_checkpoints_v1';
 const CLOUD_AUTO_BACKUP_CONFIG_KEY = 'fec_cloud_autobackup_prefs_v1';
 const CLOUD_BACKUP_HISTORY_KEY = 'fec_cloud_backup_history_v1';
 const LOCAL_CHEM_COMFORT_CLEANUP_KEY = 'fec_cleared_chem_comfort_v1';
+const LOCAL_SEED_SAMPLES_CLEANUP_KEY = 'fec_cleared_seed_samples_v1';
 const CLOUD_CHEM_COMFORT_CLEANUP_PREFIX = 'fec_cloud_cleared_chem_comfort_v1_';
 const USER_PROFILE_READY_PREFIX = 'fec_profile_ready_v1_';
+
+const SEED_LOG_IDS = new Set(SEED_MONITORING_LOGS.map((l) => l.id));
+const SEED_CAPA_IDS = new Set(SEED_CAPA_TICKETS.map((c) => c.id));
+const SEED_REPORT_IDS = new Set(SEED_SAVED_REPORTS.map((r) => r.id));
+const SEED_PUBLISH_IDS = new Set(DEFAULT_PUBLISH_RECORDS.map((r) => r.id));
 
 const DEFAULT_BUCKET_IDS: Record<DeletedDefaultBucket, Set<string>> = {
   areas: new Set(LAB_AREAS.map((a) => a.id)),
   equipment: new Set(DEFAULT_EQUIPMENT_CATALOG.map((e) => e.id)),
   personnel: new Set(DEFAULT_PERSONNEL_CATALOG.map((p) => p.id)),
   standards: new Set(ISO_STANDARDS_CATALOG.map((s) => s.id)),
-  publishRecords: new Set(DEFAULT_PUBLISH_RECORDS.map((r) => r.id)),
+  publishRecords: new Set(),
   accessPolicies: new Set(DEFAULT_ACCESS_POLICIES.map((p) => p.id)),
 };
 
@@ -210,16 +216,16 @@ function normalizeAreas(rawAreas: LabAreaConfig[]): LabAreaConfig[] {
 
 function getDefaultLocalSnapshot(): LocalStateSnapshot {
   return {
-    logs: SEED_MONITORING_LOGS,
-    capas: SEED_CAPA_TICKETS,
-    reports: SEED_SAVED_REPORTS,
+    logs: [],
+    capas: [],
+    reports: [],
     areas: LAB_AREAS,
     equipment: DEFAULT_EQUIPMENT_CATALOG,
     personnel: DEFAULT_PERSONNEL_CATALOG,
     standards: ISO_STANDARDS_CATALOG,
     accessPolicies: DEFAULT_ACCESS_POLICIES,
     rolePermissionsMatrix: DEFAULT_ROLE_PERMISSIONS_MATRIX,
-    publishRecords: DEFAULT_PUBLISH_RECORDS,
+    publishRecords: [],
     sheetsConfig: null,
     deletedDefaultIds: EMPTY_DELETED_DEFAULT_IDS,
   };
@@ -239,8 +245,12 @@ function loadLocalStateWithMeta(): LoadedLocalBundle {
       };
     }
     const parsed = parsedEnvelope.data;
-    let loadedLogs = Array.isArray(parsed.logs) ? parsed.logs : SEED_MONITORING_LOGS;
-    let loadedCapas = Array.isArray(parsed.capas) ? parsed.capas : SEED_CAPA_TICKETS;
+    let loadedLogs = Array.isArray(parsed.logs) ? parsed.logs : [];
+    let loadedCapas = Array.isArray(parsed.capas) ? parsed.capas : [];
+    let loadedReports = Array.isArray(parsed.reports) ? parsed.reports : [];
+    let loadedPublishRecords = Array.isArray(parsed.publishRecords)
+      ? parsed.publishRecords
+      : [];
 
     // One-time cleanup of cached chem_comfort records requested by user
     try {
@@ -253,6 +263,34 @@ function loadLocalStateWithMeta(): LoadedLocalBundle {
           (c) => c.category !== 'chem_comfort' && !removedLogIds.has(c.logId)
         );
         window.localStorage.setItem(LOCAL_CHEM_COMFORT_CLEANUP_KEY, 'done');
+      }
+    } catch {
+      // Ignore storage access errors in restricted frames
+    }
+
+    // One-time cleanup of demo-local sample records while preserving configured Master Data & user records
+    try {
+      if (!window.localStorage.getItem(LOCAL_SEED_SAMPLES_CLEANUP_KEY)) {
+        const isSeedDemoLog = (log: MonitoringLog) =>
+          SEED_LOG_IDS.has(log.id) && (!log.ownerId || log.ownerId === 'demo-local');
+        const removedSeedLogIds = new Set(
+          loadedLogs.filter(isSeedDemoLog).map((l) => l.id)
+        );
+        loadedLogs = loadedLogs.filter((l) => !isSeedDemoLog(l));
+        loadedCapas = loadedCapas.filter(
+          (c) =>
+            !(
+              (SEED_CAPA_IDS.has(c.id) || removedSeedLogIds.has(c.logId)) &&
+              (!c.ownerId || c.ownerId === 'demo-local')
+            )
+        );
+        loadedReports = loadedReports.filter(
+          (r) => !(SEED_REPORT_IDS.has(r.id) && (!r.ownerId || r.ownerId === 'demo-local'))
+        );
+        loadedPublishRecords = loadedPublishRecords.filter(
+          (p) => !SEED_PUBLISH_IDS.has(p.id)
+        );
+        window.localStorage.setItem(LOCAL_SEED_SAMPLES_CLEANUP_KEY, 'done');
       }
     } catch {
       // Ignore storage access errors in restricted frames
@@ -271,9 +309,6 @@ function loadLocalStateWithMeta(): LoadedLocalBundle {
     const loadedAccessPolicies = Array.isArray(parsed.accessPolicies)
       ? parsed.accessPolicies
       : DEFAULT_ACCESS_POLICIES;
-    const loadedPublishRecords = Array.isArray(parsed.publishRecords)
-      ? parsed.publishRecords
-      : DEFAULT_PUBLISH_RECORDS;
 
     const computedDeletedDefaults = computeDeletedDefaultIdsFromDataset(
       {
@@ -295,7 +330,7 @@ function loadLocalStateWithMeta(): LoadedLocalBundle {
       data: {
         logs: loadedLogs,
         capas: loadedCapas,
-        reports: Array.isArray(parsed.reports) ? parsed.reports : SEED_SAVED_REPORTS,
+        reports: loadedReports,
         areas: loadedAreas,
         equipment: loadedEquipment,
         personnel: loadedPersonnel,
@@ -1284,10 +1319,9 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           filterOutDeletedDefaults(ISO_STANDARDS_CATALOG, loadedDeletedDefaults.standards),
           customStandards
         );
-        const mergedPublishes = mergeById(
-          filterOutDeletedDefaults(DEFAULT_PUBLISH_RECORDS, loadedDeletedDefaults.publishRecords),
-          customPublishes
-        ).sort((a, b) => b.publishedAtIso.localeCompare(a.publishedAtIso));
+        const mergedPublishes = [...customPublishes].sort((a, b) =>
+          b.publishedAtIso.localeCompare(a.publishedAtIso)
+        );
 
         // 5. Access policies
         const nextAccessRegistry = new Map<string, { ownerId: string }>();
@@ -3678,23 +3712,23 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
   };
 
   const resetLocalDemoData = () => {
-    setLogs(SEED_MONITORING_LOGS);
-    setCapas(SEED_CAPA_TICKETS);
-    setReports(SEED_SAVED_REPORTS);
+    setLogs([]);
+    setCapas([]);
+    setReports([]);
     setAreas(LAB_AREAS);
     setEquipment(DEFAULT_EQUIPMENT_CATALOG);
     setPersonnel(DEFAULT_PERSONNEL_CATALOG);
     setStandards(ISO_STANDARDS_CATALOG);
     setAccessPolicies(DEFAULT_ACCESS_POLICIES);
     setRolePermissionsMatrix(DEFAULT_ROLE_PERMISSIONS_MATRIX);
-    setPublishRecords(DEFAULT_PUBLISH_RECORDS);
+    setPublishRecords([]);
     setSheetsConfig(null);
     deletedDefaultIdsRef.current = EMPTY_DELETED_DEFAULT_IDS;
     setDeletedDefaultIds(EMPTY_DELETED_DEFAULT_IDS);
     setActiveRoleOverrideState(null);
     setPreviewPolicyIdState(null);
     clearMonitoringPreferences();
-    setSyncNotice('Đã khôi phục bộ dữ liệu mẫu chuẩn ISO 17025/GLP và danh mục gốc.');
+    setSyncNotice('Đã xóa dữ liệu phát sinh và khôi phục danh mục cấu hình gốc ISO 17025/GLP.');
   };
 
   return (

@@ -110,10 +110,20 @@ git push -u origin main
 
 ## Triển khai tự động lên GitHub Pages
 
-Kho mã nguồn đã tích hợp sẵn `.github/workflows/deploy-pages.yml` và cấu hình đường dẫn tương đối (`base: './'` trong `vite.config.ts`) để build & deploy trực tiếp từ GitHub:
+Kho mã nguồn đã tích hợp sẵn `.npmrc` (`legacy-peer-deps=true` để tránh lỗi `ERESOLVE` khi cài đặt trên CI), `.github/workflows/deploy-pages.yml` (hỗ trợ cả nhánh `main` và `master`) và cấu hình đường dẫn tương đối (`base: './'` trong `vite.config.ts`):
 
 1. Trên GitHub repository, mở **Settings → Pages**.
 2. Tại mục **Build and deployment → Source**, chọn **GitHub Actions**.
-3. Đẩy mã nguồn lên nhánh `main` (hoặc vào tab **Actions → Deploy to GitHub Pages → Run workflow**). Ứng dụng sẽ tự động build vào `dist/` bằng Node.js 22 và xuất bản tại `https://<tai-khoan>.github.io/<ten-repo>/`.
+3. Đẩy mã nguồn lên nhánh `main` (hoặc `master`), hoặc vào tab **Actions → Deploy to GitHub Pages → Run workflow**. Ứng dụng sẽ tự động build vào `dist/` bằng Node.js 22 và xuất bản tại `https://<tai-khoan>.github.io/<ten-repo>/`.
 4. *(Nếu dùng đăng nhập Firebase/Google Cloud)*: Vào **Firebase Console → Authentication → Settings → Authorized domains** và thêm tên miền `<tai-khoan>.github.io`.
 
+## Triển khai chia sẻ dùng chung lên Vercel
+
+Kho mã nguồn đã kèm sẵn tệp `vercel.json` cấu hình sẵn lệnh cài đặt, build Vite (`dist/`), SPA rewrites và cache ngắn cho `public/data/fec-shared-data.json`:
+
+1. Đăng nhập **Vercel** (vercel.com) → chọn **Add New → Project** → chọn repository GitHub vừa đẩy.
+2. Vercel sẽ tự nhận diện `vercel.json` (`framework: vite`, `outputDirectory: dist`). Nhấn **Deploy**.
+3. Sau khi hoàn tất, chia sẻ đường dẫn `https://<ten-du-an>.vercel.app` cho các thành viên nhóm.
+4. *(Bắt buộc khi đăng nhập Google/Firebase)*: Vào **Firebase Console → Authentication → Settings → Authorized domains** và thêm tên miền `<ten-du-an>.vercel.app`.
+
+> **Lưu ý dữ liệu sạch**: Bộ dữ liệu phát hành mặc định `public/data/fec-shared-data.json` và trạng thái khởi tạo ứng dụng đã được **xóa toàn bộ dữ liệu mẫu** (nhật ký quan trắc, CAPA, báo cáo, bản ghi xuất bản mẫu), chỉ giữ lại **dữ liệu cấu hình chuẩn** (9 khu vực, 8 thiết bị, 6 nhân sự, tiêu chuẩn ISO/GLP và phân quyền).

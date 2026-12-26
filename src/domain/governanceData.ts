@@ -1183,7 +1183,7 @@ export function validateAndParseBackupJson(
       : DEFAULT_ACCESS_POLICIES;
     const publishRecords = Array.isArray(d.publishRecords)
       ? d.publishRecords
-      : DEFAULT_PUBLISH_RECORDS;
+      : [];
     const standards = Array.isArray(d.standards) ? d.standards : undefined;
 
     return {

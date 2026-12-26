@@ -474,7 +474,10 @@ test('committed public/data/fec-shared-data.json is valid FEC v2 backup and cont
     assert.equal(parsed.bundle.counts.areas, LAB_AREAS.length);
     assert.equal(parsed.bundle.counts.equipment, DEFAULT_EQUIPMENT_CATALOG.length);
     assert.equal(parsed.bundle.counts.personnel, DEFAULT_PERSONNEL_CATALOG.length);
-    assert.equal(parsed.bundle.counts.logs, SEED_MONITORING_LOGS.length);
+    assert.equal(parsed.bundle.counts.logs, 0);
+    assert.equal(parsed.bundle.counts.capas, 0);
+    assert.equal(parsed.bundle.counts.reports, 0);
+    assert.equal(parsed.bundle.counts.publishRecords, 0);
   }
 });
 
