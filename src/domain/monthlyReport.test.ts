@@ -8,9 +8,12 @@ import {
   formatMonthLabelVi,
   getDefaultReportMonth,
   listAvailableReportMonths,
+  resolveReportFormCodes,
 } from './monthlyReport';
+import { ISO_STANDARDS_CATALOG } from './catalogData';
+import { LAB_AREAS } from './isoRules';
 import { SEED_CAPA_TICKETS, SEED_MONITORING_LOGS } from './seedData';
-import { MonitoringLog } from './types';
+import { CatalogStandardItem, MonitoringLog } from './types';
 
 test('extractMonthKey parses valid YYYY-MM strings and rejects invalid input', () => {
   assert.equal(extractMonthKey('2026-12-10T08:15'), '2026-12');
@@ -87,4 +90,122 @@ test('buildMonthlyCategoryStats computes pass/fail breakdown per active SOP cate
   assert.equal(tempRh?.fail, 1);
   assert.equal(air?.total, 1);
   assert.equal(air?.fail, 1);
+});
+
+test('resolveReportFormCodes reads all deduplicated configured form codes when unfiltered and no logs exist', () => {
+  const result = resolveReportFormCodes({
+    standards: ISO_STANDARDS_CATALOG,
+    areas: LAB_AREAS,
+    logs: [],
+    categoryFilter: 'all',
+    scopeMode: 'all',
+    laboCodeFilter: 'all',
+    areaKeyFilter: 'all',
+  });
+  assert.deepEqual(result.codes, [
+    'BM-VS-001/0',
+    'BHVS 001/1',
+    'BHVS 001/2',
+    'BHVS 001/3',
+    'BM-HH-001/0',
+  ]);
+  assert.equal(
+    result.displayText,
+    'BM-VS-001/0 · BHVS 001/1 · BHVS 001/2 · BHVS 001/3 · BM-HH-001/0'
+  );
+  assert.ok(result.tooltipText.includes('BM-VS-001/0:'));
+});
+
+test('resolveReportFormCodes filters by category, labo, and area-specific linked standards', () => {
+  const surface = resolveReportFormCodes({
+    standards: ISO_STANDARDS_CATALOG,
+    areas: LAB_AREAS,
+    logs: [],
+    categoryFilter: 'surface_micro',
+    scopeMode: 'all',
+    laboCodeFilter: 'all',
+    areaKeyFilter: 'all',
+  });
+  assert.deepEqual(surface.codes, ['BHVS 001/1']);
+
+  const chemLabo = resolveReportFormCodes({
+    standards: ISO_STANDARDS_CATALOG,
+    areas: LAB_AREAS,
+    logs: [],
+    categoryFilter: 'all',
+    scopeMode: 'labo',
+    laboCodeFilter: 'HCCĐ',
+    areaKeyFilter: 'all',
+  });
+  assert.deepEqual(chemLabo.codes, ['BM-HH-001/0']);
+
+  const customStandards: CatalogStandardItem[] = [
+    ...ISO_STANDARDS_CATALOG,
+    {
+      id: 'std-custom-testing-1',
+      labType: 'micro',
+      category: 'temp_rh',
+      formCode: 'BM-TUYCHINH-01',
+      sopRef: 'HDVS 009',
+      parameterName: 'Nhiệt ẩm riêng cho Phòng VS 01',
+      zoneScope: 'PTN-VS-01',
+      areaIds: ['vs-testing-1'],
+      acceptanceCriteria: '20-25 °C',
+      frequency: 'Hàng ngày',
+      exceedanceAction: 'Báo QA',
+    },
+  ];
+
+  const areaResult = resolveReportFormCodes({
+    standards: customStandards,
+    areas: LAB_AREAS,
+    logs: [],
+    categoryFilter: 'temp_rh',
+    scopeMode: 'area',
+    laboCodeFilter: 'all',
+    areaKeyFilter: 'vs-testing-1',
+  });
+  assert.deepEqual(areaResult.codes, ['BM-TUYCHINH-01']);
+
+  const logOverridden = resolveReportFormCodes({
+    standards: customStandards,
+    areas: LAB_AREAS,
+    logs: [
+      {
+        ...SEED_MONITORING_LOGS[0],
+        areaId: 'vs-testing-1',
+        category: 'temp_rh',
+        formCode: 'OLD-HARDCODED',
+      },
+    ],
+    categoryFilter: 'all',
+    scopeMode: 'all',
+    laboCodeFilter: 'all',
+    areaKeyFilter: 'all',
+  });
+  assert.deepEqual(logOverridden.codes, ['BM-TUYCHINH-01']);
+});
+
+test('resolveReportFormCodes falls back to log formCodes and empty label when standards are missing', () => {
+  const fromLogs = resolveReportFormCodes({
+    standards: [],
+    areas: LAB_AREAS,
+    logs: [SEED_MONITORING_LOGS[0]],
+    categoryFilter: 'all',
+    scopeMode: 'all',
+    laboCodeFilter: 'all',
+    areaKeyFilter: 'all',
+  });
+  assert.deepEqual(fromLogs.codes, [SEED_MONITORING_LOGS[0].formCode]);
+
+  const empty = resolveReportFormCodes({
+    standards: [],
+    areas: LAB_AREAS,
+    logs: [],
+    categoryFilter: 'all',
+    scopeMode: 'all',
+    laboCodeFilter: 'all',
+    areaKeyFilter: 'all',
+  });
+  assert.equal(empty.displayText, 'Chưa cấu hình');
 });

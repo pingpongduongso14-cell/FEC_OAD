@@ -3836,6 +3836,7 @@ export function MonitoringEntryView({
           logs={logs}
           capas={capas}
           areas={areas}
+          standards={standards}
           initialMonth={filterMonth}
           initialScopeMode={
             filterAreaKey !== 'all'

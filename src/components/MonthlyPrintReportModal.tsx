@@ -9,9 +9,11 @@ import {
   formatMonthLabelVi,
   getDefaultReportMonth,
   listAvailableReportMonths,
+  resolveReportFormCodes,
 } from '../domain/monthlyReport';
 import {
   CapaTicket,
+  CatalogStandardItem,
   LabAreaConfig,
   LaboCode,
   LabType,
@@ -26,6 +28,7 @@ export interface MonthlyPrintReportModalProps {
   logs: MonitoringLog[];
   capas?: CapaTicket[];
   areas?: LabAreaConfig[];
+  standards?: CatalogStandardItem[];
   initialMonth?: string;
   initialScopeMode?: PrintScopeMode;
   initialLaboCode?: string;
@@ -42,6 +45,7 @@ export function MonthlyPrintReportModal({
   logs,
   capas = [],
   areas = [],
+  standards = [],
   initialMonth,
   initialScopeMode,
   initialLaboCode = 'all',
@@ -234,6 +238,30 @@ export function MonthlyPrintReportModal({
     categoryFilter === 'all'
       ? 'Tất cả hạng mục kiểm soát'
       : CATEGORY_LABELS[categoryFilter];
+
+  const resolvedForms = useMemo(
+    () =>
+      resolveReportFormCodes({
+        standards,
+        areas,
+        logs: filteredLogs,
+        categoryFilter,
+        scopeMode,
+        laboCodeFilter,
+        areaKeyFilter,
+        initialLabScope,
+      }),
+    [
+      standards,
+      areas,
+      filteredLogs,
+      categoryFilter,
+      scopeMode,
+      laboCodeFilter,
+      areaKeyFilter,
+      initialLabScope,
+    ]
+  );
 
   const activeScopeSummary = useMemo(() => {
     const parts: string[] = [];
@@ -533,7 +561,27 @@ export function MonthlyPrintReportModal({
                 <div>
                   Mã TL: <strong>HDVS 001 - LBH: 08</strong>
                 </div>
-                <div>Biểu mẫu: BMCL 05/23 · BHVS 001/1–3</div>
+                <div
+                  data-testid="monthly-print-form-codes"
+                  title={resolvedForms.tooltipText || undefined}
+                  className={
+                    orientation === 'portrait'
+                      ? 'sm:max-w-[290px] leading-snug'
+                      : 'leading-snug'
+                  }
+                >
+                  Biểu mẫu:{' '}
+                  {resolvedForms.codes.length > 0 ? (
+                    resolvedForms.codes.map((code, idx) => (
+                      <React.Fragment key={code}>
+                        {idx > 0 && <span aria-hidden="true"> · </span>}
+                        <span className="whitespace-nowrap">{code}</span>
+                      </React.Fragment>
+                    ))
+                  ) : (
+                    <span>{resolvedForms.displayText}</span>
+                  )}
+                </div>
                 <div>Kỳ tổng hợp: {periodTitle}</div>
               </div>
             </div>
