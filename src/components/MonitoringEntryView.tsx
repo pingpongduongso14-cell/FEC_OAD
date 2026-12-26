@@ -19,6 +19,7 @@ import {
   collectUniqueAssignmentNames,
   PRESET_UV_STRAIN_ATCC_CODES,
   resolveAirMethodKey,
+  resolveAreaLaboCode,
   resolveMonitoringTarget,
   resolveSurfaceMethodKey,
 } from '../domain/catalogData';
@@ -170,7 +171,7 @@ export function MonitoringEntryView({
   onRecordLog,
   onUpdateLog,
   onDeleteLog,
-  onDeleteLogsByCategory,
+  onDeleteLogsByCategory: _onDeleteLogsByCategory,
   canRecordLogs = true,
   canDeleteLogs = true,
   onOpenCapa,
@@ -1322,13 +1323,12 @@ export function MonitoringEntryView({
   };
 
   // Logbook filtering
-  const [filterLab, setFilterLab] = useState<'all' | LabType>('all');
+  const [filterLaboCode, setFilterLaboCode] = useState<string>('all');
+  const [filterAreaKey, setFilterAreaKey] = useState<string>('all');
   const [filterCategory, setFilterCategory] = useState<'all' | MonitoringCategory>('all');
   const [filterStatus, setFilterStatus] = useState<'all' | 'pass' | 'fail'>('all');
   const [filterMonth, setFilterMonth] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
-  const [confirmClearCat, setConfirmClearCat] = useState<MonitoringCategory | null>(null);
-  const [clearingCategory, setClearingCategory] = useState(false);
   const [showMonthlyPrintModal, setShowMonthlyPrintModal] = useState(false);
   const [recordPrintTarget, setRecordPrintTarget] = useState<{
     log: MonitoringLog;
@@ -1418,43 +1418,129 @@ export function MonitoringEntryView({
 
   const availableMonths = useMemo(() => listAvailableReportMonths(logs), [logs]);
 
+  const areaById = useMemo(() => {
+    const map = new Map<string, LabAreaConfig>();
+    for (const a of areas) {
+      map.set(a.id, a);
+    }
+    return map;
+  }, [areas]);
+
+  const resolveAreaConfiguredPerformer = (
+    area: LabAreaConfig | undefined,
+    cat: MonitoringCategory
+  ): string => {
+    const assignments = area?.assignments;
+    if (!assignments) return '';
+    if (cat === 'temp_rh') {
+      return (assignments.tempRhPerformerName || assignments.performerName || '').trim();
+    }
+    if (cat === 'surface_micro') {
+      return (assignments.surfacePerformerName || assignments.performerName || '').trim();
+    }
+    if (cat === 'air_micro') {
+      return (assignments.airPerformerName || assignments.performerName || '').trim();
+    }
+    if (cat === 'uv_efficacy') {
+      return (assignments.uvPerformerName || assignments.performerName || '').trim();
+    }
+    return (assignments.performerName || '').trim();
+  };
+
+  const logbookLaboOptions = useMemo<LaboCode[]>(() => {
+    const order: LaboCode[] = ['VSCĐ', 'SHPT', 'HCCĐ', 'PTTP'];
+    const set = new Set<LaboCode>();
+    for (const a of areas) {
+      set.add(resolveAreaLaboCode(a));
+    }
+    for (const l of logs) {
+      const matched = areaById.get(l.areaId);
+      set.add(
+        matched
+          ? resolveAreaLaboCode(matched)
+          : l.labType === 'chem'
+            ? 'HCCĐ'
+            : 'VSCĐ'
+      );
+    }
+    return order.filter((code) => set.has(code));
+  }, [areas, logs, areaById]);
+
+  const logbookAreaOptions = useMemo<{ value: string; label: string }[]>(() => {
+    const map = new Map<string, string>();
+    for (const l of logs) {
+      const matched = areaById.get(l.areaId);
+      const labo = matched
+        ? resolveAreaLaboCode(matched)
+        : l.labType === 'chem'
+          ? 'HCCĐ'
+          : 'VSCĐ';
+      if (filterLaboCode !== 'all' && labo !== filterLaboCode) continue;
+      const eqCode =
+        typeof l.metrics?.equipmentCode === 'string' ? l.metrics.equipmentCode.trim() : '';
+      const key = l.areaId || l.areaName;
+      if (key && !map.has(key)) {
+        map.set(key, eqCode ? `${l.areaName} (${eqCode})` : l.areaName);
+      }
+    }
+    for (const a of areas) {
+      if (filterLaboCode !== 'all' && resolveAreaLaboCode(a) !== filterLaboCode) continue;
+      if (!map.has(a.id)) {
+        map.set(a.id, a.code ? `${a.code} — ${a.name}` : a.name);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'vi'));
+  }, [logs, areas, areaById, filterLaboCode]);
+
   const filteredLogs = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return logs.filter((l) => {
-      if (filterLab !== 'all' && l.labType !== filterLab) return false;
+      const matched = areaById.get(l.areaId);
+      const labo = matched
+        ? resolveAreaLaboCode(matched)
+        : l.labType === 'chem'
+          ? 'HCCĐ'
+          : 'VSCĐ';
+      if (filterLaboCode !== 'all' && labo !== filterLaboCode) {
+        return false;
+      }
+      if (
+        filterAreaKey !== 'all' &&
+        l.areaId !== filterAreaKey &&
+        l.areaName !== filterAreaKey
+      ) {
+        return false;
+      }
       if (filterCategory !== 'all' && l.category !== filterCategory) return false;
       if (filterStatus !== 'all' && l.status !== filterStatus) return false;
       if (filterMonth !== 'all' && extractMonthKey(l.recordedAt) !== filterMonth) return false;
+      const displayPerformer =
+        resolveAreaConfiguredPerformer(matched, l.category) || l.recordedBy;
       if (
         q &&
         !l.areaName.toLowerCase().includes(q) &&
+        !labo.toLowerCase().includes(q) &&
         !l.formCode.toLowerCase().includes(q) &&
         !l.summaryText.toLowerCase().includes(q) &&
+        !displayPerformer.toLowerCase().includes(q) &&
         !l.recordedBy.toLowerCase().includes(q)
       ) {
         return false;
       }
       return true;
     });
-  }, [logs, filterLab, filterCategory, filterStatus, filterMonth, searchTerm]);
-
-  const activeBulkClearCategory: MonitoringCategory =
-    filterCategory !== 'all' ? filterCategory : category;
-  const activeBulkClearCount = useMemo(
-    () => logs.filter((l) => l.category === activeBulkClearCategory).length,
-    [logs, activeBulkClearCategory]
-  );
-
-  const handleConfirmClearCategory = async () => {
-    if (!onDeleteLogsByCategory || !confirmClearCat) return;
-    setClearingCategory(true);
-    try {
-      await onDeleteLogsByCategory(confirmClearCat);
-      setConfirmClearCat(null);
-    } finally {
-      setClearingCategory(false);
-    }
-  };
+  }, [
+    logs,
+    areaById,
+    filterLaboCode,
+    filterAreaKey,
+    filterCategory,
+    filterStatus,
+    filterMonth,
+    searchTerm,
+  ]);
 
   const allProtocolTabs: {
     id: ProtocolTabId;
@@ -3458,7 +3544,7 @@ export function MonitoringEntryView({
         <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Sổ theo dõi &amp; Nhật ký Kiểm soát Điều kiện Tiện nghi
+              Nhật ký Kiểm soát Điều kiện Tiện nghi
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Hiển thị {filteredLogs.length} / {logs.length} bản ghi lưu trữ theo ISO/IEC 17025
@@ -3478,32 +3564,44 @@ export function MonitoringEntryView({
               />
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
-              {(
-                [
-                  ['all', 'Tất cả PTN'],
-                  ['micro', 'Vi sinh'],
-                  ['chem', 'Hóa học'],
-                ] as const
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => setFilterLab(val)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                    filterLab === val ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                  }`}
-                >
-                  {label}
-                </button>
+            <select
+              value={filterLaboCode}
+              data-testid="logbook-labo-filter"
+              onChange={(e) => {
+                const nextLabo = e.target.value;
+                setFilterLaboCode(nextLabo);
+                setFilterAreaKey('all');
+              }}
+              aria-label="Lọc theo tên Labo"
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+            >
+              <option value="all">Tất cả Labo</option>
+              {logbookLaboOptions.map((code) => (
+                <option key={code} value={code}>
+                  {code}
+                </option>
               ))}
-            </div>
+            </select>
+
+            <select
+              value={filterAreaKey}
+              data-testid="logbook-area-filter"
+              onChange={(e) => setFilterAreaKey(e.target.value)}
+              aria-label="Lọc theo Khu vực/Thiết bị"
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-700 max-w-[240px] focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
+            >
+              <option value="all">Tất cả Khu vực/Thiết bị</option>
+              {logbookAreaOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
 
             <select
               value={filterCategory}
               onChange={(e) => {
                 setFilterCategory(e.target.value as 'all' | MonitoringCategory);
-                setConfirmClearCat(null);
               }}
               aria-label="Lọc theo hạng mục kiểm soát"
               className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
@@ -3519,7 +3617,7 @@ export function MonitoringEntryView({
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
               {(
                 [
-                  ['all', 'Mọi kết quả'],
+                  ['all', 'Tất cả'],
                   ['pass', 'Đạt'],
                   ['fail', 'Không đạt'],
                 ] as const
@@ -3559,63 +3657,23 @@ export function MonitoringEntryView({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-              In kết quả theo tháng
+              In / Lưu PDF (A4)
             </button>
 
-            {onDeleteLogsByCategory && canDeleteLogs && activeBulkClearCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setConfirmClearCat(activeBulkClearCategory)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-md transition-colors whitespace-nowrap"
-              >
-                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                Xóa mục{' '}
-                {logbookCategoryOptions.find((t) => t.id === activeBulkClearCategory)?.label} ({activeBulkClearCount})
-              </button>
-            )}
           </div>
         </div>
-
-        {confirmClearCat && (
-          <div className="px-5 py-3 bg-rose-50 border-b border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-rose-900">
-            <span>
-              Xác nhận xóa vĩnh viễn toàn bộ{' '}
-              <strong>{logs.filter((l) => l.category === confirmClearCat).length}</strong> ghi nhận
-              (và phiếu CAPA liên quan nếu có) thuộc mục{' '}
-              <strong>{CATEGORY_LABELS[confirmClearCat]}</strong>?
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={clearingCategory}
-                onClick={() => setConfirmClearCat(null)}
-                className="px-3 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50"
-              >
-                Hủy
-              </button>
-              <button
-                type="button"
-                disabled={clearingCategory}
-                onClick={() => void handleConfirmClearCategory()}
-                className="px-3 py-1.5 font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded disabled:opacity-50"
-              >
-                {clearingCategory ? 'Đang xóa...' : 'Xác nhận xóa toàn bộ'}
-              </button>
-            </div>
-          </div>
-        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse" data-testid="monitoring-logbook-table">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
                 <th className="py-3 px-4 whitespace-nowrap">Thời điểm</th>
-                <th className="py-3 px-4 whitespace-nowrap">Biểu mẫu</th>
+                <th className="py-3 px-4 whitespace-nowrap">Labo</th>
                 <th className="py-3 px-4">Khu vực / Thiết bị</th>
                 <th className="py-3 px-4">Kết quả đo</th>
                 <th className="py-3 px-4">Ngưỡng chấp nhận</th>
                 <th className="py-3 px-4 whitespace-nowrap">Đánh giá</th>
-                <th className="py-3 px-4 whitespace-nowrap">Người đo / Phê duyệt</th>
+                <th className="py-3 px-4 whitespace-nowrap">Người thực hiện</th>
                 <th className="py-3 px-4 whitespace-nowrap text-right">Thao tác</th>
               </tr>
             </thead>
@@ -3628,8 +3686,6 @@ export function MonitoringEntryView({
                 </tr>
               ) : (
                 filteredLogs.map((log) => {
-                  const approver =
-                    typeof log.metrics?.approver === 'string' ? log.metrics.approver : '';
                   const freq =
                     typeof log.metrics?.frequency === 'string' ? log.metrics.frequency : '';
                   const locs =
@@ -3644,16 +3700,22 @@ export function MonitoringEntryView({
                     typeof log.metrics?.indicatorEvaluations === 'string'
                       ? log.metrics.indicatorEvaluations
                       : '';
+                  const matchedArea = areaById.get(log.areaId);
+                  const laboName = matchedArea
+                    ? resolveAreaLaboCode(matchedArea)
+                    : log.labType === 'chem'
+                      ? 'HCCĐ'
+                      : 'VSCĐ';
+                  const displayPerformer =
+                    resolveAreaConfiguredPerformer(matchedArea, log.category) || log.recordedBy;
                   return (
                     <tr key={log.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="py-3 px-4 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
                         {log.recordedAt.replace('T', ' ').slice(0, 16)}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="text-xs font-mono font-medium text-slate-800">{log.formCode}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {log.labType === 'micro' ? 'Lab Sinh' : 'Lab Hoá'}
-                        </div>
+                        <div className="text-xs font-medium text-slate-800">{laboName}</div>
+                        <div className="text-[11px] font-mono text-slate-500">{log.formCode}</div>
                       </td>
                       <td className="py-3 px-4">
                         <div className="font-medium text-slate-900">{log.areaName}</div>
@@ -3690,10 +3752,7 @@ export function MonitoringEntryView({
                         )}
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
-                        <div>{log.recordedBy}</div>
-                        {approver && (
-                          <div className="text-[11px] text-slate-500">PD: {approver}</div>
-                        )}
+                        <div>{displayPerformer}</div>
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-2">
@@ -3776,10 +3835,18 @@ export function MonitoringEntryView({
         <MonthlyPrintReportModal
           logs={logs}
           capas={capas}
-          initialMonth={
-            filterMonth !== 'all' ? filterMonth : getDefaultReportMonth(logs)
+          areas={areas}
+          initialMonth={filterMonth}
+          initialScopeMode={
+            filterAreaKey !== 'all'
+              ? 'area'
+              : filterLaboCode !== 'all'
+                ? 'labo'
+                : 'all'
           }
-          initialLabScope={filterLab}
+          initialLaboCode={filterLaboCode}
+          initialAreaKey={filterAreaKey}
+          initialSearchTerm={searchTerm}
           initialCategory={filterCategory}
           initialStatus={filterStatus}
           defaultPreparedBy={_defaultAnalystName}

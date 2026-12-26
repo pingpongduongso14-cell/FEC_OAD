@@ -128,6 +128,14 @@ export function mapFirebaseAuthErrorVi(error: unknown): string {
       return `Mật khẩu quá yếu. Vui lòng chọn mật khẩu từ ${AUTH_MIN_PASSWORD_LENGTH} ký tự trở lên.`;
     case 'auth/operation-not-allowed':
       return 'Phương thức đăng nhập bằng Email/Mật khẩu chưa được bật trên Firebase Console. Quản trị viên cần vào Authentication → Sign-in method → Email/Password và bật Enabled.';
+    case 'auth/admin-restricted-operation':
+      return 'Chức năng tự đăng ký tài khoản email đang tạm khóa trên Firebase Console. Quản trị viên cần vào Authentication → Settings → User actions và bật "Enable create (sign-up)".';
+    case 'auth/unauthorized-domain':
+      return 'Tên miền hiện tại chưa được cấp phép trong Firebase Authentication (Settings → Authorized domains). Vui lòng liên hệ quản trị viên.';
+    case 'auth/missing-password':
+      return `Vui lòng nhập mật khẩu (tối thiểu ${AUTH_MIN_PASSWORD_LENGTH} ký tự).`;
+    case 'auth/requires-recent-login':
+      return 'Vì lý do bảo mật, vui lòng đăng nhập lại trước khi thực hiện thao tác này.';
     case 'auth/too-many-requests':
       return 'Bạn đã thử quá nhiều lần liên tiếp. Vui lòng đợi vài phút rồi thử lại.';
     case 'auth/network-request-failed':

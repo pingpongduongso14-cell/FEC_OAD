@@ -8,13 +8,12 @@ import {
   Microscope,
   ShieldAlert,
 } from 'lucide-react';
-import { sortAreasByCodeAsc } from '../domain/catalogData';
+import { resolveAreaLaboCode, sortAreasByCodeAsc } from '../domain/catalogData';
 import {
   ACTIVE_MONITORING_CATEGORIES,
   CATEGORY_LABELS,
   computeComplianceSummary,
   LAB_AREAS,
-  LAB_TYPE_LABELS,
 } from '../domain/isoRules';
 import { CapaTicket, LabAreaConfig, MonitoringCategory, MonitoringLog } from '../domain/types';
 
@@ -61,6 +60,14 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
         status: l.status,
       }));
   }, [logs, chartLabFilter]);
+
+  const areaById = useMemo(() => {
+    const map = new Map<string, LabAreaConfig>();
+    for (const area of areas) {
+      map.set(area.id, area);
+    }
+    return map;
+  }, [areas]);
 
   const latestByArea = useMemo(() => {
     const map = new Map<string, MonitoringLog>();
@@ -177,14 +184,14 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
             <span className="text-xs font-mono text-slate-400">LƯỢT ĐO</span>
           </div>
           <div className="mt-2 text-xs text-slate-500">
-            Vi sinh: <span className="font-mono tabular-nums text-slate-700">{summary.microTotal}</span>
+            Sinh học: <span className="font-mono tabular-nums text-slate-700">{summary.microTotal}</span>
             <span className="mx-1.5" aria-hidden="true">·</span>
             Hóa học: <span className="font-mono tabular-nums text-slate-700">{summary.chemTotal}</span>
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <div className="text-xs font-medium text-slate-500">Tỷ lệ tuân thủ ISO 17025/GLP</div>
+          <div className="text-xs font-medium text-slate-500">Tỷ lệ tuân thủ</div>
           <div className="mt-2 flex items-baseline gap-1.5">
             <span className="text-3xl font-mono font-semibold text-emerald-700 tabular-nums">
               {summary.complianceRate.toFixed(1)}
@@ -192,7 +199,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
             <span className="text-xs font-mono text-slate-400">% ĐẠT</span>
           </div>
           <div className="mt-2 text-xs text-slate-500">
-            Vi sinh: <span className="font-mono tabular-nums text-slate-700">{summary.microPassRate}%</span>
+            Sinh học: <span className="font-mono tabular-nums text-slate-700">{summary.microPassRate}%</span>
             <span className="mx-1.5" aria-hidden="true">·</span>
             Hóa học: <span className="font-mono tabular-nums text-slate-700">{summary.chemPassRate}%</span>
           </div>
@@ -254,7 +261,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
               {(
                 [
                   ['all', 'Tất cả'],
-                  ['micro', 'Vi sinh'],
+                  ['micro', 'Sinh học'],
                   ['chem', 'Hóa học'],
                 ] as const
               ).map(([key, label]) => (
@@ -454,7 +461,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
         {/* Compliance by SOP Category */}
         <div className="xl:col-span-4 bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Tuân thủ theo Hạng mục SOP</h2>
+            <h2 className="text-base font-semibold text-slate-900">Tuân thủ theo hạng mục kiểm soát</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Tổng hợp theo HDVS 001 (LBH: 08) &amp; ISO/IEC 17025
             </p>
@@ -490,7 +497,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
           </div>
 
           <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between">
-            <span className="text-xs text-slate-500">Tra cứu nhanh ngưỡng ISO/GLP</span>
+            <span className="text-xs text-slate-500">Tra cứu nhanh mức chấp nhận</span>
             <button
               type="button"
               onClick={() => onNavigate('sop')}
@@ -511,7 +518,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
             <div className="flex items-center gap-2.5">
               <Microscope className="w-4 h-4 text-teal-700" aria-hidden="true" />
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">Lĩnh vực Vi sinh - SHPT</h2>
+                <h2 className="text-sm font-semibold text-slate-900">Lĩnh vực Sinh học</h2>
                 <p className="text-xs text-slate-500">Mã TL: HDVS 001 - LBH: 08 · BHVS 001/1-3</p>
               </div>
             </div>
@@ -520,7 +527,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
               onClick={() => onNavigate('monitoring', { category: 'temp_rh' })}
               className="text-xs font-medium text-teal-700 hover:text-teal-900 whitespace-nowrap shrink-0"
             >
-              + Ghi nhận Vi sinh
+              Ghi nhận
             </button>
           </div>
           <div className="divide-y divide-slate-100">
@@ -579,8 +586,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
             <div className="flex items-center gap-2.5">
               <FlaskConical className="w-4 h-4 text-sky-700" aria-hidden="true" />
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">Lĩnh vực Hóa học - Phân tích</h2>
-                <p className="text-xs text-slate-500">ISO/IEC 17025 §6.3 &amp; OECD GLP · BM-HH-001/0</p>
+                <h2 className="text-sm font-semibold text-slate-900">Lĩnh vực Hoá học</h2>
               </div>
             </div>
             <button
@@ -593,7 +599,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
               }
               className="text-xs font-medium text-teal-700 hover:text-teal-900 whitespace-nowrap shrink-0"
             >
-              + Ghi nhận Hóa học
+              Ghi nhận
             </button>
           </div>
           <div className="divide-y divide-slate-100">
@@ -653,7 +659,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
           <div>
             <h2 className="text-base font-semibold text-slate-900">Nhật ký kiểm soát gần đây</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              6 bản ghi mới nhất từ cả hai lĩnh vực Vi sinh và Hóa học
+              6 bản ghi mới nhất từ cả hai lĩnh vực Sinh học và Hóa học
             </p>
           </div>
           <button
@@ -671,7 +677,7 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
                 <th className="py-3 px-4 whitespace-nowrap">Thời điểm</th>
-                <th className="py-3 px-4 whitespace-nowrap">Lĩnh vực / Biểu mẫu</th>
+                <th className="py-3 px-4 whitespace-nowrap">Labo</th>
                 <th className="py-3 px-4">Khu vực kiểm soát</th>
                 <th className="py-3 px-4">Kết quả thực đo</th>
                 <th className="py-3 px-4 whitespace-nowrap">Đánh giá</th>
@@ -679,15 +685,20 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
-              {logs.slice(0, 6).map((log) => (
+              {logs.slice(0, 6).map((log) => {
+                const matchedArea = areaById.get(log.areaId);
+                const laboName = matchedArea
+                  ? resolveAreaLaboCode(matchedArea)
+                  : log.labType === 'chem'
+                    ? 'HCCĐ'
+                    : 'VSCĐ';
+                return (
                 <tr key={log.id} className="hover:bg-slate-50/70 transition-colors">
                   <td className="py-3 px-4 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
                     {log.recordedAt.replace('T', ' ').slice(0, 16)}
                   </td>
-                  <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
-                    <span className="font-medium text-slate-800">{LAB_TYPE_LABELS[log.labType]}</span>
-                    <span className="mx-1.5 text-slate-300" aria-hidden="true">/</span>
-                    <span className="font-mono text-slate-500">{log.formCode}</span>
+                  <td className="py-3 px-4 text-xs font-medium text-slate-800 whitespace-nowrap">
+                    {laboName}
                   </td>
                   <td className="py-3 px-4 text-slate-900 font-medium">{log.areaName}</td>
                   <td className="py-3 px-4 font-mono text-xs text-slate-700 tabular-nums">
@@ -720,7 +731,8 @@ export function DashboardView({ logs, capas, areas = LAB_AREAS, onNavigate }: Da
                     )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

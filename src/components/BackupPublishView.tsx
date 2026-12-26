@@ -266,7 +266,7 @@ export function BackupPublishView({
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
 
-  const [githubUrlInput, setGithubUrlInput] = useState('/data/fec-shared-data.json');
+  const [githubUrlInput, setGithubUrlInput] = useState('./data/fec-shared-data.json');
   const [githubLoading, setGithubLoading] = useState(false);
   const [githubError, setGithubError] = useState<string | null>(null);
 
@@ -319,7 +319,8 @@ export function BackupPublishView({
 
   const originUrl = useMemo(() => {
     if (typeof window !== 'undefined' && window.location?.origin) {
-      return window.location.origin;
+      const cleanPath = (window.location.pathname || '').replace(/\/index\.html$/i, '').replace(/\/+$/, '');
+      return `${window.location.origin}${cleanPath}`;
     }
     return 'https://fec.lab.local';
   }, []);
@@ -1512,7 +1513,7 @@ export function BackupPublishView({
             <button
               type="button"
               disabled={githubLoading || !permissions.canBackupPublish}
-              onClick={() => void handleLoadFromGitHub('/data/fec-shared-data.json')}
+              onClick={() => void handleLoadFromGitHub('./data/fec-shared-data.json')}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${githubLoading ? 'animate-spin' : ''}`} />

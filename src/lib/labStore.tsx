@@ -1647,14 +1647,19 @@ export function LabStoreProvider({ children }: { children: React.ReactNode }) {
           // Non-fatal if profile name update fails
         }
       }
+      let verificationSent = false;
+      let verificationErrMsg = '';
       try {
         await sendEmailVerification(cred.user);
-      } catch {
-        // User can retry verification email from banner
+        verificationSent = true;
+      } catch (verifyErr) {
+        verificationErrMsg = mapFirebaseAuthErrorVi(verifyErr);
       }
       setUser(auth.currentUser || cred.user);
       setSyncNotice(
-        `Đã tạo tài khoản ${email}. Chúng tôi đã gửi email xác minh — vui lòng mở hộp thư (kể cả Spam/Junk) để kích hoạt đồng bộ Cloud.`
+        verificationSent
+          ? `Đã tạo tài khoản ${email}. Chúng tôi đã gửi email xác minh — vui lòng mở hộp thư (kể cả Spam/Junk) để kích hoạt đồng bộ Cloud.`
+          : `Đã tạo tài khoản ${email}, nhưng chưa gửi được email xác minh (${verificationErrMsg}). Vui lòng nhấn "Gửi lại email" ở thanh thông báo phía trên.`
       );
       return { ok: true, needsVerification: true };
     } catch (error) {

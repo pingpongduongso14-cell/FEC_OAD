@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <title>FEC — Đang chuyển hướng...</title>
+    <script>
+      (function () {
+        var loc = window.location;
+        var segments = loc.pathname.split('/').filter(Boolean);
+        var base = segments.length > 0 ? '/' + segments[0] + '/' : '/';
+        var target = base + loc.search + loc.hash;
+        loc.replace(target);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

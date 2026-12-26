@@ -209,10 +209,13 @@ export function AccessControlView({
   }, [areas, allowedLabos]);
 
   const handleCopyShareLink = async () => {
-    const shareUrl = `${window.location.origin}/?tab=monitoring`;
+    const cleanPath = (window.location.pathname || '').replace(/\/index\.html$/i, '').replace(/\/+$/, '');
+    const shareUrl = `${window.location.origin}${cleanPath}/?tab=monitoring`;
     try {
       await navigator.clipboard.writeText(shareUrl);
-      onNotify('Đã sao chép link chia sẻ FEC. Gửi cho nhân viên đăng nhập Google đúng email đã cấp quyền.');
+      onNotify(
+        'Đã sao chép link chia sẻ FEC. Gửi cho nhân viên đăng nhập/đăng ký đúng email đã cấp quyền (email công ty, Yahoo, Gmail...).'
+      );
     } catch {
       onNotify(`Link chia sẻ FEC: ${shareUrl}`);
     }
@@ -745,14 +748,14 @@ export function AccessControlView({
 
               <div>
                 <label htmlFor="acc-email" className="block text-xs font-medium text-slate-700 mb-1">
-                  Email đăng nhập Google
+                  Email đăng nhập (công ty, Yahoo, Gmail...)
                 </label>
                 <input
                   id="acc-email"
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="ktv.vi-sinh@fec-lab.vn"
+                  placeholder="ktv@congty.vn hoặc ktv@yahoo.com"
                   className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-700"
                 />
               </div>

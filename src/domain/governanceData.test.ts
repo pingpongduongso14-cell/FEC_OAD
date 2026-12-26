@@ -408,11 +408,11 @@ test('RolePermissionsMatrix helpers toggle non-admin roles, protect admin from l
 test('resolveGitHubRawJsonUrl converts GitHub blob URLs, allows repo path, and rejects unsafe hosts/schemes', () => {
   assert.deepEqual(resolveGitHubRawJsonUrl('/data/fec-shared-data.json'), {
     ok: true,
-    url: '/data/fec-shared-data.json',
+    url: './data/fec-shared-data.json',
   });
   assert.deepEqual(resolveGitHubRawJsonUrl('./data/fec-shared-data.json'), {
     ok: true,
-    url: '/data/fec-shared-data.json',
+    url: './data/fec-shared-data.json',
   });
 
   const fromBlob = resolveGitHubRawJsonUrl(

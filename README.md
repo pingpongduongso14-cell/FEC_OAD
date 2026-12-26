@@ -107,3 +107,13 @@ git push -u origin main
 
 3. **Thành viên nhóm nhận dữ liệu dùng chung**:
    - Vào **Sao lưu & Xuất bản → Đồng bộ dữ liệu lên GitHub**, nhấn **Tải bản chuẩn từ kho hiện tại** hoặc dán đường dẫn tệp `public/data/fec-shared-data.json` trên GitHub để kiểm tra và khôi phục đồng bộ.
+
+## Triển khai tự động lên GitHub Pages
+
+Kho mã nguồn đã tích hợp sẵn `.github/workflows/deploy-pages.yml` và cấu hình đường dẫn tương đối (`base: './'` trong `vite.config.ts`) để build & deploy trực tiếp từ GitHub:
+
+1. Trên GitHub repository, mở **Settings → Pages**.
+2. Tại mục **Build and deployment → Source**, chọn **GitHub Actions**.
+3. Đẩy mã nguồn lên nhánh `main` (hoặc vào tab **Actions → Deploy to GitHub Pages → Run workflow**). Ứng dụng sẽ tự động build vào `dist/` bằng Node.js 22 và xuất bản tại `https://<tai-khoan>.github.io/<ten-repo>/`.
+4. *(Nếu dùng đăng nhập Firebase/Google Cloud)*: Vào **Firebase Console → Authentication → Settings → Authorized domains** và thêm tên miền `<tai-khoan>.github.io`.
+

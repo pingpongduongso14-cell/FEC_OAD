@@ -100,4 +100,12 @@ test('mapFirebaseAuthErrorVi returns helpful Vietnamese messages for common Fire
     mapFirebaseAuthErrorVi(new Error('Firebase: Error (auth/weak-password).')),
     /quá yếu/i
   );
+  assert.match(
+    mapFirebaseAuthErrorVi({ code: 'auth/admin-restricted-operation' }),
+    /Enable create/i
+  );
+  assert.match(
+    mapFirebaseAuthErrorVi({ code: 'auth/unauthorized-domain' }),
+    /Authorized domains/i
+  );
 });

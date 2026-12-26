@@ -1243,7 +1243,7 @@ export function resolveGitHubRawJsonUrl(
   }
 
   if (trimmed === './data/fec-shared-data.json' || trimmed === '/data/fec-shared-data.json') {
-    return { ok: true, url: '/data/fec-shared-data.json' };
+    return { ok: true, url: './data/fec-shared-data.json' };
   }
 
   let parsed: URL;

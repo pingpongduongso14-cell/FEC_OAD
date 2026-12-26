@@ -32,6 +32,8 @@
   body {
     background: #ffffff !important;
     color: #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   .no-print {
@@ -67,6 +69,11 @@
     border-radius: 0 !important;
   }
 
+  .print-a4-desk {
+    background: #ffffff !important;
+    padding: 0 !important;
+  }
+
   .print-only-full {
     margin: 0 !important;
     padding: 0 !important;
@@ -74,6 +81,7 @@
     box-shadow: none !important;
     width: 100% !important;
     max-width: 100% !important;
+    min-height: auto !important;
   }
 
   table {
