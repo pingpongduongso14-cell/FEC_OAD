@@ -59,6 +59,20 @@ import {
 } from '../domain/monthlyReport';
 import { MonthlyPrintReportModal } from './MonthlyPrintReportModal';
 import { RecordPrintFormModal } from './RecordPrintFormModal';
+import { VolumeCheckPanel } from './VolumeCheckPanel';
+import { DistilledWaterCheckPanel } from './DistilledWaterCheckPanel';
+import {
+  loadVolumeCheckRecords,
+  saveVolumeCheckRecords,
+  VolumeCheckRecord,
+} from '../domain/volumeCheck';
+import {
+  DistilledWaterConductivityRecord,
+  DistilledWaterPeriodicRecord,
+  DistilledWaterStore,
+  loadDistilledWaterStore,
+  saveDistilledWaterStore,
+} from '../domain/distilledWaterCheck';
 import {
   aggregateLocationNumericValues,
   aggregateUvBatchEvaluation,
@@ -194,6 +208,13 @@ export function MonitoringEntryView({
   const safeInitialCategory: ProtocolTabId =
     initialCategory === 'chem_comfort' ? 'temp_rh' : initialCategory;
   const [activeTab, setActiveTab] = useState<ProtocolTabId>(safeInitialCategory);
+  const [activeSpecialTab, setActiveSpecialTab] = useState<'volume_check' | 'distilled_water' | null>(null);
+  const [volumeCheckRecords, setVolumeCheckRecords] = useState<VolumeCheckRecord[]>(() =>
+    loadVolumeCheckRecords()
+  );
+  const [distilledWaterStore, setDistilledWaterStore] = useState<DistilledWaterStore>(() =>
+    loadDistilledWaterStore()
+  );
   const category: MonitoringCategory = activeTab;
   const [catalogExpanded, setCatalogExpanded] = useState<boolean>(false);
   const [configPanelOpen, setConfigPanelOpen] = useState<boolean>(true);
@@ -309,8 +330,53 @@ export function MonitoringEntryView({
   useEffect(() => {
     const requested = (initialCategory === 'chem_comfort' ? 'temp_rh' : initialCategory) as ProtocolTabId;
     setActiveTab(requested);
+    setActiveSpecialTab(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialCategory]);
+
+  useEffect(() => {
+    saveVolumeCheckRecords(volumeCheckRecords);
+  }, [volumeCheckRecords]);
+
+  useEffect(() => {
+    saveDistilledWaterStore(distilledWaterStore);
+  }, [distilledWaterStore]);
+
+  const handleSaveVolumeChecks = (newRecords: VolumeCheckRecord[]) => {
+    setVolumeCheckRecords((prev) => [...newRecords, ...prev]);
+  };
+
+  const handleDeleteVolumeCheck = (recordId: string) => {
+    setVolumeCheckRecords((prev) => prev.filter((r) => r.id !== recordId));
+  };
+
+  const handleSaveDistilledWaterPeriodic = (record: DistilledWaterPeriodicRecord) => {
+    setDistilledWaterStore((prev) => ({
+      ...prev,
+      periodic: [record, ...prev.periodic],
+    }));
+  };
+
+  const handleDeleteDistilledWaterPeriodic = (recordId: string) => {
+    setDistilledWaterStore((prev) => ({
+      ...prev,
+      periodic: prev.periodic.filter((r) => r.id !== recordId),
+    }));
+  };
+
+  const handleSaveDistilledWaterConductivity = (record: DistilledWaterConductivityRecord) => {
+    setDistilledWaterStore((prev) => ({
+      ...prev,
+      conductivity: [record, ...prev.conductivity],
+    }));
+  };
+
+  const handleDeleteDistilledWaterConductivity = (recordId: string) => {
+    setDistilledWaterStore((prev) => ({
+      ...prev,
+      conductivity: prev.conductivity.filter((r) => r.id !== recordId),
+    }));
+  };
 
   useEffect(() => {
     if (initialAreaId && areas.some((a) => a.id === initialAreaId)) {
@@ -1826,10 +1892,11 @@ export function MonitoringEntryView({
               key={tab.id}
               type="button"
               role="tab"
-              aria-selected={activeTab === tab.id}
+              aria-selected={activeSpecialTab === null && activeTab === tab.id}
               data-testid={`monitoring-tab-${tab.id}`}
               title={!tabAssigned ? 'Chỉ xem — ngoài phạm vi được phân công' : undefined}
               onClick={() => {
+                setActiveSpecialTab(null);
                 setActiveTab(tab.id);
                 onCategoryChange?.(tab.id);
                 const nextGroups = buildMonitoringCatalogOptions(
@@ -1854,7 +1921,7 @@ export function MonitoringEntryView({
                 setSubmitBanner(null);
               }}
               className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
-                activeTab === tab.id
+                activeSpecialTab === null && activeTab === tab.id
                   ? tabAssigned
                     ? 'bg-white text-teal-800 shadow-xs'
                     : 'bg-white text-slate-700 shadow-xs'
@@ -1876,8 +1943,76 @@ export function MonitoringEntryView({
             </button>
           );
         })}
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSpecialTab === 'volume_check'}
+          data-testid="monitoring-tab-volume_check"
+          onClick={() => {
+            setActiveSpecialTab('volume_check');
+            setFormError('');
+            setSubmitBanner(null);
+          }}
+          className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
+            activeSpecialTab === 'volume_check'
+              ? 'bg-white text-teal-800 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <span>Kiểm tra thể tích</span>
+          <span className="font-mono text-[11px] tabular-nums text-slate-400">
+            {volumeCheckRecords.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSpecialTab === 'distilled_water'}
+          data-testid="monitoring-tab-distilled_water"
+          onClick={() => {
+            setActiveSpecialTab('distilled_water');
+            setFormError('');
+            setSubmitBanner(null);
+          }}
+          className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
+            activeSpecialTab === 'distilled_water'
+              ? 'bg-white text-teal-800 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <span>Kiểm tra nước cất</span>
+          <span className="font-mono text-[11px] tabular-nums text-slate-400">
+            {distilledWaterStore.periodic.length + distilledWaterStore.conductivity.length}
+          </span>
+        </button>
       </div>
 
+      {activeSpecialTab === 'volume_check' ? (
+        <VolumeCheckPanel
+          records={volumeCheckRecords}
+          personnel={personnel}
+          defaultAnalystName={_defaultAnalystName || ''}
+          canRecord={canRecordLogs}
+          canDelete={canDeleteLogs}
+          onSaveRecords={handleSaveVolumeChecks}
+          onDeleteRecord={handleDeleteVolumeCheck}
+        />
+      ) : activeSpecialTab === 'distilled_water' ? (
+        <DistilledWaterCheckPanel
+          store={distilledWaterStore}
+          personnel={personnel}
+          defaultAnalystName={_defaultAnalystName || ''}
+          canRecord={canRecordLogs}
+          canDelete={canDeleteLogs}
+          onSavePeriodic={handleSaveDistilledWaterPeriodic}
+          onDeletePeriodic={handleDeleteDistilledWaterPeriodic}
+          onSaveConductivity={handleSaveDistilledWaterConductivity}
+          onDeleteConductivity={handleDeleteDistilledWaterConductivity}
+        />
+      ) : (
+      <>
       {/* Unified Single Card: Phiếu ghi nhận kiểm soát + Cấu hình Danh mục tích hợp */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <form
@@ -3828,6 +3963,8 @@ export function MonitoringEntryView({
           </table>
         </div>
       </section>
+      </>
+      )}
       </>
       )}
 
