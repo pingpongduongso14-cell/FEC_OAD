@@ -104,6 +104,7 @@ test('buildVolumeCheckRecordsFromBatch validates batch fields and skips blank ex
 
 test('filterVolumeCheckRecords and generateVolumeChecksCsv work accurately', () => {
   const built = buildVolumeCheckRecordsFromBatch({
+    lab: 'SHPT',
     mediumName: 'NaCl 0,85%',
     date: '2026-12-28',
     totalTubesRaw: '50',
@@ -118,8 +119,18 @@ test('filterVolumeCheckRecords and generateVolumeChecksCsv work accurately', () 
   });
   assert.equal(built.ok, true);
   if (!built.ok) return;
+  assert.equal(built.records[0].lab, 'SHPT');
+
+  const wrongLab = filterVolumeCheckRecords(built.records, {
+    labFilter: 'VSCĐ',
+    mediumFilter: 'all',
+    statusFilter: 'all',
+    searchQuery: '',
+  });
+  assert.equal(wrongLab.length, 0);
 
   const failedOnly = filterVolumeCheckRecords(built.records, {
+    labFilter: 'SHPT',
     mediumFilter: 'all',
     statusFilter: 'fail',
     searchQuery: '',
@@ -130,6 +141,8 @@ test('filterVolumeCheckRecords and generateVolumeChecksCsv work accurately', () 
   const csv = generateVolumeChecksCsv(built.records);
   assert.ok(csv.startsWith('\uFEFF'));
   assert.ok(csv.includes(VOLUME_CHECK_FULL_REF));
+  assert.ok(csv.includes(',Labo,'));
+  assert.ok(csv.includes('SHPT'));
   assert.ok(csv.includes('NaCl 0,85%'));
   assert.ok(csv.includes('Kiểm tra nắp'));
 });

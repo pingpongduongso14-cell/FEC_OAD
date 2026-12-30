@@ -18,7 +18,6 @@ import {
   Menu,
   Plus,
   RefreshCw,
-  RotateCcw,
   Save,
   ShieldAlert,
   ShieldCheck,
@@ -478,14 +477,6 @@ function LabComfortShell() {
                 <LogIn className="w-3.5 h-3.5 text-teal-700" />
                 Đăng nhập / Đăng ký
               </button>
-              <button
-                type="button"
-                onClick={resetLocalDemoData}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1 text-[11px] font-medium text-slate-500 hover:text-slate-800 transition-colors"
-              >
-                <RotateCcw className="w-3 h-3" />
-                Khôi phục cấu hình gốc
-              </button>
             </div>
           )}
         </div>
@@ -813,6 +804,7 @@ function LabComfortShell() {
                   equipment={equipment}
                   personnel={personnel}
                   standards={standards}
+                  accessPolicies={accessPolicies}
                   allowedCategories={allowedCategories}
                   effectivePermissions={effectivePermissions}
                   initialCategory={monCategory}

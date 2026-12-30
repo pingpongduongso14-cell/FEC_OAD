@@ -4,6 +4,38 @@ export const DISTILLED_WATER_FULL_REF = 'BHVS 003/1 – LBH: 02';
 export const DISTILLED_WATER_TITLE =
   'PHIẾU KIỂM TRA NƯỚC CẤT DÙNG CHO PHÂN TÍCH VI SINH';
 export const DISTILLED_WATER_STORAGE_KEY = 'fec_distilled_water_checks_v1';
+export const DISTILLED_WATER_ANALYST_PREFS_KEY = 'fec_distilled_water_analysts_v1';
+
+export interface DistilledWaterAnalystPrefs {
+  phAnalyst?: string;
+  chlorineAnalyst?: string;
+}
+
+export function loadDistilledWaterAnalystPrefs(): DistilledWaterAnalystPrefs {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(DISTILLED_WATER_ANALYST_PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    return {
+      phAnalyst: typeof parsed.phAnalyst === 'string' ? parsed.phAnalyst : undefined,
+      chlorineAnalyst:
+        typeof parsed.chlorineAnalyst === 'string' ? parsed.chlorineAnalyst : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+export function saveDistilledWaterAnalystPrefs(prefs: DistilledWaterAnalystPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DISTILLED_WATER_ANALYST_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota errors silently
+  }
+}
 
 export const DW_CRITERIA = {
   ph: {

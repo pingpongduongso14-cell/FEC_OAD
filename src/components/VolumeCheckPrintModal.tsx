@@ -12,6 +12,7 @@ import {
 
 export interface VolumeCheckPrintModalProps {
   records: VolumeCheckRecord[];
+  lab?: string;
   mediumName?: string;
   onClose: () => void;
 }
@@ -20,6 +21,7 @@ const MIN_PRINTED_ROWS = 14;
 
 export function VolumeCheckPrintModal({
   records,
+  lab,
   mediumName,
   onClose,
 }: VolumeCheckPrintModalProps) {
@@ -46,6 +48,18 @@ export function VolumeCheckPrintModal({
       styleEl.remove();
     };
   }, []);
+
+  const uniqueLabs = Array.from(
+    new Set(records.map((r) => (r.lab || '').trim()).filter(Boolean))
+  );
+  const resolvedLabLabel =
+    lab && lab !== 'all'
+      ? lab
+      : uniqueLabs.length === 1
+        ? uniqueLabs[0]
+        : uniqueLabs.length > 1
+          ? uniqueLabs.join(' / ')
+          : '';
 
   const uniqueMediums = Array.from(
     new Set(records.map((r) => r.mediumName.trim()).filter(Boolean))
@@ -127,12 +141,20 @@ export function VolumeCheckPrintModal({
               {VOLUME_CHECK_TITLE}
             </h3>
 
-            {/* Medium / Diluent Line */}
-            <div className="mt-2.5 mb-3.5 pl-4 sm:pl-20 text-xs sm:text-sm font-bold text-slate-900">
-              Tên môi trường/dung dịch pha loãng:{' '}
-              <span className="font-normal underline decoration-dotted underline-offset-4">
-                {resolvedMediumLabel || '................................................................'}
-              </span>
+            {/* Labo + Medium / Diluent Line */}
+            <div className="mt-2.5 mb-3.5 flex flex-wrap items-baseline justify-center gap-x-8 gap-y-1 text-xs sm:text-sm font-bold text-slate-900">
+              <div>
+                Labo:{' '}
+                <span className="font-normal underline decoration-dotted underline-offset-4">
+                  {resolvedLabLabel || '..............'}
+                </span>
+              </div>
+              <div>
+                Tên môi trường/dung dịch pha loãng:{' '}
+                <span className="font-normal underline decoration-dotted underline-offset-4">
+                  {resolvedMediumLabel || '................................................................'}
+                </span>
+              </div>
             </div>
 
             {/* Exact 10-column Table matching attached form */}

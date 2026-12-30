@@ -9,7 +9,12 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { LabPersonnelItem } from '../domain/types';
+import { ACCESS_ROLE_LABELS } from '../domain/governanceData';
+import {
+  AccessPolicy,
+  EffectivePermissions,
+  LabPersonnelItem,
+} from '../domain/types';
 import {
   buildConductivityRecord,
   buildPeriodicRecord,
@@ -28,12 +33,16 @@ import {
   formatDateShortVi,
   formatNumberVi,
   generateDistilledWaterCsv,
+  loadDistilledWaterAnalystPrefs,
+  saveDistilledWaterAnalystPrefs,
 } from '../domain/distilledWaterCheck';
 import { DistilledWaterPrintModal } from './DistilledWaterPrintModal';
 
 interface DistilledWaterCheckPanelProps {
   store: DistilledWaterStore;
   personnel?: LabPersonnelItem[];
+  accessPolicies?: AccessPolicy[];
+  effectivePermissions?: EffectivePermissions;
   defaultAnalystName?: string;
   canRecord?: boolean;
   canDelete?: boolean;
@@ -72,6 +81,8 @@ function StatusInlineBadge({ status }: { status: DistilledWaterStatus | null }) 
 export function DistilledWaterCheckPanel({
   store,
   personnel = [],
+  accessPolicies = [],
+  effectivePermissions,
   defaultAnalystName = '',
   canRecord = true,
   canDelete = true,
@@ -80,12 +91,24 @@ export function DistilledWaterCheckPanel({
   onSaveConductivity,
   onDeleteConductivity,
 }: DistilledWaterCheckPanelProps) {
+  const initialAnalystPrefs = useMemo(() => loadDistilledWaterAnalystPrefs(), []);
+
   // Section 1: Periodic (pH, Chlorine, TPC 22°C, TPC 36°C)
   const [pDate, setPDate] = useState<string>(() => getTodayDateIso());
   const [phResult, setPhResult] = useState<string>('');
-  const [phAnalyst, setPhAnalyst] = useState<string>(defaultAnalystName);
+  const [phAnalyst, setPhAnalyst] = useState<string>(
+    () =>
+      initialAnalystPrefs.phAnalyst ||
+      effectivePermissions?.assignedDisplayName ||
+      defaultAnalystName
+  );
   const [chlorineResult, setChlorineResult] = useState<string>('');
-  const [chlorineAnalyst, setChlorineAnalyst] = useState<string>(defaultAnalystName);
+  const [chlorineAnalyst, setChlorineAnalyst] = useState<string>(
+    () =>
+      initialAnalystPrefs.chlorineAnalyst ||
+      effectivePermissions?.assignedDisplayName ||
+      defaultAnalystName
+  );
   const [tpc22Result, setTpc22Result] = useState<string>('');
   const [tpc22ReadInfo, setTpc22ReadInfo] = useState<string>('');
   const [tpc36Result, setTpc36Result] = useState<string>('');
@@ -107,6 +130,62 @@ export function DistilledWaterCheckPanel({
   const [statusFilter, setStatusFilter] = useState<'all' | DistilledWaterStatus>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showPrintModal, setShowPrintModal] = useState<boolean>(false);
+
+  const authorizedAnalystOptions = useMemo(() => {
+    const map = new Map<string, { value: string; label: string }>();
+    const addOption = (rawName: string | undefined, label: string) => {
+      const name = (rawName || '').trim();
+      if (!name) return;
+      const key = name.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, { value: name, label });
+      }
+    };
+
+    // 1. Prioritize active accounts from Phân quyền đăng nhập
+    for (const policy of accessPolicies) {
+      if (!policy.active) continue;
+      const roleText = ACCESS_ROLE_LABELS[policy.role] || policy.role;
+      addOption(policy.displayName, `${roleText} (Phân quyền)`);
+    }
+
+    // 2. Current signed-in / previewed role assignment
+    if (effectivePermissions?.assignedDisplayName) {
+      addOption(
+        effectivePermissions.assignedDisplayName,
+        `${effectivePermissions.roleLabel} (Đang đăng nhập)`
+      );
+    }
+
+    // 3. Active lab personnel catalog
+    for (const person of personnel) {
+      if (!person.active) continue;
+      addOption(person.fullName, 'Nhân sự PTN');
+    }
+
+    // 4. Default analyst fallback
+    if (defaultAnalystName) {
+      addOption(defaultAnalystName, 'Phân công mặc định');
+    }
+
+    return Array.from(map.values());
+  }, [accessPolicies, effectivePermissions, personnel, defaultAnalystName]);
+
+  const handlePhAnalystChange = (value: string) => {
+    setPhAnalyst(value);
+    saveDistilledWaterAnalystPrefs({
+      phAnalyst: value,
+      chlorineAnalyst,
+    });
+  };
+
+  const handleChlorineAnalystChange = (value: string) => {
+    setChlorineAnalyst(value);
+    saveDistilledWaterAnalystPrefs({
+      phAnalyst,
+      chlorineAnalyst: value,
+    });
+  };
 
   const livePh = useMemo(() => evaluatePh(phResult), [phResult]);
   const liveCl = useMemo(() => evaluateChlorine(chlorineResult), [chlorineResult]);
@@ -177,6 +256,10 @@ export function DistilledWaterCheckPanel({
       return;
     }
 
+    saveDistilledWaterAnalystPrefs({
+      phAnalyst: phAnalyst.trim(),
+      chlorineAnalyst: chlorineAnalyst.trim(),
+    });
     onSavePeriodic(res.record);
     setArchiveTab('periodic');
     if (res.record.overallStatus === 'fail') {
@@ -257,7 +340,7 @@ export function DistilledWaterCheckPanel({
       <div className="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="space-y-1">
           <h2 className="text-base font-semibold text-slate-900">
-            Phiếu kiểm tra nước cất dùng cho phân tích vi sinh
+            Phiếu ghi nhận kiểm soát - Nước dùng cho thử nghiệm vi sinh
           </h2>
           <p className="text-xs text-slate-500">
             Biểu mẫu:{' '}
@@ -313,11 +396,11 @@ export function DistilledWaterCheckPanel({
           </div>
 
           <datalist id="dw-personnel-list">
-            {personnel
-              .filter((p) => p.active)
-              .map((p) => (
-                <option key={p.id} value={p.fullName} />
-              ))}
+            {authorizedAnalystOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
           </datalist>
 
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -361,8 +444,8 @@ export function DistilledWaterCheckPanel({
                   list="dw-personnel-list"
                   disabled={!canRecord}
                   value={phAnalyst}
-                  onChange={(e) => setPhAnalyst(e.target.value)}
-                  placeholder="Họ tên KTV"
+                  onChange={(e) => handlePhAnalystChange(e.target.value)}
+                  placeholder="Chọn từ Phân quyền / nhập tên KTV"
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-1 focus:ring-teal-600 focus:border-teal-700"
                 />
               </div>
@@ -411,8 +494,8 @@ export function DistilledWaterCheckPanel({
                   list="dw-personnel-list"
                   disabled={!canRecord}
                   value={chlorineAnalyst}
-                  onChange={(e) => setChlorineAnalyst(e.target.value)}
-                  placeholder="Họ tên KTV"
+                  onChange={(e) => handleChlorineAnalystChange(e.target.value)}
+                  placeholder="Chọn từ Phân quyền / nhập tên KTV"
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-1 focus:ring-teal-600 focus:border-teal-700"
                 />
               </div>
@@ -425,7 +508,7 @@ export function DistilledWaterCheckPanel({
             {/* TPC 22°C Card */}
             <div className="border border-slate-200 rounded-md p-3.5 space-y-2.5 bg-slate-50/40 flex flex-col">
               <div className="pb-2 border-b border-slate-200/80 space-y-1">
-                <div className="text-xs font-semibold text-slate-900">TPC (22 ±2)°C /(68 ± 4)h</div>
+                <div className="text-xs font-semibold text-slate-900">TPC (22 ±2)°C /(68 ± 4) giờ</div>
                 <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
                   <span>
                     Mức: <strong className="text-slate-700">{DW_CRITERIA.tpc22.acceptanceText}</strong>
@@ -475,7 +558,7 @@ export function DistilledWaterCheckPanel({
             {/* TPC 36°C Card */}
             <div className="border border-slate-200 rounded-md p-3.5 space-y-2.5 bg-slate-50/40 flex flex-col">
               <div className="pb-2 border-b border-slate-200/80 space-y-1">
-                <div className="text-xs font-semibold text-slate-900">TPC (36±2)°C /(44 ± 4)h</div>
+                <div className="text-xs font-semibold text-slate-900">TPC (36±2)°C /(44 ± 4) giờ</div>
                 <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
                   <span>
                     Mức: <strong className="text-slate-700">{DW_CRITERIA.tpc36.acceptanceText}</strong>

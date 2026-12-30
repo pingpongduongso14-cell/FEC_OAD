@@ -5,6 +5,8 @@ export const VOLUME_CHECK_TOLERANCE_PCT = 2;
 export const VOLUME_CHECK_TITLE =
   'PHIẾU KIỂM TRA THỂ TÍCH TRƯỚC VÀ SAU KHI HẤP VÔ TRÙNG ĐỐI VỚI DUNG DỊCH PHA LOÃNG ĐỊNH LƯỢNG';
 export const VOLUME_CHECK_STORAGE_KEY = 'fec_volume_checks_v1';
+export const VOLUME_CHECK_LAB_OPTIONS = ['VSCĐ', 'SHPT'] as const;
+export type VolumeCheckLab = (typeof VOLUME_CHECK_LAB_OPTIONS)[number];
 
 export const COMMON_DILUENT_SUGGESTIONS: string[] = [
   'Nước muối sinh lý 0,85% (NaCl)',
@@ -20,6 +22,7 @@ export type VolumeCheckUnit = 'g' | 'ml';
 
 export interface VolumeCheckRecord {
   id: string;
+  lab?: string;
   mediumName: string;
   date: string; // YYYY-MM-DD
   totalTubes: number;
@@ -112,6 +115,7 @@ export function createEmptyDraftRow(tubeNumber: number): VolumeCheckDraftRow {
 }
 
 export function buildVolumeCheckRecordsFromBatch(input: {
+  lab?: string;
   mediumName: string;
   date: string;
   totalTubesRaw: string;
@@ -121,6 +125,7 @@ export function buildVolumeCheckRecordsFromBatch(input: {
   rows: VolumeCheckDraftRow[];
   nowIso?: string;
 }): { ok: true; records: VolumeCheckRecord[] } | { ok: false; error: string } {
+  const lab = input.lab?.trim() || '';
   const mediumName = input.mediumName.trim();
   if (!mediumName) {
     return { ok: false, error: 'Vui lòng nhập Tên môi trường/dung dịch pha loãng.' };
@@ -194,6 +199,7 @@ export function buildVolumeCheckRecordsFromBatch(input: {
     }
     records.push({
       id: `VC-${dateCompact}-${Date.now().toString(36)}-${i + 1}`,
+      ...(lab ? { lab } : {}),
       mediumName,
       date,
       totalTubes,
@@ -216,6 +222,7 @@ export function buildVolumeCheckRecordsFromBatch(input: {
 export function filterVolumeCheckRecords(
   records: VolumeCheckRecord[],
   filters: {
+    labFilter?: string;
     mediumFilter: string;
     statusFilter: 'all' | VolumeCheckStatus;
     searchQuery: string;
@@ -224,6 +231,9 @@ export function filterVolumeCheckRecords(
   const q = filters.searchQuery.trim().toLowerCase();
   return records
     .filter((rec) => {
+      if (filters.labFilter && filters.labFilter !== 'all' && (rec.lab || '') !== filters.labFilter) {
+        return false;
+      }
       if (filters.mediumFilter !== 'all' && rec.mediumName !== filters.mediumFilter) {
         return false;
       }
@@ -232,6 +242,7 @@ export function filterVolumeCheckRecords(
       }
       if (
         q &&
+        !(rec.lab || '').toLowerCase().includes(q) &&
         !rec.mediumName.toLowerCase().includes(q) &&
         !rec.inspector.toLowerCase().includes(q) &&
         !rec.notes.toLowerCase().includes(q) &&
@@ -254,6 +265,7 @@ function isValidRecordShape(item: unknown): item is VolumeCheckRecord {
   const r = item as Record<string, unknown>;
   return (
     typeof r.id === 'string' &&
+    (r.lab === undefined || typeof r.lab === 'string') &&
     typeof r.mediumName === 'string' &&
     typeof r.date === 'string' &&
     typeof r.totalTubes === 'number' &&
@@ -309,6 +321,7 @@ function escapeCsvCell(val: string | number): string {
 export function generateVolumeChecksCsv(records: VolumeCheckRecord[]): string {
   const header = [
     'Biểu mẫu',
+    'Labo',
     'Tên môi trường/dung dịch pha loãng',
     'Ngày',
     'Tổng số ống nghiệm của đợt hấp',
@@ -325,6 +338,7 @@ export function generateVolumeChecksCsv(records: VolumeCheckRecord[]): string {
   ];
   const rows = records.map((r) => [
     VOLUME_CHECK_FULL_REF,
+    r.lab || '',
     r.mediumName,
     formatDateShortVi(r.date),
     r.totalTubes,

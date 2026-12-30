@@ -39,6 +39,7 @@ import {
   isCategoryAssignedForPermissions,
 } from '../domain/governanceData';
 import {
+  AccessPolicy,
   CapaTicket,
   CatalogStandardItem,
   EffectivePermissions,
@@ -61,6 +62,8 @@ import { MonthlyPrintReportModal } from './MonthlyPrintReportModal';
 import { RecordPrintFormModal } from './RecordPrintFormModal';
 import { VolumeCheckPanel } from './VolumeCheckPanel';
 import { DistilledWaterCheckPanel } from './DistilledWaterCheckPanel';
+import { MembraneFilterCheckPanel } from './MembraneFilterCheckPanel';
+import { AnaerobicCheckPanel } from './AnaerobicCheckPanel';
 import {
   loadVolumeCheckRecords,
   saveVolumeCheckRecords,
@@ -73,6 +76,16 @@ import {
   loadDistilledWaterStore,
   saveDistilledWaterStore,
 } from '../domain/distilledWaterCheck';
+import {
+  loadMembraneFilterRecords,
+  MembraneFilterRecord,
+  saveMembraneFilterRecords,
+} from '../domain/membraneFilterCheck';
+import {
+  AnaerobicCheckRecord,
+  loadAnaerobicRecords,
+  saveAnaerobicRecords,
+} from '../domain/anaerobicCheck';
 import {
   aggregateLocationNumericValues,
   aggregateUvBatchEvaluation,
@@ -116,6 +129,7 @@ interface MonitoringEntryViewProps {
   equipment?: LabEquipmentItem[];
   personnel?: LabPersonnelItem[];
   standards?: CatalogStandardItem[];
+  accessPolicies?: AccessPolicy[];
   allowedCategories?: MonitoringCategory[];
   effectivePermissions?: EffectivePermissions;
   initialCategory?: MonitoringCategory;
@@ -176,6 +190,7 @@ export function MonitoringEntryView({
   equipment = [],
   personnel = [],
   standards = [],
+  accessPolicies = [],
   allowedCategories,
   effectivePermissions,
   initialCategory = 'temp_rh',
@@ -208,12 +223,20 @@ export function MonitoringEntryView({
   const safeInitialCategory: ProtocolTabId =
     initialCategory === 'chem_comfort' ? 'temp_rh' : initialCategory;
   const [activeTab, setActiveTab] = useState<ProtocolTabId>(safeInitialCategory);
-  const [activeSpecialTab, setActiveSpecialTab] = useState<'volume_check' | 'distilled_water' | null>(null);
+  const [activeSpecialTab, setActiveSpecialTab] = useState<
+    'volume_check' | 'distilled_water' | 'membrane_filter' | 'anaerobic_check' | null
+  >(null);
   const [volumeCheckRecords, setVolumeCheckRecords] = useState<VolumeCheckRecord[]>(() =>
     loadVolumeCheckRecords()
   );
   const [distilledWaterStore, setDistilledWaterStore] = useState<DistilledWaterStore>(() =>
     loadDistilledWaterStore()
+  );
+  const [membraneFilterRecords, setMembraneFilterRecords] = useState<MembraneFilterRecord[]>(() =>
+    loadMembraneFilterRecords()
+  );
+  const [anaerobicRecords, setAnaerobicRecords] = useState<AnaerobicCheckRecord[]>(() =>
+    loadAnaerobicRecords()
   );
   const category: MonitoringCategory = activeTab;
   const [catalogExpanded, setCatalogExpanded] = useState<boolean>(false);
@@ -342,6 +365,14 @@ export function MonitoringEntryView({
     saveDistilledWaterStore(distilledWaterStore);
   }, [distilledWaterStore]);
 
+  useEffect(() => {
+    saveMembraneFilterRecords(membraneFilterRecords);
+  }, [membraneFilterRecords]);
+
+  useEffect(() => {
+    saveAnaerobicRecords(anaerobicRecords);
+  }, [anaerobicRecords]);
+
   const handleSaveVolumeChecks = (newRecords: VolumeCheckRecord[]) => {
     setVolumeCheckRecords((prev) => [...newRecords, ...prev]);
   };
@@ -376,6 +407,22 @@ export function MonitoringEntryView({
       ...prev,
       conductivity: prev.conductivity.filter((r) => r.id !== recordId),
     }));
+  };
+
+  const handleSaveMembraneFilter = (record: MembraneFilterRecord) => {
+    setMembraneFilterRecords((prev) => [record, ...prev]);
+  };
+
+  const handleDeleteMembraneFilter = (recordId: string) => {
+    setMembraneFilterRecords((prev) => prev.filter((r) => r.id !== recordId));
+  };
+
+  const handleSaveAnaerobic = (record: AnaerobicCheckRecord) => {
+    setAnaerobicRecords((prev) => [record, ...prev]);
+  };
+
+  const handleDeleteAnaerobic = (recordId: string) => {
+    setAnaerobicRecords((prev) => prev.filter((r) => r.id !== recordId));
   };
 
   useEffect(() => {
@@ -1987,6 +2034,50 @@ export function MonitoringEntryView({
             {distilledWaterStore.periodic.length + distilledWaterStore.conductivity.length}
           </span>
         </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSpecialTab === 'membrane_filter'}
+          data-testid="monitoring-tab-membrane_filter"
+          onClick={() => {
+            setActiveSpecialTab('membrane_filter');
+            setFormError('');
+            setSubmitBanner(null);
+          }}
+          className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
+            activeSpecialTab === 'membrane_filter'
+              ? 'bg-white text-teal-800 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <span>Kiểm tra màng lọc</span>
+          <span className="font-mono text-[11px] tabular-nums text-slate-400">
+            {membraneFilterRecords.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSpecialTab === 'anaerobic_check'}
+          data-testid="monitoring-tab-anaerobic_check"
+          onClick={() => {
+            setActiveSpecialTab('anaerobic_check');
+            setFormError('');
+            setSubmitBanner(null);
+          }}
+          className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
+            activeSpecialTab === 'anaerobic_check'
+              ? 'bg-white text-teal-800 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <span>Ủ kỵ khí</span>
+          <span className="font-mono text-[11px] tabular-nums text-slate-400">
+            {anaerobicRecords.length}
+          </span>
+        </button>
       </div>
 
       {activeSpecialTab === 'volume_check' ? (
@@ -2003,6 +2094,8 @@ export function MonitoringEntryView({
         <DistilledWaterCheckPanel
           store={distilledWaterStore}
           personnel={personnel}
+          accessPolicies={accessPolicies}
+          effectivePermissions={effectivePermissions}
           defaultAnalystName={_defaultAnalystName || ''}
           canRecord={canRecordLogs}
           canDelete={canDeleteLogs}
@@ -2010,6 +2103,26 @@ export function MonitoringEntryView({
           onDeletePeriodic={handleDeleteDistilledWaterPeriodic}
           onSaveConductivity={handleSaveDistilledWaterConductivity}
           onDeleteConductivity={handleDeleteDistilledWaterConductivity}
+        />
+      ) : activeSpecialTab === 'membrane_filter' ? (
+        <MembraneFilterCheckPanel
+          records={membraneFilterRecords}
+          personnel={personnel}
+          defaultAnalystName={_defaultAnalystName || ''}
+          canRecord={canRecordLogs}
+          canDelete={canDeleteLogs}
+          onSaveRecord={handleSaveMembraneFilter}
+          onDeleteRecord={handleDeleteMembraneFilter}
+        />
+      ) : activeSpecialTab === 'anaerobic_check' ? (
+        <AnaerobicCheckPanel
+          records={anaerobicRecords}
+          personnel={personnel}
+          defaultAnalystName={_defaultAnalystName || ''}
+          canRecord={canRecordLogs}
+          canDelete={canDeleteLogs}
+          onSaveRecord={handleSaveAnaerobic}
+          onDeleteRecord={handleDeleteAnaerobic}
         />
       ) : (
       <>
